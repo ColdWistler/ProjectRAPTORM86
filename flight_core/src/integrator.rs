@@ -111,7 +111,7 @@ fn derivatives(
     controls: ControlInputs,
     wind_earth: &Vector3<f64>,
     terrain: Option<&Terrain>,
-) -> DynState {
+) -> (DynState, Vector3<f64>) {
     // --- Reconstruct an AircraftState to reuse aero/observer logic ------
     let aircraft = s.clone().into_state();
     let mut forces = compute_forces_with_terrain(&aircraft, config, controls, wind_earth, terrain);
@@ -132,6 +132,14 @@ fn derivatives(
     let omega = Vector3::new(s.p, s.q, s.r);
     let mass = config.mass.max(1e-6);
     let accel = forces / mass - omega.cross(&body_vel);
+
+    // --- Specific force (what an accelerometer reads) -------------------
+    // `forces` already includes gravity. Removing it leaves the
+    // non-gravitational (aerodynamic + thrust) force, whose body-normal
+    // component divided by g0 is the signed load factor a HUD displays.
+    let gravity_body =
+        rot_earth_to_body.transform_vector(&Vector3::new(0.0, 0.0, config.mass * crate::aero::G));
+    let specific_force = (forces - gravity_body) / mass;
 
     // --- Rotational kinematics: quaternion propagation ------------------
     // Positive q (pitch rate about body +Y) is a nose-up rotation for this
@@ -160,21 +168,24 @@ fn derivatives(
     let r_dot = (moments.z + (ixx - iyy) * s.p * s.q) / izz;
 
     // --- Assemble the derivative vector ---------------------------------
-    DynState {
-        pos_x: earth_vel.x,
-        pos_y: earth_vel.y,
-        pos_z: earth_vel.z,
-        u: accel.x,
-        v: accel.y,
-        w: accel.z,
-        q0: q_view_dot.w,
-        q1: q_view_dot.i,
-        q2: q_view_dot.j,
-        q3: q_view_dot.k,
-        p: p_dot,
-        q: q_dot,
-        r: r_dot,
-    }
+    (
+        DynState {
+            pos_x: earth_vel.x,
+            pos_y: earth_vel.y,
+            pos_z: earth_vel.z,
+            u: accel.x,
+            v: accel.y,
+            w: accel.z,
+            q0: q_view_dot.w,
+            q1: q_view_dot.i,
+            q2: q_view_dot.j,
+            q3: q_view_dot.k,
+            p: p_dot,
+            q: q_dot,
+            r: r_dot,
+        },
+        specific_force,
+    )
 }
 
 /// Advance the aircraft state by `dt` seconds using RK4 with full 6-DOF control inputs.
@@ -189,7 +200,7 @@ pub fn step(
     wind_earth: Option<&Vector3<f64>>,
     dt: f64,
     terrain: Option<&Terrain>,
-) {
+) -> Vector3<f64> {
     let s0 = DynState::from(&*state);
     let half = dt * 0.5;
 
@@ -211,18 +222,18 @@ pub fn step(
 
     let k1 = derivatives(&s0, config, controls, wind, terrain);
 
-    let s2 = add_scaled(&s0, &k1, half);
+    let s2 = add_scaled(&s0, &k1.0, half);
     let k2 = derivatives(&s2, config, controls, wind, terrain);
 
-    let s3 = add_scaled(&s0, &k2, half);
+    let s3 = add_scaled(&s0, &k2.0, half);
     let k3 = derivatives(&s3, config, controls, wind, terrain);
 
-    let s4 = add_scaled(&s0, &k3, dt);
+    let s4 = add_scaled(&s0, &k3.0, dt);
     let k4 = derivatives(&s4, config, controls, wind, terrain);
 
     // Combine the four stage slopes: (k1 + 2k2 + 2k3 + k4)/6.
     let one_sixth = dt / 6.0;
-    let combined = combine_k(&k1, &k2, &k3, &k4, one_sixth);
+    let combined = combine_k(&k1.0, &k2.0, &k3.0, &k4.0, one_sixth);
     let next = add_scaled(&s0, &combined, 1.0);
 
     *state = next.into_state();
@@ -262,6 +273,10 @@ pub fn step(
         state.q = 0.0;
         state.r = 0.0;
     }
+
+    // Specific force at the start of the step: the value the frame captured
+    // right after this step will report (one 1/30 s step behind the state).
+    k1.1
 }
 
 /// `a + b * scale` element-wise, used for RK4 stage construction.
@@ -280,6 +295,41 @@ fn add_scaled(a: &DynState, b: &DynState, scale: f64) -> DynState {
         p: a.p + scale * b.p,
         q: a.q + scale * b.q,
         r: a.r + scale * b.r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aero::G;
+
+    fn config() -> AircraftConfig {
+        let path = format!("{}/../aircraft.toml", env!("CARGO_MANIFEST_DIR"));
+        AircraftConfig::from_file(&path).expect("aircraft.toml should load")
+    }
+
+    #[test]
+    fn step_returns_level_flight_specific_force() {
+        let config = config();
+        let mut state = AircraftState::default();
+        let (elevator, throttle) = state.trim_level_flight(&config, 1000.0, 60.0);
+        let controls = ControlInputs {
+            elevator,
+            aileron: 0.0,
+            rudder: 0.0,
+            throttle,
+            flap: 0.0,
+            wing_sweep: 0.0,
+        };
+
+        let specific_force = step(&mut state, &config, controls, None, 0.01, None);
+        // Body +Z points down, so a positive normal load is upward specific
+        // force, i.e. the negative body-Z component.
+        let load = -specific_force.z / G;
+        assert!(
+            (0.9..=1.1).contains(&load),
+            "level-flight body-normal load = {load}, expected about 1"
+        );
     }
 }
 

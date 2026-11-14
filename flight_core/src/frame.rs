@@ -114,6 +114,18 @@ pub struct FlightFrame {
     pub battery_pct: f64,
     /// GPS fix quality (0 = none, 3 = 3D).
     pub gps_fix_quality: u8,
+
+    // ---- Derived true-state quantities ----
+    /// Signed body-normal load factor (`-specific_force.z / g0`).
+    ///
+    /// 1.0 in level flight, larger in a pull, negative when pushing. Filled by
+    /// the environment, which alone knows the integrated specific force;
+    /// [`Self::capture`] leaves the level-flight value as a safe default.
+    pub g_load: f64,
+    /// Height above the ground datum (m). [`Self::capture`] assumes a flat
+    /// ground at the reference datum; the environment subtracts its configured
+    /// ground altitude.
+    pub agl: f64,
 }
 
 impl FlightFrame {
@@ -177,6 +189,12 @@ impl FlightFrame {
             battery_voltage: bus.battery_voltage,
             battery_pct: bus.battery_capacity_remaining_pct,
             gps_fix_quality: bus.gps_fix_quality,
+
+            // Flat-ground defaults. `AvionicsEnvironment::frame` overwrites
+            // these with the integrated specific force and the configured
+            // ground datum.
+            g_load: 1.0,
+            agl: state.altitude(),
         }
     }
 

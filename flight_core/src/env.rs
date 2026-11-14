@@ -416,6 +416,8 @@ pub struct AvionicsEnvironment {
     /// RL weather system; when present it supplies the wind the physics flies
     /// through and its penalties are folded into the reward.
     pub weather: Option<WeatherSystem>,
+    /// Body-frame specific force from the most recent step (m/s²).
+    last_specific_force_body: Vector3<f64>,
 }
 
 #[cfg(feature = "full-avionics")]
@@ -444,6 +446,7 @@ impl AvionicsEnvironment {
             step_count: 0,
             wind,
             weather,
+            last_specific_force_body: Vector3::new(0.0, 0.0, -crate::aero::G),
         })
     }
 
@@ -461,6 +464,7 @@ impl AvionicsEnvironment {
         self.avionics.reset();
         self.step_count = 0;
         self.avionics.bus_mut().fc_fault_flags = FaultFlags::default();
+        self.last_specific_force_body = Vector3::new(0.0, 0.0, -crate::aero::G);
         if let Some(wx) = &mut self.weather {
             wx.reset();
         }
@@ -484,7 +488,11 @@ impl AvionicsEnvironment {
 
     /// Ground-truth flight frame for the current step.
     pub fn frame(&self) -> crate::frame::FlightFrame {
-        crate::frame::FlightFrame::capture(&self.sim.state, self.avionics.bus())
+        let mut frame = crate::frame::FlightFrame::capture(&self.sim.state, self.avionics.bus());
+        // Body +Z points down; a positive normal load is upward specific force.
+        frame.g_load = -self.last_specific_force_body.z / crate::aero::G;
+        frame.agl = self.sim.state.altitude() - self.config.ground_altitude;
+        frame
     }
 
     /// Reset to trimmed level flight and clear all injected faults.
@@ -531,7 +539,7 @@ impl AvionicsEnvironment {
             flap: 0.0,
             wing_sweep: 0.0,
         };
-        step(
+        self.last_specific_force_body = step(
             &mut self.sim.state,
             &self.sim.config,
             controls,
@@ -846,6 +854,45 @@ mod tests {
             },
         )
         .expect("aircraft.toml should load")
+    }
+
+    #[cfg(feature = "full-avionics")]
+    #[test]
+    fn frame_reports_level_flight_g_load() {
+        let mut env = test_avionics_env();
+        env.reset();
+        let frame = env.frame();
+        assert!(
+            (0.9..=1.1).contains(&frame.g_load),
+            "level-flight g_load = {}, expected about 1",
+            frame.g_load
+        );
+    }
+
+    #[cfg(feature = "full-avionics")]
+    #[test]
+    fn frame_reports_agl_above_ground_datum() {
+        let path = if std::path::Path::new("../aircraft.toml").exists() {
+            "../aircraft.toml"
+        } else {
+            "aircraft.toml"
+        };
+        let mut env = AvionicsEnvironment::with_config(
+            path,
+            EnvConfig {
+                dt: 0.05,
+                ground_altitude: 250.0,
+                ..Default::default()
+            },
+        )
+        .expect("aircraft.toml should load");
+        env.reset();
+        let frame = env.frame();
+        assert!(
+            (frame.agl - 750.0).abs() < 1.0,
+            "agl = {}, expected 750 m above a 250 m datum",
+            frame.agl
+        );
     }
 
     #[cfg(feature = "full-avionics")]

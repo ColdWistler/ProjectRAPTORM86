@@ -12,6 +12,13 @@ use crate::terrain::Terrain;
 pub struct Simulator {
     pub config: AircraftConfig,
     pub state: AircraftState,
+    /// Body-frame specific force (m/s²) from the last integration step.
+    ///
+    /// This is the non-gravitational (aerodynamic + thrust) force divided by
+    /// mass, i.e. what a body-mounted accelerometer reads. Negating its `z`
+    /// component and dividing by `g0` gives the signed normal load factor
+    /// (body +Z points down, so level flight reads `-g`).
+    pub last_specific_force_body: nalgebra::Vector3<f64>,
 }
 
 impl Simulator {
@@ -21,17 +28,23 @@ impl Simulator {
         let config = load_config(config_path)?;
         let mut state = AircraftState::default();
         state.trim_level_flight(&config, 1000.0, 60.0);
-        Ok(Self { config, state })
+        Ok(Self {
+            config,
+            state,
+            last_specific_force_body: nalgebra::Vector3::new(0.0, 0.0, -crate::aero::G),
+        })
     }
 
     /// Reset the sim back to steady, level flight at 1000 m altitude and
     /// 60 m/s forward speed with exact aerodynamic equilibrium.
     pub fn reset(&mut self) -> (f64, f64) {
+        self.last_specific_force_body = nalgebra::Vector3::new(0.0, 0.0, -crate::aero::G);
         self.state.trim_level_flight(&self.config, 1000.0, 60.0)
     }
 
     /// Trims the simulation to straight and level flight at specified altitude and speed.
     pub fn trim_level_flight(&mut self, altitude: f64, speed: f64) -> (f64, f64) {
+        self.last_specific_force_body = nalgebra::Vector3::new(0.0, 0.0, -crate::aero::G);
         self.state.trim_level_flight(&self.config, altitude, speed)
     }
 
@@ -59,7 +72,7 @@ impl Simulator {
             flap: flaps,
             wing_sweep: 0.0,
         };
-        step(
+        self.last_specific_force_body = step(
             &mut self.state,
             &self.config,
             controls,
