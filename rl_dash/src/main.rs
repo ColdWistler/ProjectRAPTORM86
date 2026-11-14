@@ -27,6 +27,8 @@ use sysinfo::{Disks, Networks, System};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points, Polygon, VLine};
 use serde::Deserialize;
 
+mod flight;
+
 /// Metric registry — keys mirror `metrics.jsonl` fields (and
 /// `godot/scripts/rl_chart.gd` / `rl_agent/dashboard.html`).
 const METRICS: &[(&str, &str)] = &[
