@@ -252,7 +252,7 @@ impl EnvSpec for MissionEnv {
     }
 
     fn frame(&self) -> Option<flight_core::FlightFrame> {
-        None
+        Some(self.inner.frame())
     }
 
     fn ground_altitude(&self) -> f64 {
@@ -324,6 +324,16 @@ mod tests {
     fn mission_env_does_not_double_charge_crashes() {
         let e = env();
         assert_eq!(e.crash_penalty(), 0.0);
+    }
+
+    #[test]
+    fn mission_env_streams_a_frame_after_reset() {
+        let mut e = env();
+        e.reset();
+        let frame = e.frame().expect("mission runs must stream frames");
+        assert!(frame.altitude.is_finite());
+        assert!(frame.g_load.is_finite());
+        assert!(frame.agl >= 0.0, "agl = {} at reset", frame.agl);
     }
 
     #[test]

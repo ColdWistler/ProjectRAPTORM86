@@ -309,6 +309,30 @@ mod tests {
     }
 
     #[test]
+    fn context_reports_pickup_and_home_geometry() {
+        let mut env = mission_env();
+        let s = MissionScenario {
+            id: "geometry".into(),
+            pickup_north: 1200.0,
+            pickup_east: -800.0,
+            pickup_altitude: 1400.0,
+            initial_phase: MissionPhase::Outbound,
+            initial_north: Some(300.0),
+            initial_east: Some(-200.0),
+            initial_altitude: Some(1000.0),
+            initial_airspeed: Some(60.0),
+        };
+        env.reset_with_scenario(&s);
+
+        let ctx = env.context();
+        assert_eq!(ctx.pickup_north, 1200.0);
+        assert_eq!(ctx.pickup_east, -800.0);
+        assert_eq!(ctx.pickup_altitude, 1400.0);
+        assert_eq!(ctx.home_north, 300.0);
+        assert_eq!(ctx.home_east, -200.0);
+    }
+
+    #[test]
     fn reset_with_scenario_pins_geometry() {
         let mut env = mission_env();
         let s = scenario_at_pickup(MissionPhase::Capture, 12.0);
@@ -449,11 +473,21 @@ pub struct MissionStep {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MissionContext {
     pub phase: MissionPhase,
     pub step: usize,
     pub captured: bool,
+    /// Mission pickup north position (m).
+    pub pickup_north: f64,
+    /// Mission pickup east position (m).
+    pub pickup_east: f64,
+    /// Mission pickup altitude (m).
+    pub pickup_altitude: f64,
+    /// Heading-independent home/start north position for this episode (m).
+    pub home_north: f64,
+    /// Heading-independent home/start east position for this episode (m).
+    pub home_east: f64,
 }
 
 use crate::env::{AvionicsAction, AvionicsEnvironment, EnvConfig};
@@ -478,6 +512,11 @@ pub struct MissionEnvironment {
     cached_features: MissionFeatures,
     tension: f64,
     tension_stable_steps: usize,
+    /// Episode home (reset position) north coordinate, captured at reset so the
+    /// stream can draw a return leg even after the aircraft has moved.
+    home_north: f64,
+    /// Episode home east coordinate.
+    home_east: f64,
 }
 
 impl MissionEnvironment {
@@ -540,6 +579,8 @@ impl MissionEnvironment {
             cached_features: MissionFeatures::default(),
             tension: 0.0,
             tension_stable_steps: 0,
+            home_north: 0.0,
+            home_east: 0.0,
         })
     }
 
@@ -580,6 +621,8 @@ impl MissionEnvironment {
             sm.w = 0.0;
         }
         self.scenario = scenario.clone();
+        self.home_north = start_north;
+        self.home_east = start_east;
         self.phase = scenario.initial_phase;
         self.captured = self.phase == MissionPhase::Return;
         self.dwell_steps = 0;
@@ -883,6 +926,11 @@ impl MissionEnvironment {
             phase: self.phase,
             step: self.step_count,
             captured: self.captured,
+            pickup_north: self.scenario.pickup_north,
+            pickup_east: self.scenario.pickup_east,
+            pickup_altitude: self.scenario.pickup_altitude,
+            home_north: self.home_north,
+            home_east: self.home_east,
         }
     }
     pub fn features(&self) -> MissionFeatures {
@@ -896,5 +944,14 @@ impl MissionEnvironment {
     }
     pub fn state_mut(&mut self) -> &mut crate::state::AircraftState {
         self.inner.state_mut()
+    }
+    /// Ground-truth flight frame for the current step.
+    ///
+    /// Delegates to the inner avionics environment so mission runs stream the
+    /// same true-state telemetry (position, attitude, G-load, AGL) as ordinary
+    /// avionics runs. Mission-specific geometry rides on
+    /// [`Self::context`] instead.
+    pub fn frame(&self) -> crate::frame::FlightFrame {
+        self.inner.frame()
     }
 }
