@@ -2,7 +2,7 @@ extends RefCounted
 ## Live reader for a training run's frame ring.
 ##
 ## The `rl_agent` trainer writes every environment step to `frames.bin`, a
-## fixed-size ring of 124-byte `Frame` records, and publishes the write cursor
+## fixed-size ring of 160-byte `Frame` records, and publishes the write cursor
 ## to `stream_head.bin` (a little-endian u64). This class polls the cursor and
 ## pulls down only the frames that are new, so a viewer stays current without
 ## ever re-reading the whole ring.
@@ -22,10 +22,10 @@ const HEAD_FILE := "stream_head.bin"
 const MANIFEST_FILE := "stream.json"
 
 ## Schema this reader understands. Must match `rl_agent::stream::STREAM_SCHEMA`.
-const EXPECTED_SCHEMA := "rl_agent.stream.v1"
+const EXPECTED_SCHEMA := "rl_agent.stream.v2"
 
 ## Bytes per frame record.
-const FRAME_BYTES := 124
+const FRAME_BYTES := 160
 
 ## Number of slots in the ring. Must be a power of two, as the writer relies on
 ## masking rather than a modulo for the wrap.
@@ -60,6 +60,15 @@ const O_THROTTLE := 108
 const O_BARO_ALT := 112
 const O_IAS := 116
 const O_REWARD := 120
+const O_G_LOAD := 124
+const O_AGL := 128
+const O_TARGET_N := 132
+const O_TARGET_E := 136
+const O_TARGET_ALT := 140
+const O_HOME_N := 144
+const O_HOME_E := 148
+const O_PHASE := 152
+const O_MISSION_FLAGS := 156
 
 ## Trail points retained for drawing. Each is a Dictionary of the handful of
 ## fields the view needs, so memory stays flat regardless of run length.
@@ -84,7 +93,9 @@ var head := 0
 var latest: Dictionary = {}
 
 ## Trailing flight path, oldest first. Each entry:
-## `{n, e, alt, yaw, ias, t}` in metres, radians and m/s.
+## `{n, e, alt, yaw, ias, t, g, agl, phase, mission_flags}` in metres,
+## radians, m/s and body-normal G. `phase` is 0..3 for mission runs and
+## `u32::MAX` (4294967295) otherwise.
 var trail: Array = []
 
 ## Frames the ring advanced past that this reader never decoded. Raised both by
@@ -188,7 +199,8 @@ func attach(run_dir: String) -> bool:
 ## own copy on attach.
 const EXPECTED_OFFSETS := [
 	0, 4, 8, 12, 14, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80,
-	84, 88, 92, 96, 100, 104, 108, 112, 116, 120,
+	84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152,
+	156,
 ]
 
 
@@ -317,6 +329,10 @@ func _append(buf: PackedByteArray, base: int) -> void:
 		"yaw": _f32(buf, base + O_YAW),
 		"ias": _f32(buf, base + O_AIRSPEED),
 		"t": _f32(buf, base + O_SIM_TIME),
+		"g": _f32(buf, base + O_G_LOAD),
+		"agl": _f32(buf, base + O_AGL),
+		"phase": _u32(buf, base + O_PHASE),
+		"mission_flags": _u32(buf, base + O_MISSION_FLAGS),
 		"it": iteration,
 		"step": step,
 		"ep": episode,
@@ -358,6 +374,15 @@ func _append(buf: PackedByteArray, base: int) -> void:
 		"baro_altitude": _f32(buf, base + O_BARO_ALT),
 		"airspeed_indicated": _f32(buf, base + O_IAS),
 		"reward": _f32(buf, base + O_REWARD),
+		"g_load": _f32(buf, base + O_G_LOAD),
+		"agl": _f32(buf, base + O_AGL),
+		"target_north": _f32(buf, base + O_TARGET_N),
+		"target_east": _f32(buf, base + O_TARGET_E),
+		"target_altitude": _f32(buf, base + O_TARGET_ALT),
+		"home_north": _f32(buf, base + O_HOME_N),
+		"home_east": _f32(buf, base + O_HOME_E),
+		"phase": _u32(buf, base + O_PHASE),
+		"mission_flags": _u32(buf, base + O_MISSION_FLAGS),
 	}
 
 
