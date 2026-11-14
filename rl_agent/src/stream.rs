@@ -163,6 +163,10 @@ pub struct Frame {
 
 impl Frame {
     /// Project a [`FlightFrame`] into the wire layout.
+    // The arguments mirror the frame's fixed wire columns one-for-one; grouping
+    // them into a struct would only add a throwaway allocation for the single
+    // caller (the trainer's per-step observer).
+    #[allow(clippy::too_many_arguments)]
     pub fn from_flight(
         f: &FlightFrame,
         action: &[f32],
@@ -1172,7 +1176,10 @@ mod tests {
         // seek to the slot the cursor names, decode, and confirm it is the
         // frame that was written last.
         let cursor = read_head(&head).expect("head sidecar must be readable");
-        assert_eq!(cursor, 300, "cursor must count every frame, not just flushed batches");
+        assert_eq!(
+            cursor, 300,
+            "cursor must count every frame, not just flushed batches"
+        );
         let bytes = std::fs::read(&ring).unwrap();
         let slot = (cursor as usize - 1) & (RING_SLOTS - 1);
         let newest = Frame::decode(&bytes[slot * FRAME_BYTES..(slot + 1) * FRAME_BYTES]).unwrap();
@@ -1229,9 +1236,8 @@ mod tests {
         };
         // SAFETY: `Frame` is `repr(C)` over POD scalars — the same soundness
         // argument `FrameRing::push` relies on.
-        let bytes: &[u8] = unsafe {
-            std::slice::from_raw_parts(&probe as *const Frame as *const u8, FRAME_BYTES)
-        };
+        let bytes: &[u8] =
+            unsafe { std::slice::from_raw_parts(&probe as *const Frame as *const u8, FRAME_BYTES) };
         assert_eq!(bytes.len(), FRAME_BYTES);
 
         let u32_at = |off: usize| u32::from_ne_bytes(bytes[off..off + 4].try_into().unwrap());
@@ -1241,9 +1247,9 @@ mod tests {
         // Expected values, positionally aligned with FRAME_FIELD_NAMES. The
         // first five are integers; the rest are 1.0, 2.0, ... in order.
         let expected: [f64; FRAME_FIELD_COUNT] = [
-            11.0, 22.0, 33.0, 44.0, 55.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0,
-            11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0,
-            25.0, 26.0, 27.0,
+            11.0, 22.0, 33.0, 44.0, 55.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0,
+            12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0,
+            26.0, 27.0,
         ];
 
         for (i, name) in FRAME_FIELD_NAMES.iter().enumerate() {

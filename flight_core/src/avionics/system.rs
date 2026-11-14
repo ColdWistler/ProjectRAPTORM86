@@ -98,7 +98,10 @@ impl AvionicsSystem {
     /// step. `add_sensor`/`add_controller`/`add_actuator` remain available for
     /// the trait-specific stages.
     pub fn add_component(&mut self, device: Box<dyn AvionicsComponent>) {
-        tracing_log(&format!("[Avionics] registered component: {}", device.name()));
+        tracing_log(&format!(
+            "[Avionics] registered component: {}",
+            device.name()
+        ));
         self.devices.push(device);
     }
 

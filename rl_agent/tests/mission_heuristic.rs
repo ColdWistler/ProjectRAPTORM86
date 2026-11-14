@@ -1,6 +1,7 @@
 //! Restored mission-heuristic regression gate.
 //!
-//! `task-7-report.md` and `task-8-report.md` referenced this file, but it was
+//! `docs/reports/task-7-report.md` and `docs/reports/task-8-report.md`
+//! referenced this file, but it was
 //! never committed. The bounds check protects the avionics action contract;
 //! the completion gate tracks whether the heuristic can actually finish a
 //! mission (gated on T06 until the capture-approach profile lands).
@@ -133,5 +134,8 @@ fn heuristic_completes_at_least_one_of_the_first_three_exam_scenarios() {
             successes += 1;
         }
     }
-    assert!(successes >= 1, "heuristic completed {successes}/3; see Task 6");
+    assert!(
+        successes >= 1,
+        "heuristic completed {successes}/3; see Task 6"
+    );
 }

@@ -1,6 +1,6 @@
 //! Soft Actor-Critic (SAC) — off-policy twin-critic with entropy bonus.
 //! Continuous tanh 4-D actions, uniform replay, Polyak target averaging.
-use crate::algo::{Algorithm, AlgoSpec, UpdateBatch, UpdateStats, ALGO_SAC};
+use crate::algo::{AlgoSpec, Algorithm, UpdateBatch, UpdateStats, ALGO_SAC};
 use crate::buffer::Transition;
 use crate::net::{polyak_linear, NetConfig, LN_2PI};
 use crate::normalize::RunningNormalizer;
@@ -8,14 +8,14 @@ use burn::grad_clipping::GradientClippingConfig;
 use burn::nn::{Linear, LinearConfig};
 use burn::optim::{AdamW, AdamWConfig, GradientsParams, Optimizer};
 use burn::prelude::*;
+use burn::record::{BinFileRecorder, FullPrecisionSettings};
+use burn::tensor::backend::AutodiffBackend;
+use rand::rngs::StdRng;
 use rand::Rng;
 use rand::SeedableRng;
-use rand::rngs::StdRng;
 use rand_distr::Distribution;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use burn::record::{BinFileRecorder, FullPrecisionSettings};
-use burn::tensor::backend::AutodiffBackend;
 
 pub const ACTION_CLAMP: f32 = 0.999_999;
 
@@ -65,20 +65,31 @@ pub struct UniformReplay {
 
 impl UniformReplay {
     fn new(cap: usize) -> Self {
-        Self { capacity: cap, count: 0, items: vec![None; cap] }
+        Self {
+            capacity: cap,
+            count: 0,
+            items: vec![None; cap],
+        }
     }
-    fn len(&self) -> usize { self.items.iter().filter(|o| o.is_some()).count() }
+    fn len(&self) -> usize {
+        self.items.iter().filter(|o| o.is_some()).count()
+    }
     fn push(&mut self, item: ReplayItem) {
         let idx = self.count % self.capacity;
         self.items[idx] = Some(item);
         self.count += 1;
     }
     fn sample(&mut self, n: usize, rng: &mut StdRng) -> Vec<ReplayItem> {
-        let filled: Vec<usize> = self.items.iter().enumerate()
+        let filled: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
             .filter(|(_, v)| v.is_some())
             .map(|(i, _)| i)
             .collect();
-        if filled.is_empty() { return Vec::new(); }
+        if filled.is_empty() {
+            return Vec::new();
+        }
         let n = n.min(filled.len());
         let mut out = Vec::with_capacity(n);
         let mut chosen = filled.clone();
@@ -105,10 +116,23 @@ pub struct ActorNet<B: Backend> {
 
 impl<B: Backend> ActorNet<B> {
     pub fn new(device: &B::Device, obs_dim: usize, act_dim: usize, hidden: usize) -> Self {
-        let trunk = LinearConfig::new(obs_dim, hidden).with_bias(true).init(device);
-        let mean_head = LinearConfig::new(hidden, act_dim).with_bias(true).init(device);
-        let log_std_head = LinearConfig::new(hidden, act_dim).with_bias(true).init(device);
-        Self { trunk, mean_head, log_std_head, device: device.clone(), obs_dim, act_dim }
+        let trunk = LinearConfig::new(obs_dim, hidden)
+            .with_bias(true)
+            .init(device);
+        let mean_head = LinearConfig::new(hidden, act_dim)
+            .with_bias(true)
+            .init(device);
+        let log_std_head = LinearConfig::new(hidden, act_dim)
+            .with_bias(true)
+            .init(device);
+        Self {
+            trunk,
+            mean_head,
+            log_std_head,
+            device: device.clone(),
+            obs_dim,
+            act_dim,
+        }
     }
 
     pub fn forward(&self, obs: Tensor<B, 2>) -> (Tensor<B, 2>, Tensor<B, 2>) {
@@ -201,10 +225,21 @@ pub struct CriticNet<B: Backend> {
 
 impl<B: Backend> CriticNet<B> {
     pub fn new(device: &B::Device, obs_dim: usize, act_dim: usize, hidden: usize) -> Self {
-        let trunk = LinearConfig::new(obs_dim + act_dim, hidden).with_bias(true).init(device);
-        let fc2 = LinearConfig::new(hidden, hidden).with_bias(true).init(device);
+        let trunk = LinearConfig::new(obs_dim + act_dim, hidden)
+            .with_bias(true)
+            .init(device);
+        let fc2 = LinearConfig::new(hidden, hidden)
+            .with_bias(true)
+            .init(device);
         let q_head = LinearConfig::new(hidden, 1).with_bias(true).init(device);
-        Self { trunk, fc2, q_head, device: device.clone(), obs_dim, act_dim }
+        Self {
+            trunk,
+            fc2,
+            q_head,
+            device: device.clone(),
+            obs_dim,
+            act_dim,
+        }
     }
 
     pub fn forward(&self, obs_act: Tensor<B, 2>) -> Tensor<B, 1> {
@@ -283,19 +318,27 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
     }
 
     fn sample_action(&mut self, obs_norm: &[f32]) -> (Vec<f32>, f32) {
-        let obs_t = Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
+        let obs_t =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let (mean, log_std) = self.actor.forward(obs_t.clone());
         let mean_v = mean.into_data().to_vec::<f32>().expect("mean f32");
-        let std_v = log_std.into_data().to_vec::<f32>().expect("std f32").iter().map(|s| s.exp()).collect::<Vec<_>>();
+        let std_v = log_std
+            .into_data()
+            .to_vec::<f32>()
+            .expect("std f32")
+            .iter()
+            .map(|s| s.exp())
+            .collect::<Vec<_>>();
         let mut action = Vec::with_capacity(self.net_cfg.action_dim);
         let mut log_prob = 0.0f32;
         for d in 0..self.net_cfg.action_dim {
             let noise: f32 = rand_distr::StandardNormal.sample(&mut self.rng);
-            let u = mean_v[d] + std_v[d] * noise as f32;
+            let u = mean_v[d] + std_v[d] * noise;
             let a = u.tanh();
             action.push(a.clamp(-ACTION_CLAMP, ACTION_CLAMP));
             // log prob correction for tanh squash
-            let logp = -0.5 * (noise as f32).powi(2) - std_v[d].ln() - 0.5 * (2.0f32 * std::f32::consts::PI).ln();
+            let logp =
+                -0.5 * noise.powi(2) - std_v[d].ln() - 0.5 * (2.0f32 * std::f32::consts::PI).ln();
             let correction = (1.0 - a * a).ln();
             log_prob += logp + correction;
         }
@@ -307,10 +350,13 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
     }
 
     pub fn deterministic_action(&self, obs_norm: &[f32]) -> Vec<f32> {
-        let obs_t = Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
+        let obs_t =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let (mean, _log_std) = self.actor.forward(obs_t);
         let v: Vec<f32> = mean.into_data().to_vec::<f32>().expect("mean f32");
-        v.into_iter().map(|a| a.tanh().clamp(-ACTION_CLAMP, ACTION_CLAMP)).collect()
+        v.into_iter()
+            .map(|a| a.tanh().clamp(-ACTION_CLAMP, ACTION_CLAMP))
+            .collect()
     }
 
     pub fn value_single(&self, obs_norm: &[f32]) -> f32 {
@@ -319,7 +365,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
         let mut flat = Vec::with_capacity(self.net_cfg.obs_dim + self.net_cfg.action_dim);
         flat.extend_from_slice(&obs);
         flat.extend_from_slice(&zeros);
-        let t = Tensor::<B, 1>::from_floats(flat.as_slice(), &self.device).reshape([1, self.net_cfg.obs_dim + self.net_cfg.action_dim]);
+        let t = Tensor::<B, 1>::from_floats(flat.as_slice(), &self.device)
+            .reshape([1, self.net_cfg.obs_dim + self.net_cfg.action_dim]);
         let q1 = self.q1.forward(t.clone());
         let q2 = self.q2.forward(t);
         let q1_v = q1.into_scalar();
@@ -331,13 +378,29 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
         let n = obs_norm_flat.len() / self.net_cfg.obs_dim;
         let mut flat = Vec::with_capacity(n * (self.net_cfg.obs_dim + self.net_cfg.action_dim));
         for i in 0..n {
-            flat.extend_from_slice(&obs_norm_flat[i * self.net_cfg.obs_dim..(i + 1) * self.net_cfg.obs_dim]);
-            flat.extend(std::iter::repeat(0.0f32).take(self.net_cfg.action_dim));
+            flat.extend_from_slice(
+                &obs_norm_flat[i * self.net_cfg.obs_dim..(i + 1) * self.net_cfg.obs_dim],
+            );
+            flat.extend(std::iter::repeat_n(0.0f32, self.net_cfg.action_dim));
         }
-        let t = Tensor::<B, 1>::from_floats(flat.as_slice(), &self.device).reshape([n, self.net_cfg.obs_dim + self.net_cfg.action_dim]);
-        let q1 = self.q1.forward(t.clone()).into_data().to_vec::<f32>().expect("q f32");
-        let q2 = self.q2.forward(t).into_data().to_vec::<f32>().expect("q f32");
-        q1.iter().zip(q2.iter()).map(|(a, b)| (*a).min(*b)).collect()
+        let t = Tensor::<B, 1>::from_floats(flat.as_slice(), &self.device)
+            .reshape([n, self.net_cfg.obs_dim + self.net_cfg.action_dim]);
+        let q1 = self
+            .q1
+            .forward(t.clone())
+            .into_data()
+            .to_vec::<f32>()
+            .expect("q f32");
+        let q2 = self
+            .q2
+            .forward(t)
+            .into_data()
+            .to_vec::<f32>()
+            .expect("q f32");
+        q1.iter()
+            .zip(q2.iter())
+            .map(|(a, b)| (*a).min(*b))
+            .collect()
     }
 
     pub fn replay_push(&mut self, item: ReplayItem) {
@@ -359,7 +422,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
     /// target track the online network one step behind at best and destroys
     /// the slowly-moving target the Bellman target relies on.
     fn polyak_target(&mut self) {
-        let tau = self.cfg.tau as f32;
+        let tau = self.cfg.tau;
         self.q1_target = polyak_critic(&self.q1_target, &self.q1, tau);
         self.q2_target = polyak_critic(&self.q2_target, &self.q2, tau);
     }
@@ -408,12 +471,11 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
         let obs = self.normalizer.normalize_batch(&obs_raw);
         let next_obs = self.normalizer.normalize_batch(&next_obs_raw);
 
-        let obs_t = Tensor::<B, 1>::from_floats(obs.as_slice(), &self.device)
-            .reshape([m, obs_dim]);
-        let next_obs_t = Tensor::<B, 1>::from_floats(next_obs.as_slice(), &self.device)
-            .reshape([m, obs_dim]);
-        let act_t = Tensor::<B, 1>::from_floats(act_flat.as_slice(), &self.device)
-            .reshape([m, act_dim]);
+        let obs_t = Tensor::<B, 1>::from_floats(obs.as_slice(), &self.device).reshape([m, obs_dim]);
+        let next_obs_t =
+            Tensor::<B, 1>::from_floats(next_obs.as_slice(), &self.device).reshape([m, obs_dim]);
+        let act_t =
+            Tensor::<B, 1>::from_floats(act_flat.as_slice(), &self.device).reshape([m, act_dim]);
         let rewards_t = Tensor::<B, 1>::from_floats(rewards.as_slice(), &self.device);
         let alive_t = Tensor::<B, 1>::from_floats(alive.as_slice(), &self.device);
 
@@ -433,13 +495,17 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
         let loss1 = (preds1 - targets.clone()).powf_scalar(2.0).mean();
         let grads1 = loss1.backward();
         let grads1_params = GradientsParams::from_grads(grads1, &self.q1);
-        self.q1 = self.critic_opt.step(self.cfg.lr as f64, self.q1.clone(), grads1_params);
+        self.q1 = self
+            .critic_opt
+            .step(self.cfg.lr as f64, self.q1.clone(), grads1_params);
 
         let preds2 = self.q2.forward(q_input.clone());
         let loss2 = (preds2 - targets.clone()).powf_scalar(2.0).mean();
         let grads2 = loss2.backward();
         let grads2_params = GradientsParams::from_grads(grads2, &self.q2);
-        self.q2 = self.critic_opt.step(self.cfg.lr as f64, self.q2.clone(), grads2_params);
+        self.q2 = self
+            .critic_opt
+            .step(self.cfg.lr as f64, self.q2.clone(), grads2_params);
 
         // ---- Actor update (fully in-tensor) ----
         // The policy gradient needs `∂Q/∂a`, so the actor's action must stay
@@ -457,7 +523,9 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
             .mean();
         let grads_a = actor_loss.backward();
         let grads_a_params = GradientsParams::from_grads(grads_a, &self.actor);
-        self.actor = self.actor_opt.step(self.cfg.lr as f64, self.actor.clone(), grads_a_params);
+        self.actor = self
+            .actor_opt
+            .step(self.cfg.lr as f64, self.actor.clone(), grads_a_params);
 
         // ---- Target critics ----
         self.polyak_target();
@@ -482,11 +550,24 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
         Ok(())
     }
 
-    pub fn load_weights(&mut self, dir: &Path, device: &B::Device) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn load_weights(
+        &mut self,
+        dir: &Path,
+        device: &B::Device,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
-        self.actor = self.actor.clone().load_file(dir.join("actor"), &recorder, device)?;
-        self.q1 = self.q1.clone().load_file(dir.join("q1"), &recorder, device)?;
-        self.q2 = self.q2.clone().load_file(dir.join("q2"), &recorder, device)?;
+        self.actor = self
+            .actor
+            .clone()
+            .load_file(dir.join("actor"), &recorder, device)?;
+        self.q1 = self
+            .q1
+            .clone()
+            .load_file(dir.join("q1"), &recorder, device)?;
+        self.q2 = self
+            .q2
+            .clone()
+            .load_file(dir.join("q2"), &recorder, device)?;
         self.q1_target = self.q1.clone();
         self.q2_target = self.q2.clone();
         Ok(())
@@ -494,16 +575,36 @@ impl<B: AutodiffBackend<FloatElem = f32>> SacAgent<B> {
 }
 
 impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for SacAgent<B> {
-    fn id(&self) -> &'static str { ALGO_SAC }
-    fn net_config(&self) -> &NetConfig { &self.net_cfg }
-    fn spec(&self) -> AlgoSpec { AlgoSpec::Sac { config: self.cfg } }
-    fn td_params(&self) -> (f32, f32) { (self.cfg.gamma, 0.95) }
-    fn act(&mut self, obs_norm: &[f32]) -> (Vec<f32>, f32) { self.act(obs_norm) }
-    fn deterministic_action(&self, obs_norm: &[f32]) -> Vec<f32> { self.deterministic_action(obs_norm) }
-    fn value_single(&self, obs_norm: &[f32]) -> f32 { self.value_single(obs_norm) }
-    fn value_all(&self, obs_norm_flat: &[f32]) -> Vec<f32> { self.value_all(obs_norm_flat) }
-    fn update(&mut self, batch: &UpdateBatch) -> UpdateStats { self.update(batch) }
-    fn is_off_policy(&self) -> bool { true }
+    fn id(&self) -> &'static str {
+        ALGO_SAC
+    }
+    fn net_config(&self) -> &NetConfig {
+        &self.net_cfg
+    }
+    fn spec(&self) -> AlgoSpec {
+        AlgoSpec::Sac { config: self.cfg }
+    }
+    fn td_params(&self) -> (f32, f32) {
+        (self.cfg.gamma, 0.95)
+    }
+    fn act(&mut self, obs_norm: &[f32]) -> (Vec<f32>, f32) {
+        self.act(obs_norm)
+    }
+    fn deterministic_action(&self, obs_norm: &[f32]) -> Vec<f32> {
+        self.deterministic_action(obs_norm)
+    }
+    fn value_single(&self, obs_norm: &[f32]) -> f32 {
+        self.value_single(obs_norm)
+    }
+    fn value_all(&self, obs_norm_flat: &[f32]) -> Vec<f32> {
+        self.value_all(obs_norm_flat)
+    }
+    fn update(&mut self, batch: &UpdateBatch) -> UpdateStats {
+        self.update(batch)
+    }
+    fn is_off_policy(&self) -> bool {
+        true
+    }
     fn observe_transition(&mut self, transition: &Transition) {
         self.replay_push(ReplayItem {
             obs: transition.obs.clone(),
@@ -514,23 +615,40 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for SacAgent<B> {
             next_obs: transition.next_obs.clone(),
         });
     }
-    fn gradient_steps_per_env_step(&self) -> f32 { 1.0 }
-    fn set_normalizer(&mut self, normalizer: RunningNormalizer) { self.normalizer = normalizer; }
-    fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> { self.save_weights(dir) }
-    fn load_weights(&mut self, dir: &Path, device: &B::Device) -> Result<(), Box<dyn std::error::Error>> { self.load_weights(dir, device) }
+    fn gradient_steps_per_env_step(&self) -> f32 {
+        1.0
+    }
+    fn set_normalizer(&mut self, normalizer: RunningNormalizer) {
+        self.normalizer = normalizer;
+    }
+    fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        self.save_weights(dir)
+    }
+    fn load_weights(
+        &mut self,
+        dir: &Path,
+        device: &B::Device,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.load_weights(dir, device)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::algo::{AlgoSpec, ALGO_SAC};
-    use crate::backend::{Cpu, cpu_device};
+    use crate::backend::{cpu_device, Cpu};
     use crate::buffer::Transition;
     use crate::net::NetConfig;
 
     fn agent() -> SacAgent<Cpu> {
         let device = cpu_device();
-        let ncfg = NetConfig { obs_dim: 4, hidden: 16, action_dim: 4, log_std_init: -0.5 };
+        let ncfg = NetConfig {
+            obs_dim: 4,
+            hidden: 16,
+            action_dim: 4,
+            log_std_init: -0.5,
+        };
         SacAgent::new(&device, &ncfg, &SacConfig::default(), 1)
     }
 
@@ -539,14 +657,25 @@ mod tests {
         let mut a = agent();
         let (action, _lp) = a.act(&[0.1, -0.2, 0.3, 0.4]);
         assert_eq!(action.len(), 4);
-        for &x in &action { assert!(x.abs() <= 1.0, "action out of tanh bound: {x}"); }
+        for &x in &action {
+            assert!(x.abs() <= 1.0, "action out of tanh bound: {x}");
+        }
     }
 
     #[test]
     fn replay_sample_uniform() {
         let mut a = agent();
-        let item = ReplayItem { obs: vec![0.1;4], action: vec![0.2, -0.3, 0.1, 0.4], reward: 1.0, terminated: false, truncated: false, next_obs: vec![0.1;4] };
-        for _ in 0..100 { a.replay_push(item.clone()); }
+        let item = ReplayItem {
+            obs: vec![0.1; 4],
+            action: vec![0.2, -0.3, 0.1, 0.4],
+            reward: 1.0,
+            terminated: false,
+            truncated: false,
+            next_obs: vec![0.1; 4],
+        };
+        for _ in 0..100 {
+            a.replay_push(item.clone());
+        }
         let samples = a.replay_sample(2);
         assert!(!samples.is_empty());
         for s in &samples {
@@ -646,10 +775,7 @@ mod tests {
             online_after, target_after,
             "SAC target critic was hard-synced; spec requires Polyak averaging with tau"
         );
-        assert_ne!(
-            target_before, target_after,
-            "SAC target critic never moved"
-        );
+        assert_ne!(target_before, target_after, "SAC target critic never moved");
         let online_delta = max_delta(&online_before, &online_after);
         let target_delta = max_delta(&target_before, &target_after);
         assert!(
@@ -673,6 +799,10 @@ mod tests {
             next_obs: vec![0.3; 4],
         };
         Algorithm::observe_transition(&mut a, &t);
-        assert_eq!(a.replay_len(), 1, "SAC replay did not receive the transition");
+        assert_eq!(
+            a.replay_len(),
+            1,
+            "SAC replay did not receive the transition"
+        );
     }
 }

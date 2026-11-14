@@ -48,30 +48,30 @@
 //! Evaluation metrics compare the noisy `baro_altitude` / `airspeed_indicated`
 //! channels against the environment's `target_altitude` / `target_airspeed`.
 
+pub mod a2c;
 pub mod algo;
 pub mod backend;
 pub mod buffer;
-pub mod gae;
-pub mod net;
-pub mod normalize;
-pub mod ppo;
-pub mod a2c;
-pub mod d3qn;
-pub mod sac;
-pub mod td3;
-pub mod stream;
-pub mod telemetry;
 pub mod contracts;
-pub mod trainer;
-pub mod mission_env;
-pub mod policy;
+pub mod d3qn;
 pub mod eval;
 pub mod expert;
-pub mod selector;
+pub mod gae;
 pub mod learned_gate;
+pub mod mission_env;
+pub mod net;
+pub mod normalize;
+pub mod policy;
+pub mod ppo;
+pub mod sac;
+pub mod selector;
+pub mod stream;
+pub mod td3;
+pub mod telemetry;
+pub mod trainer;
 pub mod weather_exam;
 
-pub use algo::{Algorithm, AlgoSpec};
+pub use algo::{AlgoSpec, Algorithm};
 
 /// Number of continuous action dimensions
 /// (`roll_cmd`, `pitch_cmd`, `yaw_rate_cmd`, `throttle`).

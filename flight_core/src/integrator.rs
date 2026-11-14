@@ -118,7 +118,8 @@ fn derivatives(
 
     // Shape-based wind interaction: the imposed wind pushes on the aircraft's
     // flat-plate collision-shape panels, adding a geometry-dependent force.
-    let (shape_force, shape_moment) = compute_shape_wind(&aircraft, &config.collision_panels, wind_earth);
+    let (shape_force, shape_moment) =
+        compute_shape_wind(&aircraft, &config.collision_panels, wind_earth);
     forces += shape_force;
 
     // --- Translational kinematics ---------------------------------------
@@ -148,14 +149,8 @@ fn derivatives(
     let alpha_dot = (s.u * accel.z - s.w * accel.x) / v_t_sq.max(ALPHA_DOT_SQ_MIN);
 
     // --- Rotational dynamics (Euler's equations) ------------------------
-    let mut moments = compute_moments_with_terrain(
-        &aircraft,
-        config,
-        controls,
-        alpha_dot,
-        wind_earth,
-        terrain,
-    );
+    let mut moments =
+        compute_moments_with_terrain(&aircraft, config, controls, alpha_dot, wind_earth, terrain);
     moments += shape_moment;
     let ixx = config.ixx.max(1e-6);
     let iyy = config.iyy.max(1e-6);

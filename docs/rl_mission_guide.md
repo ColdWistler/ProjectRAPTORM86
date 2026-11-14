@@ -2,7 +2,7 @@
 
 **Status:** milestone 1 / foundation — mission environment, contract, heuristic, evaluator.
 **Scope:** `flight_core::mission.rs`, `rl_agent::mission_env`, `policy`/`eval`, `selector` (rule-based).
-**Related:** `docs/rl_agent_guide.md` (avionics trainer), `docs/rl_weather_guide.md` (weather layer), `ARCHITECTURE_REVIEW.md`, `docs/superpowers/specs/2026-11-04-rl-mission-zoo-design.md`.
+**Related:** `docs/rl_agent_guide.md` (avionics trainer), `docs/rl_weather_guide.md` (weather layer), `docs/reports/architecture-review-2026-10-28.md`, `docs/superpowers/specs/2026-11-04-rl-mission-zoo-design.md`.
 
 ---
 

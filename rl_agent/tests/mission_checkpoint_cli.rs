@@ -41,10 +41,27 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
 fn train_mission(dir: &std::path::Path, extra: &[&str]) {
     let mut cmd = Command::new(bin());
     cmd.args([
-        "--mode", "train", "--mission", "mission", "--algo", "ppo",
-        "--backend", "cpu", "--iterations", "1", "--rollout", "64",
-        "--env-max-steps", "64", "--seed", "42", "--telemetry", "off",
-        "--save-every", "1", "--config",
+        "--mode",
+        "train",
+        "--mission",
+        "mission",
+        "--algo",
+        "ppo",
+        "--backend",
+        "cpu",
+        "--iterations",
+        "1",
+        "--rollout",
+        "64",
+        "--env-max-steps",
+        "64",
+        "--seed",
+        "42",
+        "--telemetry",
+        "off",
+        "--save-every",
+        "1",
+        "--config",
     ])
     .arg(mission_config())
     .args(extra)
@@ -69,7 +86,11 @@ fn mission_training_writes_expert_mission_and_reward_json() {
     train_mission(&dir, &[]);
 
     for name in ["expert.json", "mission.json", "reward.json"] {
-        assert!(dir.join(name).exists(), "missing {name} in {}", dir.display());
+        assert!(
+            dir.join(name).exists(),
+            "missing {name} in {}",
+            dir.display()
+        );
     }
 
     let expert = read_json(&dir, "expert.json");
@@ -99,7 +120,10 @@ fn mission_specialization_is_persisted_and_card_round_trips() {
     assert_eq!(expert["specialization"], "capture");
 
     let card = rl_agent::policy::ExpertCard::from_checkpoint(dir.to_str().unwrap(), "ppo").unwrap();
-    assert_eq!(card.specialization, rl_agent::policy::Specialization::Capture);
+    assert_eq!(
+        card.specialization,
+        rl_agent::policy::Specialization::Capture
+    );
     assert_eq!(card.contract, "mission.v1");
     assert_eq!(card.reward_profile, "balanced");
     assert_eq!(card.obs_mask.len(), 32);
@@ -113,9 +137,23 @@ fn avionics_training_writes_no_mission_metadata() {
     let dir = temp_dir("avionics");
     let out = Command::new(bin())
         .args([
-            "--mode", "train", "--backend", "cpu", "--iterations", "1",
-            "--rollout", "64", "--env-max-steps", "64", "--seed", "42",
-            "--telemetry", "off", "--save-every", "1", "--config",
+            "--mode",
+            "train",
+            "--backend",
+            "cpu",
+            "--iterations",
+            "1",
+            "--rollout",
+            "64",
+            "--env-max-steps",
+            "64",
+            "--seed",
+            "42",
+            "--telemetry",
+            "off",
+            "--save-every",
+            "1",
+            "--config",
         ])
         .arg(avionics_config())
         .arg("--checkpoint")

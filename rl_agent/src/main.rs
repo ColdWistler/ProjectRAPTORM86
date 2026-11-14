@@ -12,19 +12,19 @@ use std::time::Duration;
 
 use burn::tensor::backend::AutodiffBackend;
 
+use flight_core::{MissionConfig, MissionEnvironment};
 use rl_agent::algo::{AlgoSpec, ALGO_HYBRID, ALGO_PPO};
 use rl_agent::backend::{cpu_device, probe_gpu_train, try_gpu_device, Cpu, Gpu};
+use rl_agent::expert::ExpertRegistry;
 use rl_agent::net::NetConfig;
+use rl_agent::policy::{ExpertCard, HeuristicPolicy, Policy, RlPolicy};
+use rl_agent::selector::{PhaseSelector, SelectorConfig};
 use rl_agent::telemetry::TelemetryConfig;
 use rl_agent::trainer::{
     evaluate, load_checkpoint, run_mission, run_with_observer, AvionicsEnv, TrainObserver,
     TrainerConfig,
 };
 use rl_agent::{ACTION_DIM, AVIONICS_OBS_DIM};
-use rl_agent::expert::ExpertRegistry;
-use rl_agent::policy::{ExpertCard, HeuristicPolicy, Policy, RlPolicy};
-use rl_agent::selector::{PhaseSelector, SelectorConfig};
-use flight_core::{MissionConfig, MissionEnvironment};
 
 const USAGE: &str = "\
 rl_agent — burn/PPO trainer for the flight_core AvionicsEnvironment
@@ -423,7 +423,8 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
             let profile = build_reward_profile(args)?;
             let mut env = MissionEnvironment::new(&config_path, mission_cfg.clone(), tcfg.seed)?;
             let mut policy: Box<dyn Policy> = if model_id(args) == "heuristic" {
-                let v_stall = flight_core::stall_speed(env.aircraft_config(), mission_cfg.cruise_altitude);
+                let v_stall =
+                    flight_core::stall_speed(env.aircraft_config(), mission_cfg.cruise_altitude);
                 Box::new(HeuristicPolicy::new(
                     mission_cfg.cruise_airspeed,
                     mission_cfg.resolve_capture_speed(env.aircraft_config()),
@@ -448,7 +449,11 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                     &tcfg.checkpoint_dir,
                     cp.algorithm.id(),
                 )?;
-                Box::new(rl_agent::policy::RlPolicy::new(cp.algorithm, cp.normalizer, card))
+                Box::new(rl_agent::policy::RlPolicy::new(
+                    cp.algorithm,
+                    cp.normalizer,
+                    card,
+                ))
             };
             let scenarios = match args.get("scenarios") {
                 Some(path) => rl_agent::eval::load_scenarios(path)?,
@@ -461,7 +466,10 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                 mission_cfg.max_steps,
                 &profile,
             );
-            let out = args.get("out").cloned().unwrap_or_else(|| tcfg.checkpoint_dir.clone());
+            let out = args
+                .get("out")
+                .cloned()
+                .unwrap_or_else(|| tcfg.checkpoint_dir.clone());
             let dir = std::path::Path::new(&out);
             std::fs::create_dir_all(dir)?;
             // Set expert / contract correctly on returned suite
@@ -481,11 +489,17 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
             );
             Ok(())
         }
-        other => Err(format!("unknown --mode `{other}` (expected train, eval, or eval-suite)").into()),
+        other => {
+            Err(format!("unknown --mode `{other}` (expected train, eval, or eval-suite)").into())
+        }
     }
 }
 
-fn get_num<T>(args: &HashMap<String, String>, key: &str, default: T) -> Result<T, Box<dyn std::error::Error>>
+fn get_num<T>(
+    args: &HashMap<String, String>,
+    key: &str,
+    default: T,
+) -> Result<T, Box<dyn std::error::Error>>
 where
     T: std::str::FromStr,
     <T as std::str::FromStr>::Err: std::fmt::Display,
@@ -498,7 +512,9 @@ where
     }
 }
 
-fn build_trainer_config(args: &HashMap<String, String>) -> Result<TrainerConfig, Box<dyn std::error::Error>> {
+fn build_trainer_config(
+    args: &HashMap<String, String>,
+) -> Result<TrainerConfig, Box<dyn std::error::Error>> {
     let mut cfg = TrainerConfig::default();
     cfg.iterations = get_num(args, "iterations", cfg.iterations)?;
     cfg.rollout_steps = get_num(args, "rollout", cfg.rollout_steps)?;
@@ -539,11 +555,10 @@ fn build_observer(
     Ok(TrainObserver::pending(flag("stream")?, flag("control")?))
 }
 
-fn build_telemetry_config(args: &HashMap<String, String>) -> Result<TelemetryConfig, Box<dyn std::error::Error>> {
-    let enabled = args
-        .get("telemetry")
-        .map(String::as_str)
-        .unwrap_or("on");
+fn build_telemetry_config(
+    args: &HashMap<String, String>,
+) -> Result<TelemetryConfig, Box<dyn std::error::Error>> {
+    let enabled = args.get("telemetry").map(String::as_str).unwrap_or("on");
     if enabled == "off" {
         return Ok(TelemetryConfig::disabled());
     }
@@ -558,7 +573,9 @@ fn build_telemetry_config(args: &HashMap<String, String>) -> Result<TelemetryCon
     Ok(TelemetryConfig { run_root, name })
 }
 
-fn build_net_config(args: &HashMap<String, String>) -> Result<NetConfig, Box<dyn std::error::Error>> {
+fn build_net_config(
+    args: &HashMap<String, String>,
+) -> Result<NetConfig, Box<dyn std::error::Error>> {
     Ok(NetConfig {
         obs_dim: if is_mission_mode(args) {
             rl_agent::contracts::MISSION_OBS_DIM
@@ -599,12 +616,15 @@ fn config_path(args: &HashMap<String, String>) -> String {
 }
 
 fn model_id(args: &HashMap<String, String>) -> &str {
-    args.get("model").map(String::as_str)
+    args.get("model")
+        .map(String::as_str)
         .or_else(|| args.get("algo").map(String::as_str))
         .unwrap_or("ppo")
 }
 
-fn build_algo_config(args: &HashMap<String, String>) -> Result<AlgoSpec, Box<dyn std::error::Error>> {
+fn build_algo_config(
+    args: &HashMap<String, String>,
+) -> Result<AlgoSpec, Box<dyn std::error::Error>> {
     let id = model_id(args);
     let mut spec = AlgoSpec::from_id(id)?;
     match &mut spec {
@@ -699,10 +719,10 @@ fn build_hybrid_policy<B: AutodiffBackend<FloatElem = f32>>(
     let mut experts = ExpertRegistry::new();
 
     if let Some(path) = args.get("expert-map") {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("--expert-map `{path}`: {e}"))?;
-        let map: HashMap<String, String> = serde_json::from_str(&text)
-            .map_err(|e| format!("--expert-map `{path}`: {e}"))?;
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("--expert-map `{path}`: {e}"))?;
+        let map: HashMap<String, String> =
+            serde_json::from_str(&text).map_err(|e| format!("--expert-map `{path}`: {e}"))?;
         for (phase, checkpoint) in map {
             if !matches!(phase.as_str(), "outbound" | "capture" | "return" | "done") {
                 return Err(format!(
@@ -753,16 +773,24 @@ fn build_specialization(
     }
 }
 
-fn build_reward_profile(args: &HashMap<String, String>) -> Result<rl_agent::mission_env::RewardProfile, Box<dyn std::error::Error>> {
-    let name = args.get("reward-profile").map(String::as_str).unwrap_or("balanced");
+fn build_reward_profile(
+    args: &HashMap<String, String>,
+) -> Result<rl_agent::mission_env::RewardProfile, Box<dyn std::error::Error>> {
+    let name = args
+        .get("reward-profile")
+        .map(String::as_str)
+        .unwrap_or("balanced");
     if name.contains("/") || name.ends_with(".toml") {
         Ok(rl_agent::mission_env::RewardProfile::from_toml_file(name)?)
     } else {
-        rl_agent::mission_env::RewardProfile::from_name(name).map_err(|e| format!("{}", e).into())
+        rl_agent::mission_env::RewardProfile::from_name(name).map_err(|e| e.to_string().into())
     }
 }
 
-fn build_mission_config(args: &HashMap<String, String>, default_max_steps: usize) -> Result<flight_core::MissionConfig, Box<dyn std::error::Error>> {
+fn build_mission_config(
+    args: &HashMap<String, String>,
+    default_max_steps: usize,
+) -> Result<flight_core::MissionConfig, Box<dyn std::error::Error>> {
     let mut cfg = flight_core::MissionConfig::default();
     if let Some(v) = args.get("env-max-steps") {
         cfg.max_steps = v.parse()?;

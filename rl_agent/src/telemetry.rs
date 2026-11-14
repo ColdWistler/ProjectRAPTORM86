@@ -315,7 +315,9 @@ impl TelemetryWriter {
         if !cfg.enabled() {
             return Ok(None);
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
         let run_id = run_id(now, meta.algo, meta.tcfg.seed, cfg.name.as_deref());
         let run_dir = Path::new(&cfg.run_root).join(&run_id);
         std::fs::create_dir_all(&run_dir)?;
@@ -339,11 +341,19 @@ impl TelemetryWriter {
             contract: meta.contract,
             expert: meta.expert,
         };
-        write_json(&run_dir.join(MANIFEST), &serde_json::to_string_pretty(&manifest)?)?;
+        write_json(
+            &run_dir.join(MANIFEST),
+            &serde_json::to_string_pretty(&manifest)?,
+        )?;
 
-        let file = File::options().create(true).append(true).open(run_dir.join(METRICS))?;
-        let episodes =
-            File::options().create(true).append(true).open(run_dir.join(EPISODES))?;
+        let file = File::options()
+            .create(true)
+            .append(true)
+            .open(run_dir.join(METRICS))?;
+        let episodes = File::options()
+            .create(true)
+            .append(true)
+            .open(run_dir.join(EPISODES))?;
         Ok(Some(Self {
             run_id,
             run_dir,
@@ -401,7 +411,9 @@ impl TelemetryWriter {
             return Ok(());
         }
         self.finished = true;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
         self.rewrite_manifest("completed", Some(now.as_secs()))
     }
 
@@ -410,7 +422,11 @@ impl TelemetryWriter {
         self.started.elapsed().as_secs_f64()
     }
 
-    fn rewrite_manifest(&self, status: &str, ended_utc: Option<u64>) -> Result<(), Box<dyn std::error::Error>> {
+    fn rewrite_manifest(
+        &self,
+        status: &str,
+        ended_utc: Option<u64>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let json = std::fs::read_to_string(self.run_dir.join(MANIFEST))?;
         let mut manifest: serde_json::Value = serde_json::from_str(&json)?;
         manifest["status"] = serde_json::Value::String(status.to_string());
@@ -520,10 +536,25 @@ mod tests {
 
     #[test]
     fn run_id_is_unique_and_lexicographic() {
-        let a = run_id(std::time::Duration::from_secs(1_789_862_401), "ppo", 42, None);
-        let b = run_id(std::time::Duration::from_secs(1_789_862_402), "ppo", 42, None);
+        let a = run_id(
+            std::time::Duration::from_secs(1_789_862_401),
+            "ppo",
+            42,
+            None,
+        );
+        let b = run_id(
+            std::time::Duration::from_secs(1_789_862_402),
+            "ppo",
+            42,
+            None,
+        );
         // Same-second runs differ by millis field.
-        let c = run_id(std::time::Duration::from_millis(1_789_862_401_123), "ppo", 42, None);
+        let c = run_id(
+            std::time::Duration::from_millis(1_789_862_401_123),
+            "ppo",
+            42,
+            None,
+        );
         assert!(a < b, "run ids must sort by start time: {a} vs {b}");
         assert_ne!(a, c);
         assert!(a.contains("_ppo_seed42"));
@@ -532,7 +563,12 @@ mod tests {
 
     #[test]
     fn run_id_slugifies_labels() {
-        let id = run_id(std::time::Duration::from_millis(1), "ppo", 7, Some("  Smoke A/B Run! "));
+        let id = run_id(
+            std::time::Duration::from_millis(1),
+            "ppo",
+            7,
+            Some("  Smoke A/B Run! "),
+        );
         assert!(id.ends_with("_smoke_a_b_run"), "got {id}");
     }
 
@@ -664,8 +700,7 @@ mod tests {
         assert_eq!(line["env"]["weather"]["gust_rms_max"], 3.4);
 
         // Episode rows are a separate append-only file, one JSON object each.
-        let episodes =
-            std::fs::read_to_string(w.run_dir().join(EPISODES)).expect("episodes.jsonl");
+        let episodes = std::fs::read_to_string(w.run_dir().join(EPISODES)).expect("episodes.jsonl");
         let ep: serde_json::Value = serde_json::from_str(episodes.trim()).expect("episode json");
         assert_eq!(ep["episode"], 7);
         assert_eq!(ep["termination"], "step_budget");
@@ -774,17 +809,18 @@ mod tests {
     #[test]
     fn manifest_records_mission_metadata() {
         use crate::contracts::MissionSummary;
-        let dir = std::env::temp_dir().join(format!(
-            "rl_agent_manifest_mission_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("rl_agent_manifest_mission_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let tcfg = TrainerConfig {
             iterations: 1,
             rollout_steps: 8,
             ..Default::default()
         };
-        let ncfg = NetConfig { obs_dim: 32, ..Default::default() };
+        let ncfg = NetConfig {
+            obs_dim: 32,
+            ..Default::default()
+        };
         let spec = AlgoSpec::from_id("ppo").unwrap();
         let summary = MissionSummary {
             airframe: "m_sweep_mini.toml".into(),
@@ -799,7 +835,10 @@ mod tests {
             max_steps: 4500,
         };
         let mut w = TelemetryWriter::start(
-            &TelemetryConfig { run_root: dir.to_string_lossy().into(), name: Some("mt".into()) },
+            &TelemetryConfig {
+                run_root: dir.to_string_lossy().into(),
+                name: Some("mt".into()),
+            },
             &RunMeta {
                 algo: "ppo",
                 backend: "cpu",
@@ -817,7 +856,8 @@ mod tests {
         .unwrap();
         w.finish().unwrap();
         let json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(w.run_dir().join("run.json")).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(w.run_dir().join("run.json")).unwrap())
+                .unwrap();
         assert_eq!(json["mission"]["contract"], "mission.v1");
         assert_eq!(json["mission"]["capture_speed"], 11.5);
         assert_eq!(json["contract"], "mission.v1");

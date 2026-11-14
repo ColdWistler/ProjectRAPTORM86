@@ -631,9 +631,9 @@ impl ObservationNormalizer {
 
     /// Fold one observation into the running min/max.
     pub fn update(&mut self, obs: &[f64; WEATHER_OBS_DIM]) {
-        for i in 0..WEATHER_OBS_DIM {
-            self.min[i] = self.min[i].min(obs[i]);
-            self.max[i] = self.max[i].max(obs[i]);
+        for ((lo, hi), &value) in self.min.iter_mut().zip(self.max.iter_mut()).zip(obs) {
+            *lo = lo.min(value);
+            *hi = hi.max(value);
         }
     }
 
@@ -814,7 +814,7 @@ fn randomise_scene(base: &SceneParams, rng: &mut StdRng) -> SceneParams {
     s.wind_dir_deg = (s.wind_dir_deg + jitter(40.0)).rem_euclid(360.0);
     s.rain = (s.rain + jitter(0.15)).clamp(0.0, 1.0);
     s.visibility = (s.visibility + jitter(1500.0)).max(200.0);
-    s.updraft = s.updraft + jitter(1.5);
+    s.updraft += jitter(1.5);
     s.precipitation = match base.precipitation {
         PrecipitationType::None => PrecipitationType::None,
         _ => {

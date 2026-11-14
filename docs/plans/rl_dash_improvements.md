@@ -5,7 +5,8 @@
 - Features: Chart/Heatmap views, X-axis modes (iteration/env-steps/wall-clock), smoothing, best-so-far, log-y, eval/checkpoint markers, eval dots, seed bands (mean±std), run summary table, KPI strip, and switchable run tabs (group by model name, individual run, or architecture) that scope every view.
 - Environment telemetry: each iteration's `env` block is flattened to `env_*` / `weather_*` series (altitude, airspeed, climb, attitude, wind, throttle, surface effort, sensor error, battery, weather), so ground-truth flight state can be plotted beside the training metrics.
 - Integration: standalone CLI, launched from Godot RL tab with auto-launch option, shares schema with `rl_agent/telemetry.rs` and Godot chart.
-- Tests: 22 passing unit tests covering polling, transforms, grouping, tab filtering, and rendering with real data.
+- System tab: live CPU per-core, RAM/swap, runs-disk and network readouts with a 30 s rolling history.
+- Tests: 27 passing unit tests covering polling, transforms, grouping, tab filtering, rendering with real data, and the System tab.
 
 ## Goals
 Make the dashboard more usable for analysis/comparison of training runs - better UX, clearer visualization, improved performance/robustness, useful features for debugging/tracking experiments.
@@ -30,14 +31,14 @@ Make the dashboard more usable for analysis/comparison of training runs - better
 - [ ] **Export**: Add "Export CSV" for selected runs/metric and "Save plot as PNG".
 
 ### 3) Data/Robustness (High Impact)
-- [ ] **Better file watching**: Track (inode/dev, size, mtime) for each run's metrics.jsonl to detect replacement/truncation more reliably.
-- [ ] **Immediate pickup of new runs**: When rescan finds new run dirs, start polling them immediately.
+- [x] **Better file watching**: Track (inode/dev, size, mtime) for each run's metrics.jsonl to detect replacement/truncation more reliably.
+- [x] **Immediate pickup of new runs**: When rescan finds new run dirs, start polling them immediately.
 - [ ] **Stale data indicator**: If a "live" run hasn't updated in >N seconds, show warning/badge.
-- [ ] **Handle partial writes better**: More robust line reading.
+- [x] **Handle partial writes better**: Only complete `\n`-terminated lines are consumed; a partial tail is retried next poll.
 - [ ] **Error surfacing**: Show parse errors more clearly.
 
 ### 4) Performance & Code Quality (Medium-High)
-- [ ] **Modularize codebase**: Split 1887-line main.rs into modules.
+- [ ] **Modularize codebase**: Split the ~4k-line main.rs into modules.
 - [ ] **Optimize allocations**: Cache transformed series (smoothed/best-so-far/log) when inputs unchanged.
 - [ ] **More tests**: File replacement/truncation, crosshair logic, etc.
 

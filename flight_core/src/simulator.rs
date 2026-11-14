@@ -1,10 +1,10 @@
 //! High-level convenience wrapper for the flight dynamics engine.
 
+use crate::aero::ControlInputs;
 use crate::config::{load_config, AircraftConfig};
 use crate::integrator::step;
 use crate::state::AircraftState;
 use crate::terrain::Terrain;
-use crate::aero::ControlInputs;
 
 /// A high-level convenience wrapper bundling the aircraft configuration
 /// with its current dynamic state and providing the primary integration

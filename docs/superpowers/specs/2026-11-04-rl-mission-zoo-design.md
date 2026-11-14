@@ -3,7 +3,7 @@
 **Date:** 2026-11-04  
 **Status:** Proposed, awaiting approval  
 **Scope:** `flight_core`, `rl_agent`, telemetry/dashboard integration  
-**Related:** `docs/rl_agent_guide.md`, `docs/rl_weather_guide.md`, `ARCHITECTURE_REVIEW.md`
+**Related:** `docs/rl_agent_guide.md`, `docs/rl_weather_guide.md`, `docs/reports/architecture-review-2026-10-28.md`
 
 ## 1. Intent and Why
 

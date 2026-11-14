@@ -11,8 +11,20 @@ pub fn default_scenarios() -> Vec<MissionScenario> {
     let mut s = Vec::with_capacity(30);
     for i in 0..30 {
         let bearing = (i as f64) * (2.0 * std::f64::consts::PI / 10.0);
-        let dist = if i % 3 == 0 { 1000.0 } else if i % 3 == 1 { 1500.0 } else { 2000.0 };
-        let alt = if i % 3 == 0 { 800.0 } else if i % 3 == 1 { 1000.0 } else { 1200.0 };
+        let dist = if i % 3 == 0 {
+            1000.0
+        } else if i % 3 == 1 {
+            1500.0
+        } else {
+            2000.0
+        };
+        let alt = if i % 3 == 0 {
+            800.0
+        } else if i % 3 == 1 {
+            1000.0
+        } else {
+            1200.0
+        };
         s.push(MissionScenario {
             id: format!("exam_{:03}", i),
             pickup_north: dist * bearing.cos(),
@@ -33,10 +45,15 @@ pub struct ScenarioFile {
     pub scenario: Vec<MissionScenario>,
 }
 
-pub fn write_scenarios(path: &std::path::Path, scenarios: &[MissionScenario]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn write_scenarios(
+    path: &std::path::Path,
+    scenarios: &[MissionScenario],
+) -> Result<(), Box<dyn std::error::Error>> {
     let file = File::create(path)?;
     let writer = BufWriter::new(file);
-    let wrapper = ScenarioFile { scenario: scenarios.to_vec() };
+    let wrapper = ScenarioFile {
+        scenario: scenarios.to_vec(),
+    };
     serde_json::to_writer(writer, &wrapper)?;
     Ok(())
 }
@@ -114,8 +131,8 @@ pub fn wilson_interval(successes: usize, n: usize, z: f64) -> (f64, f64) {
     (lo, hi)
 }
 
-use crate::policy::Policy;
 use crate::mission_env::RewardProfile;
+use crate::policy::Policy;
 
 /// Perpendicular distance from `(ax, ay)` to the line through the origin and
 /// `(tx, ty)`. Used to measure cross-track error toward the pickup/home.
@@ -134,7 +151,8 @@ pub fn run_eval_suite(
     for s in scenarios {
         let reset_r = env.reset_with_scenario(s);
         let pickup = (s.pickup_north, s.pickup_east);
-        let mut obs_vec = crate::contracts::mission_observation(&reset_r.avionics, &reset_r.features).to_vec();
+        let mut obs_vec =
+            crate::contracts::mission_observation(&reset_r.avionics, &reset_r.features).to_vec();
         let mut features = reset_r.features;
         policy.reset();
         let mut reward_total = 0.0;
@@ -159,7 +177,8 @@ pub fn run_eval_suite(
             let ctx = crate::policy::PolicyContext {
                 phase: env.phase(),
                 step,
-                captured: env.phase() == flight_core::MissionPhase::Return || env.phase() == flight_core::MissionPhase::Done,
+                captured: env.phase() == flight_core::MissionPhase::Return
+                    || env.phase() == flight_core::MissionPhase::Done,
                 // The learned gate needs the 13 mission features; policies
                 // that do not use them ignore the field.
                 features: Some(features),
@@ -172,7 +191,7 @@ pub fn run_eval_suite(
                 throttle: (action[3] as f64).clamp(0.0, 1.0),
             };
             let out = env.step(av_action);
-            last_out = Some(out.clone());
+            last_out = Some(out);
             obs_vec = crate::contracts::mission_observation(&out.avionics, &out.features).to_vec();
             features = out.features;
             reward_total += reward.reward(&out.signals);
@@ -220,13 +239,15 @@ pub fn run_eval_suite(
             }
         }
         let out = last_out.as_ref().expect("episode had no steps");
-        let success = terminated && out.termination == flight_core::MissionTermination::CapturedAndReturned;
+        let success =
+            terminated && out.termination == flight_core::MissionTermination::CapturedAndReturned;
         episodes.push(EpisodeScore {
             scenario: s.id.clone(),
             success,
             captured: captured_event,
             returned: returned_event,
-            crash: out.termination == flight_core::MissionTermination::GroundImpact || out.termination == flight_core::MissionTermination::OutOfBounds,
+            crash: out.termination == flight_core::MissionTermination::GroundImpact
+                || out.termination == flight_core::MissionTermination::OutOfBounds,
             timeout: truncated,
             termination: termination_str,
             time_to_capture_s,
@@ -256,16 +277,38 @@ pub fn run_eval_suite(
     let timeouts: usize = episodes.iter().filter(|e| e.timeout).count();
     let (ci_low, ci_high) = wilson_interval(successes, n, 1.96);
     let mean_time_capture = if episodes.iter().any(|e| e.time_to_capture_s.is_some()) {
-        Some(episodes.iter().filter_map(|e| e.time_to_capture_s).sum::<f64>() / episodes.iter().filter(|e| e.time_to_capture_s.is_some()).count() as f64)
+        Some(
+            episodes
+                .iter()
+                .filter_map(|e| e.time_to_capture_s)
+                .sum::<f64>()
+                / episodes
+                    .iter()
+                    .filter(|e| e.time_to_capture_s.is_some())
+                    .count() as f64,
+        )
     } else {
         None
     };
     let mean_time_home = if episodes.iter().any(|e| e.time_to_home_s.is_some()) {
-        Some(episodes.iter().filter_map(|e| e.time_to_home_s).sum::<f64>() / episodes.iter().filter(|e| e.time_to_home_s.is_some()).count() as f64)
+        Some(
+            episodes
+                .iter()
+                .filter_map(|e| e.time_to_home_s)
+                .sum::<f64>()
+                / episodes
+                    .iter()
+                    .filter(|e| e.time_to_home_s.is_some())
+                    .count() as f64,
+        )
     } else {
         None
     };
-    let mean_energy = if n > 0 { episodes.iter().map(|e| e.energy).sum::<f64>() / n as f64 } else { 0.0 };
+    let mean_energy = if n > 0 {
+        episodes.iter().map(|e| e.energy).sum::<f64>() / n as f64
+    } else {
+        0.0
+    };
     let mean_outbound_track = if n > 0 {
         episodes.iter().map(|e| e.outbound_track_error).sum::<f64>() / n as f64
     } else {
@@ -278,8 +321,14 @@ pub fn run_eval_suite(
     };
     let mean_min_cap = if episodes.iter().any(|e| e.min_capture_speed.is_some()) {
         Some(
-            episodes.iter().filter_map(|e| e.min_capture_speed).sum::<f64>()
-                / episodes.iter().filter(|e| e.min_capture_speed.is_some()).count() as f64,
+            episodes
+                .iter()
+                .filter_map(|e| e.min_capture_speed)
+                .sum::<f64>()
+                / episodes
+                    .iter()
+                    .filter(|e| e.min_capture_speed.is_some())
+                    .count() as f64,
         )
     } else {
         None
@@ -291,13 +340,33 @@ pub fn run_eval_suite(
         episodes,
         summary: EvalSummary {
             n,
-            success_rate: if n > 0 { successes as f64 / n as f64 } else { 0.0 },
+            success_rate: if n > 0 {
+                successes as f64 / n as f64
+            } else {
+                0.0
+            },
             success_ci_low: ci_low,
             success_ci_high: ci_high,
-            capture_rate: if n > 0 { captures as f64 / n as f64 } else { 0.0 },
-            return_rate: if n > 0 { returns as f64 / n as f64 } else { 0.0 },
-            crash_rate: if n > 0 { crashes as f64 / n as f64 } else { 0.0 },
-            timeout_rate: if n > 0 { timeouts as f64 / n as f64 } else { 0.0 },
+            capture_rate: if n > 0 {
+                captures as f64 / n as f64
+            } else {
+                0.0
+            },
+            return_rate: if n > 0 {
+                returns as f64 / n as f64
+            } else {
+                0.0
+            },
+            crash_rate: if n > 0 {
+                crashes as f64 / n as f64
+            } else {
+                0.0
+            },
+            timeout_rate: if n > 0 {
+                timeouts as f64 / n as f64
+            } else {
+                0.0
+            },
             mean_time_to_capture_s: mean_time_capture,
             mean_time_to_home_s: mean_time_home,
             mean_outbound_track_error: mean_outbound_track,
@@ -308,30 +377,44 @@ pub fn run_eval_suite(
     }
 }
 
-pub fn write_eval_json(path: &std::path::Path, suite: &EvalSuite) -> Result<(), Box<dyn std::error::Error>> {
+pub fn write_eval_json(
+    path: &std::path::Path,
+    suite: &EvalSuite,
+) -> Result<(), Box<dyn std::error::Error>> {
     let file = File::create(path)?;
     let writer = BufWriter::new(file);
     serde_json::to_writer_pretty(writer, suite)?;
     Ok(())
 }
 
-pub fn write_eval_csv(path: &std::path::Path, suite: &EvalSuite) -> Result<(), Box<dyn std::error::Error>> {
+pub fn write_eval_csv(
+    path: &std::path::Path,
+    suite: &EvalSuite,
+) -> Result<(), Box<dyn std::error::Error>> {
     let file = File::create(path)?;
     let mut w = BufWriter::new(file);
     writeln!(w, "scenario,success,captured,returned,crash,timeout,time_to_capture_s,time_to_home_s,outbound_track_error,inbound_track_error,min_capture_speed,capture_attempts,energy,reward,steps")?;
     for e in &suite.episodes {
-        writeln!(w, "{},{},{},{},{},{},{:?},{:?},{},{},{},{},{},{},{}",
+        writeln!(
+            w,
+            "{},{},{},{},{},{},{:?},{:?},{},{},{},{},{},{},{}",
             e.scenario,
             e.success as u8,
             e.captured as u8,
             e.returned as u8,
             e.crash as u8,
             e.timeout as u8,
-            e.time_to_capture_s.map(|v| format!("{:.3}", v)).unwrap_or_default(),
-            e.time_to_home_s.map(|v| format!("{:.3}", v)).unwrap_or_default(),
+            e.time_to_capture_s
+                .map(|v| format!("{:.3}", v))
+                .unwrap_or_default(),
+            e.time_to_home_s
+                .map(|v| format!("{:.3}", v))
+                .unwrap_or_default(),
             e.outbound_track_error,
             e.inbound_track_error,
-            e.min_capture_speed.map(|v| v.to_string()).unwrap_or_default(),
+            e.min_capture_speed
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
             e.capture_attempts,
             e.energy,
             e.reward,
@@ -375,8 +458,11 @@ mod tests {
         // fly one episode; the cross-track offset must be measured, and a
         // capture speed only exists when the episode entered Capture.
         let mut env = flight_core::MissionEnvironment::new(
-            "../m_sweep_mini.toml", MissionConfig::default(), 7,
-        ).unwrap();
+            "../m_sweep_mini.toml",
+            MissionConfig::default(),
+            7,
+        )
+        .unwrap();
         let scenarios = default_scenarios();
         let mut p = crate::policy::HeuristicPolicy::new(
             55.0,
@@ -384,7 +470,11 @@ mod tests {
             10.0,
         );
         let suite = run_eval_suite(
-            &mut p, &mut env, &scenarios[..1], 60, &crate::mission_env::RewardProfile::balanced(),
+            &mut p,
+            &mut env,
+            &scenarios[..1],
+            60,
+            &crate::mission_env::RewardProfile::balanced(),
         );
         let e = &suite.episodes[0];
         assert!(e.outbound_track_error.is_finite() && e.outbound_track_error >= 0.0);
@@ -399,8 +489,11 @@ mod tests {
         // already in Return, offset from the pickup-home line, and confirm the
         // inbound leg is actually measured.
         let mut env = flight_core::MissionEnvironment::new(
-            "../m_sweep_mini.toml", MissionConfig::default(), 7,
-        ).unwrap();
+            "../m_sweep_mini.toml",
+            MissionConfig::default(),
+            7,
+        )
+        .unwrap();
         let scenario = MissionScenario {
             id: "return_off_axis".into(),
             pickup_north: 1000.0,
@@ -434,7 +527,12 @@ mod tests {
 
     #[test]
     fn captured_is_true_for_a_capture_that_ends_in_a_crash() {
-        let s = EpisodeScore { captured: true, crash: true, termination: "GroundImpact".into(), ..Default::default() };
+        let s = EpisodeScore {
+            captured: true,
+            crash: true,
+            termination: "GroundImpact".into(),
+            ..Default::default()
+        };
         assert!(s.captured, "capture is an event, not a termination reason");
     }
 

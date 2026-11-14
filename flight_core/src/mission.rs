@@ -192,8 +192,8 @@ pub fn sample_pickup(config: &MissionConfig, rng: &mut impl Rng) -> (f64, f64, f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::SeedableRng;
     use rand::rngs::StdRng;
+    use rand::SeedableRng;
 
     fn mini() -> AircraftConfig {
         let path = if std::path::Path::new("../m_sweep_mini.toml").exists() {
@@ -315,7 +315,10 @@ mod tests {
         let r = env.reset_with_scenario(&s);
         assert_eq!(r.phase, MissionPhase::Capture);
         assert_eq!(env.scenario().pickup_north, 0.0);
-        assert_eq!(env.capture_speed(), 1.15 * stall_speed(env.aircraft_config(), 1000.0));
+        assert_eq!(
+            env.capture_speed(),
+            1.15 * stall_speed(env.aircraft_config(), 1000.0)
+        );
     }
 
     #[test]
@@ -342,7 +345,10 @@ mod tests {
         assert!(out.signals.captured);
         assert_eq!(out.signals.dwell_fraction, 1.0);
         assert_eq!(env.phase(), MissionPhase::Return);
-        assert!(env.context().captured, "capture must latch in the mission context");
+        assert!(
+            env.context().captured,
+            "capture must latch in the mission context"
+        );
     }
 
     #[test]
@@ -393,7 +399,10 @@ mod tests {
             } else {
                 "m_sweep_mini.toml"
             },
-            MissionConfig { max_steps: 1, ..Default::default() },
+            MissionConfig {
+                max_steps: 1,
+                ..Default::default()
+            },
             7,
         )
         .expect("mission env");
@@ -447,7 +456,7 @@ pub struct MissionContext {
     pub captured: bool,
 }
 
-use crate::env::{AvionicsEnvironment, EnvConfig, AvionicsAction};
+use crate::env::{AvionicsAction, AvionicsEnvironment, EnvConfig};
 use rand::SeedableRng;
 
 pub struct MissionEnvironment {
@@ -472,7 +481,11 @@ pub struct MissionEnvironment {
 }
 
 impl MissionEnvironment {
-    pub fn new(config_path: &str, config: MissionConfig, seed: u64) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(
+        config_path: &str,
+        config: MissionConfig,
+        seed: u64,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         Self::new_with_weather(config_path, config, seed, None)
     }
 
@@ -530,7 +543,6 @@ impl MissionEnvironment {
         })
     }
 
-
     pub fn reset(&mut self) -> MissionReset {
         let (north, east, altitude) = sample_pickup(&self.config, &mut self.rng);
         let s = MissionScenario {
@@ -550,8 +562,13 @@ impl MissionEnvironment {
     pub fn reset_with_scenario(&mut self, scenario: &MissionScenario) -> MissionReset {
         let start_north = scenario.initial_north.unwrap_or(0.0);
         let start_east = scenario.initial_east.unwrap_or(0.0);
-        let start_alt = scenario.initial_altitude.unwrap_or(self.config.cruise_altitude);
-        let start_speed = scenario.initial_airspeed.unwrap_or(self.capture_speed).max(1.0);
+        let start_alt = scenario
+            .initial_altitude
+            .unwrap_or(self.config.cruise_altitude);
+        let start_speed = scenario
+            .initial_airspeed
+            .unwrap_or(self.capture_speed)
+            .max(1.0);
         self.inner.reset_trimmed(start_alt, start_speed);
         {
             let sm = self.inner.state_mut();
@@ -572,13 +589,19 @@ impl MissionEnvironment {
         self.termination = MissionTermination::None;
         {
             let s = self.inner.aircraft_state();
-            self.previous_pickup_distance = ((s.pos_x - self.scenario.pickup_north).powi(2) + (s.pos_y - self.scenario.pickup_east).powi(2)).sqrt();
+            self.previous_pickup_distance = ((s.pos_x - self.scenario.pickup_north).powi(2)
+                + (s.pos_y - self.scenario.pickup_east).powi(2))
+            .sqrt();
             self.previous_home_distance = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
         }
         self.tension = 0.0;
         self.tension_stable_steps = 0;
         self.cached_features = self.compute_features();
-        MissionReset { avionics: self.inner.observation(), features: self.cached_features.clone(), phase: self.phase }
+        MissionReset {
+            avionics: self.inner.observation(),
+            features: self.cached_features,
+            phase: self.phase,
+        }
     }
 
     /// Mission features for the current state.
@@ -590,9 +613,10 @@ impl MissionEnvironment {
     fn compute_features(&self) -> MissionFeatures {
         let s = self.inner.aircraft_state();
         let heading = s.euler_angles().2;
-        let pickup_bearing =
-            f64::atan2(self.scenario.pickup_east - s.pos_y, self.scenario.pickup_north - s.pos_x)
-                - heading;
+        let pickup_bearing = f64::atan2(
+            self.scenario.pickup_east - s.pos_y,
+            self.scenario.pickup_north - s.pos_x,
+        ) - heading;
         let pickup_bearing = wrap_pi(pickup_bearing);
         let home_bearing = f64::atan2(-s.pos_y, -s.pos_x) - heading;
         let home_bearing = wrap_pi(home_bearing);
@@ -604,7 +628,8 @@ impl MissionEnvironment {
             pickup_bearing_sin: pickup_bearing.sin(),
             pickup_bearing_cos: pickup_bearing.cos(),
             pickup_altitude_error_norm: (self.scenario.pickup_altitude - s.altitude()) / 500.0,
-            home_distance_norm: (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt() / self.config.home_radius,
+            home_distance_norm: (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt()
+                / self.config.home_radius,
             home_bearing_sin: home_bearing.sin(),
             home_bearing_cos: home_bearing.cos(),
             phase: match self.phase {
@@ -616,8 +641,9 @@ impl MissionEnvironment {
             speed_margin_norm: (s.airspeed() - self.v_stall) / 10.0,
             time_remaining_fraction: (1.0
                 - (self.step_count as f64 / self.config.max_steps.max(1) as f64))
-            .clamp(0.0, 1.0),
-            capture_dwell_fraction: self.dwell_steps as f64 / self.config.capture_dwell_steps as f64,
+                .clamp(0.0, 1.0),
+            capture_dwell_fraction: self.dwell_steps as f64
+                / self.config.capture_dwell_steps as f64,
             horizontal_offset_norm: pickup_distance / self.config.pickup_radius.max(1e-6),
             vertical_offset_norm: (s.altitude() - self.scenario.pickup_altitude).abs()
                 / self.config.pickup_vertical_tolerance.max(1e-6),
@@ -638,14 +664,16 @@ impl MissionEnvironment {
             (
                 ((s.pos_x - self.scenario.pickup_north).powi(2)
                     + (s.pos_y - self.scenario.pickup_east).powi(2))
-                    .sqrt(),
+                .sqrt(),
                 self.scenario.pickup_altitude,
                 s.airspeed(),
                 self.capture_speed,
             )
         };
 
-        let termination = if inner_terminated || self.inner.aircraft_state().altitude() <= self.config.ground_altitude {
+        let termination = if inner_terminated
+            || self.inner.aircraft_state().altitude() <= self.config.ground_altitude
+        {
             self.termination = MissionTermination::GroundImpact;
             MissionTermination::GroundImpact
         } else {
@@ -685,7 +713,8 @@ impl MissionEnvironment {
                         let s = self.inner.aircraft_state();
                         let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
                         if home_dist <= self.config.home_radius
-                            && (s.altitude() - self.config.cruise_altitude).abs() <= self.config.home_vertical_tolerance
+                            && (s.altitude() - self.config.cruise_altitude).abs()
+                                <= self.config.home_vertical_tolerance
                         {
                             self.phase = MissionPhase::Done;
                             self.termination = MissionTermination::CapturedAndReturned;
@@ -717,9 +746,11 @@ impl MissionEnvironment {
                     && (s.altitude() - pickup_alt).abs() <= self.config.pickup_vertical_tolerance
                     && current_speed <= capture_speed
                 {
-                    let cable_vec = Vector3::new(self.scenario.pickup_north - s.pos_x,
-                                                 self.scenario.pickup_east - s.pos_y,
-                                                 -(pickup_alt - s.altitude()));
+                    let cable_vec = Vector3::new(
+                        self.scenario.pickup_north - s.pos_x,
+                        self.scenario.pickup_east - s.pos_y,
+                        -(pickup_alt - s.altitude()),
+                    );
                     let d = cable_vec.norm();
                     if d > 1e-6 && rest_length > 0.0 {
                         let cable_dir = cable_vec / d;
@@ -730,7 +761,9 @@ impl MissionEnvironment {
                         // Apply the tension as an acceleration over dt into the
                         // body-frame velocity.
                         let tension_force = cable_dir * tension;
-                        let force_body = s.rotation_earth_to_body().inverse()
+                        let force_body = s
+                            .rotation_earth_to_body()
+                            .inverse()
                             .transform_vector(&tension_force);
                         let dt = self.config.dt;
                         let mass = self.aircraft_config().mass.max(1e-6);
@@ -762,7 +795,8 @@ impl MissionEnvironment {
             let s = self.inner.aircraft_state();
             let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
             if home_dist <= self.config.home_radius
-                && (s.altitude() - self.config.cruise_altitude).abs() <= self.config.home_vertical_tolerance
+                && (s.altitude() - self.config.cruise_altitude).abs()
+                    <= self.config.home_vertical_tolerance
             {
                 self.phase = MissionPhase::Done;
                 self.termination = MissionTermination::CapturedAndReturned;
@@ -772,14 +806,26 @@ impl MissionEnvironment {
         let signals = MissionSignals {
             progress_outbound: self.previous_pickup_distance.max(0.0) - pickup_distance.max(0.0),
             progress_inbound: 0.0,
-            altitude_error: (pickup_altitude - self.inner.aircraft_state().altitude()).abs() / 500.0,
-            speed_error: (self.inner.aircraft_state().airspeed() - capture_speed).abs() / capture_speed,
-            capture_alignment: if pickup_distance > self.config.pickup_radius { 0.0 } else { ((pickup_distance - self.config.pickup_radius).max(0.0) / self.config.pickup_radius) + ((self.inner.aircraft_state().airspeed() - capture_speed).max(0.0) / capture_speed) },
+            altitude_error: (pickup_altitude - self.inner.aircraft_state().altitude()).abs()
+                / 500.0,
+            speed_error: (self.inner.aircraft_state().airspeed() - capture_speed).abs()
+                / capture_speed,
+            capture_alignment: if pickup_distance > self.config.pickup_radius {
+                0.0
+            } else {
+                ((pickup_distance - self.config.pickup_radius).max(0.0) / self.config.pickup_radius)
+                    + ((self.inner.aircraft_state().airspeed() - capture_speed).max(0.0)
+                        / capture_speed)
+            },
             dwell_fraction: self.dwell_steps as f64 / self.config.capture_dwell_steps as f64,
             time_penalty: 1.0,
             energy_penalty: action.throttle.clamp(0.0, 1.0),
-            crash: matches!(termination, MissionTermination::GroundImpact | MissionTermination::OutOfBounds),
-            captured: (self.phase == MissionPhase::Capture && self.dwell_steps >= self.config.capture_dwell_steps)
+            crash: matches!(
+                termination,
+                MissionTermination::GroundImpact | MissionTermination::OutOfBounds
+            ),
+            captured: (self.phase == MissionPhase::Capture
+                && self.dwell_steps >= self.config.capture_dwell_steps)
                 || self.phase == MissionPhase::Return
                 || self.phase == MissionPhase::Done,
             returned: self.phase == MissionPhase::Done,
@@ -787,32 +833,68 @@ impl MissionEnvironment {
 
         let features = self.compute_features();
         self.previous_pickup_distance = pickup_distance;
-        self.cached_features = features.clone();
+        self.cached_features = features;
         self.last_signals = signals;
         MissionStep {
             avionics: self.inner.observation(),
             features,
             signals,
             termination,
-            terminated: matches!(termination, MissionTermination::GroundImpact | MissionTermination::OutOfBounds | MissionTermination::CapturedAndReturned),
+            terminated: matches!(
+                termination,
+                MissionTermination::GroundImpact
+                    | MissionTermination::OutOfBounds
+                    | MissionTermination::CapturedAndReturned
+            ),
             truncated: termination == MissionTermination::Timeout,
         }
     }
 
-    pub fn phase(&self) -> MissionPhase { self.phase }
-    pub fn capture_attempts(&self) -> u32 { self.capture_attempts }
-    pub fn capture_speed(&self) -> f64 { self.capture_speed }
-    pub fn aircraft_config(&self) -> &AircraftConfig { self.inner.aircraft_config() }
-    pub fn mission_config(&self) -> &MissionConfig { &self.config }
-    pub fn scenario(&self) -> &MissionScenario { &self.scenario }
-    pub fn pickup(&self) -> (f64, f64, f64) { let s = self.inner.aircraft_state(); (s.pos_x, s.pos_y, s.pos_z) }
-    pub fn signals(&self) -> MissionSignals { self.last_signals }
-    pub fn termination(&self) -> MissionTermination { self.termination }
-    pub fn context(&self) -> MissionContext { MissionContext { phase: self.phase, step: self.step_count, captured: self.captured } }
-    pub fn features(&self) -> MissionFeatures {
-        self.cached_features.clone()
+    pub fn phase(&self) -> MissionPhase {
+        self.phase
     }
-    pub fn step_count(&self) -> usize { self.step_count }
-    pub fn state(&self) -> &crate::state::AircraftState { self.inner.aircraft_state() }
-    pub fn state_mut(&mut self) -> &mut crate::state::AircraftState { self.inner.state_mut() }
+    pub fn capture_attempts(&self) -> u32 {
+        self.capture_attempts
+    }
+    pub fn capture_speed(&self) -> f64 {
+        self.capture_speed
+    }
+    pub fn aircraft_config(&self) -> &AircraftConfig {
+        self.inner.aircraft_config()
+    }
+    pub fn mission_config(&self) -> &MissionConfig {
+        &self.config
+    }
+    pub fn scenario(&self) -> &MissionScenario {
+        &self.scenario
+    }
+    pub fn pickup(&self) -> (f64, f64, f64) {
+        let s = self.inner.aircraft_state();
+        (s.pos_x, s.pos_y, s.pos_z)
+    }
+    pub fn signals(&self) -> MissionSignals {
+        self.last_signals
+    }
+    pub fn termination(&self) -> MissionTermination {
+        self.termination
+    }
+    pub fn context(&self) -> MissionContext {
+        MissionContext {
+            phase: self.phase,
+            step: self.step_count,
+            captured: self.captured,
+        }
+    }
+    pub fn features(&self) -> MissionFeatures {
+        self.cached_features
+    }
+    pub fn step_count(&self) -> usize {
+        self.step_count
+    }
+    pub fn state(&self) -> &crate::state::AircraftState {
+        self.inner.aircraft_state()
+    }
+    pub fn state_mut(&mut self) -> &mut crate::state::AircraftState {
+        self.inner.state_mut()
+    }
 }

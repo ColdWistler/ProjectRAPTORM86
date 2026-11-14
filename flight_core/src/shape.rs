@@ -202,7 +202,9 @@ pub fn compute_imported_shape_wind(
 
     // Cross-section diameter from the frontal area -> slenderness L/D.
     // Floor is on diameter (CROSS_DIAM_MIN), not on area.
-    let cross_diam = (4.0 * frontal_area / std::f64::consts::PI).sqrt().max(CROSS_DIAM_MIN);
+    let cross_diam = (4.0 * frontal_area / std::f64::consts::PI)
+        .sqrt()
+        .max(CROSS_DIAM_MIN);
     let slenderness = reference_len / cross_diam; // L / D
 
     // --- Reynolds number & skin friction ------------------------------------
@@ -216,8 +218,7 @@ pub fn compute_imported_shape_wind(
     // Hoerner form factor: thicker, blunter body -> more skin-friction drag.
     let thickness = slenderness.recip();
     let thin = thickness.min(THICKNESS_MAX);
-    let form_factor =
-        1.0 + FORM_FACTOR_A * thin.powf(1.5) + FORM_FACTOR_B * thin.powf(3.0);
+    let form_factor = 1.0 + FORM_FACTOR_A * thin.powf(1.5) + FORM_FACTOR_B * thin.powf(3.0);
 
     // --- Pressure / form drag coefficient -----------------------------------
     // Slenderness-based: long smooth bodies are shaped to shed flow (low Cd),
@@ -281,7 +282,13 @@ mod tests {
     use crate::state::AircraftState;
 
     fn panel(area: f64, n: [f64; 3], cp: [f64; 3], cd: f64) -> CollisionPanel {
-        CollisionPanel { area, normal: n, cp, cd, id: String::new() }
+        CollisionPanel {
+            area,
+            normal: n,
+            cp,
+            cd,
+            id: String::new(),
+        }
     }
 
     /// In still air the collision shape must produce zero force/moment so the
@@ -348,7 +355,11 @@ mod tests {
         // drag should push strongly along the stream (+X here).
         let stream = Vector3::new(20.0, 0.0, 0.0);
         let aero = compute_imported_shape_wind(&cube_shell(), &stream, 6.0, 1.0, 1.0);
-        assert!(aero.force.x > 50.0, "expected substantial drag, got {:?}", aero.force);
+        assert!(
+            aero.force.x > 50.0,
+            "expected substantial drag, got {:?}",
+            aero.force
+        );
         // Drag direction = downstream (along stream).
         assert!(aero.force.y.abs() < aero.force.x * 1e-6);
         assert!(aero.force.z.abs() < aero.force.x * 1e-6);
@@ -361,7 +372,11 @@ mod tests {
         // Reynolds number in the right ballpark.
         assert!((aero.re - 1.225 * 20.0 * 1.0 / 1.81e-5).abs() / aero.re < 0.05);
         // Centre of pressure is the cube centroid => moment near zero.
-        assert!(aero.moment.norm() < 1e-6, "centred cube moment {}", aero.moment);
+        assert!(
+            aero.moment.norm() < 1e-6,
+            "centred cube moment {}",
+            aero.moment
+        );
     }
 
     #[test]

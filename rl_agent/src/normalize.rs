@@ -58,7 +58,11 @@ impl RunningNormalizer {
             .iter()
             .zip(self.m2.iter())
             .map(|(&_m, &m2)| {
-                let variance = if self.count > 1 { m2 / self.count as f64 } else { 1.0 };
+                let variance = if self.count > 1 {
+                    m2 / self.count as f64
+                } else {
+                    1.0
+                };
                 variance.max(1e-6).sqrt()
             })
             .collect()
@@ -106,7 +110,10 @@ impl RunningNormalizer {
         );
         let std = self.std();
         let mut out = vec![0.0f32; obs.len()];
-        for (chunk, out_chunk) in obs.chunks_exact(self.dim).zip(out.chunks_exact_mut(self.dim)) {
+        for (chunk, out_chunk) in obs
+            .chunks_exact(self.dim)
+            .zip(out.chunks_exact_mut(self.dim))
+        {
             for i in 0..self.dim {
                 let z = if std[i] > 1e-9 {
                     (chunk[i] as f64 - self.mean[i]) / std[i]

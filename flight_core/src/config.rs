@@ -13,51 +13,113 @@
 use serde::Deserialize;
 use std::fs;
 
-fn default_oswald_e() -> f64 { 0.80 }
-fn default_alpha_stall_pos() -> f64 { 16.0_f64.to_radians() } // ~0.279 rad
-fn default_alpha_stall_neg() -> f64 { (-12.0_f64).to_radians() } // ~-0.209 rad
-fn default_cd_max() -> f64 { 1.95 }
-fn default_mach_crit() -> f64 { 0.65 }
-fn default_cm_adot() -> f64 { -3.0 }
-fn default_thrust_arm() -> f64 { 0.0 }
-fn default_power_max() -> f64 { 119_000.0 }
+fn default_oswald_e() -> f64 {
+    0.80
+}
+fn default_alpha_stall_pos() -> f64 {
+    16.0_f64.to_radians()
+} // ~0.279 rad
+fn default_alpha_stall_neg() -> f64 {
+    (-12.0_f64).to_radians()
+} // ~-0.209 rad
+fn default_cd_max() -> f64 {
+    1.95
+}
+fn default_mach_crit() -> f64 {
+    0.65
+}
+fn default_cm_adot() -> f64 {
+    -3.0
+}
+fn default_thrust_arm() -> f64 {
+    0.0
+}
+fn default_power_max() -> f64 {
+    119_000.0
+}
 
 fn default_propulsion() -> Propulsion {
     Propulsion::Propeller
 }
-fn default_engine_count() -> u32 { 1 }
-fn default_engine_lateral_arm() -> f64 { 0.0 }
-fn default_prop_torque_coeff() -> f64 { 0.0 }
-fn default_p_factor_coeff() -> f64 { 0.0 }
-fn default_gyro_coeff() -> f64 { 0.0 }
-fn default_throttle_split() -> f64 { 0.0 }
+fn default_engine_count() -> u32 {
+    1
+}
+fn default_engine_lateral_arm() -> f64 {
+    0.0
+}
+fn default_prop_torque_coeff() -> f64 {
+    0.0
+}
+fn default_p_factor_coeff() -> f64 {
+    0.0
+}
+fn default_gyro_coeff() -> f64 {
+    0.0
+}
+fn default_throttle_split() -> f64 {
+    0.0
+}
 
-fn default_cy_beta() -> f64 { -0.31 }
-fn default_cy_dr() -> f64 { -0.15 }  // Rudder side force (positive rudder yaws right, tail pushed left)
+fn default_cy_beta() -> f64 {
+    -0.31
+}
+fn default_cy_dr() -> f64 {
+    -0.15
+} // Rudder side force (positive rudder yaws right, tail pushed left)
 
-fn default_cl_beta() -> f64 { -0.09 } // Dihedral effect
-fn default_cl_p() -> f64 { -0.45 }    // Roll damping
-fn default_cl_r() -> f64 { 0.10 }     // Roll due to yaw rate
-fn default_cl_da() -> f64 { 0.07 }    // Aileron roll authority
-fn default_cl_dr() -> f64 { 0.01 }
+fn default_cl_beta() -> f64 {
+    -0.09
+} // Dihedral effect
+fn default_cl_p() -> f64 {
+    -0.45
+} // Roll damping
+fn default_cl_r() -> f64 {
+    0.10
+} // Roll due to yaw rate
+fn default_cl_da() -> f64 {
+    0.07
+} // Aileron roll authority
+fn default_cl_dr() -> f64 {
+    0.01
+}
 
-fn default_cn_beta() -> f64 { 0.12 }  // Directional weathercock stability
-fn default_cn_p() -> f64 { -0.02 }    // Yaw due to roll rate (adverse yaw)
-fn default_cn_r() -> f64 { -0.16 }    // Yaw damping
-fn default_cn_da() -> f64 { -0.004 }  // Aileron-to-yaw coupling (near-neutral)
-fn default_cn_dr() -> f64 { 0.05 }    // Rudder yaw authority (positive = yaw right)
+fn default_cn_beta() -> f64 {
+    0.12
+} // Directional weathercock stability
+fn default_cn_p() -> f64 {
+    -0.02
+} // Yaw due to roll rate (adverse yaw)
+fn default_cn_r() -> f64 {
+    -0.16
+} // Yaw damping
+fn default_cn_da() -> f64 {
+    -0.004
+} // Aileron-to-yaw coupling (near-neutral)
+fn default_cn_dr() -> f64 {
+    0.05
+} // Rudder yaw authority (positive = yaw right)
 
 // Plain flap increments (per radian of trailing-edge deflection). Values are
 // tuned for a light/tactical UAV such that full flap (~30 deg) adds roughly
 // Delta_CL ~ 0.7, Delta_CD ~ 0.08, and a nose-down Delta_Cm ~ -0.25.
-fn default_cl_flap() -> f64 { 1.10 }
-fn default_cd_flap() -> f64 { 0.14 }
-fn default_cm_flap() -> f64 { -0.20 }
-fn default_flap_stall_shift() -> f64 { 6.0_f64.to_radians() }
+fn default_cl_flap() -> f64 {
+    1.10
+}
+fn default_cd_flap() -> f64 {
+    0.14
+}
+fn default_cm_flap() -> f64 {
+    -0.20
+}
+fn default_flap_stall_shift() -> f64 {
+    6.0_f64.to_radians()
+}
 // Nose-down spiral-divergence authority at steep bank. Small: it only needs
 // to overcome the residual nose-up from level-trim coupling (~0.4 kN*m), not
 // dominate normal flight.
-fn default_spiral_nose_drop_cm() -> f64 { 0.10 }
+fn default_spiral_nose_drop_cm() -> f64 {
+    0.10
+}
 
 /// Propulsion system type, controlling how the available thrust varies with
 /// airspeed.
@@ -293,7 +355,9 @@ pub struct CollisionPanel {
     pub id: String,
 }
 
-fn default_panel_cd() -> f64 { 1.5 }
+fn default_panel_cd() -> f64 {
+    1.5
+}
 
 impl AircraftConfig {
     /// Wing aspect ratio AR = b² / S.
@@ -331,11 +395,19 @@ pub struct WingPivot {
     pub panels: Vec<CollisionPanel>,
 }
 
-fn default_pivot_axis() -> [f64; 3] { [0.0, 0.0, 1.0] }
+fn default_pivot_axis() -> [f64; 3] {
+    [0.0, 0.0, 1.0]
+}
 
-fn default_sweep_min_deg() -> f64 { 0.0 }
-fn default_sweep_max_deg() -> f64 { 24.0 }
-fn default_sweep_rate_deg_s() -> f64 { 8.0 }
+fn default_sweep_min_deg() -> f64 {
+    0.0
+}
+fn default_sweep_max_deg() -> f64 {
+    24.0
+}
+fn default_sweep_rate_deg_s() -> f64 {
+    8.0
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -379,15 +451,33 @@ pub struct SkyhookConfig {
     pub tension_breakaway: f64,
 }
 
-fn default_hook_offset() -> [f64; 3] { [-1.9, 0.0, -0.08] }
-fn default_cable_length_max() -> f64 { 8.0 }
-fn default_cable_stiffness() -> f64 { 1000.0 }
-fn default_cable_damping() -> f64 { 65.0 }
-fn default_winch_rate() -> f64 { 0.6 }
-fn default_capture_radius() -> f64 { 0.35 }
-fn default_capture_cone_deg() -> f64 { 28.0 }
-fn default_max_capture_speed() -> f64 { 5.0 }
-fn default_tension_breakaway() -> f64 { 2200.0 }
+fn default_hook_offset() -> [f64; 3] {
+    [-1.9, 0.0, -0.08]
+}
+fn default_cable_length_max() -> f64 {
+    8.0
+}
+fn default_cable_stiffness() -> f64 {
+    1000.0
+}
+fn default_cable_damping() -> f64 {
+    65.0
+}
+fn default_winch_rate() -> f64 {
+    0.6
+}
+fn default_capture_radius() -> f64 {
+    0.35
+}
+fn default_capture_cone_deg() -> f64 {
+    28.0
+}
+fn default_max_capture_speed() -> f64 {
+    5.0
+}
+fn default_tension_breakaway() -> f64 {
+    2200.0
+}
 
 /// Convenience helper that loads a config from `path` and initializes a
 /// fresh flight state.

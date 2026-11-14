@@ -1,5 +1,10 @@
 # ProjectRAPTORM86 Architecture Review
 
+> **Historical document.** Kept for traceability. Line counts, module layout,
+> and the `rl_dash` polling findings below describe the tree as of the date
+> shown and have since been partly addressed. Current plans live in
+> [`docs/plans/`](../plans/).
+
 **Date:** 2026-10-28  
 **Scope:** Architecture, structure, performance concerns, and bug analysis  
 **Focus:** Improve architecture/structure first for performance, then fix correctness/bugs (especially rl_dash intermittent data display)

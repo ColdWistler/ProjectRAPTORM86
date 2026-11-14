@@ -187,8 +187,7 @@ pub fn voxelize_panels(
         // lie exactly on a cell boundary from vanishing out of the buckets.
         for k in k0..k1 {
             for j in j0..j1 {
-                buckets[(k.min(nz as isize - 1) as usize * ny)
-                    + j.min(ny as isize - 1) as usize]
+                buckets[(k.min(nz as isize - 1) as usize * ny) + j.min(ny as isize - 1) as usize]
                     .push(ti);
             }
         }
@@ -214,9 +213,8 @@ pub fn voxelize_panels(
     // (2 crossings → wrongly "outside"). A sub-cell offset keeps that from
     // ever happening while the geometry model is unaffected.
     let jitter = |a: usize, b: usize, c: usize| -> f64 {
-        let x = a as f64 * 0.618033988749895
-            + b as f64 * 0.381966011250105
-            + c as f64 * 0.316624790355;
+        let x =
+            a as f64 * 0.618033988749895 + b as f64 * 0.381966011250105 + c as f64 * 0.316624790355;
         let x = (x * 12.9898 + 78.233).sin() * 43758.5453;
         x - x.floor()
     };
@@ -325,13 +323,19 @@ mod tests {
         let (y0, y1) = (-0.5, 0.5);
         let (z0, z1) = (-0.5, 0.5);
         let corners = [
-            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
-            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
         ];
         let faces: [[usize; 4]; 6] = [
             [0, 1, 2, 3], // -Z
             [4, 6, 5, 7], // +Z
-            [0, 5, 1, 4],  // -Y ... (ordering only matters for area, not +/-
+            [0, 5, 1, 4], // -Y ... (ordering only matters for area, not +/-
             [3, 2, 6, 7], // +Y
             [0, 4, 7, 3], // -X
             [1, 5, 6, 2], // +X
@@ -355,7 +359,10 @@ mod tests {
         // the order of a few hundred (each 0.125² = 0.0156 m²).
         let total_area: f64 = panels.iter().map(|p| p.area).sum();
         let shell = 6.0 * (8.0 * 8.0) * (0.125 * 0.125);
-        assert!(total_area > shell * 0.5 && total_area < shell * 1.2, "area {total_area} vs ~{shell}");
+        assert!(
+            total_area > shell * 0.5 && total_area < shell * 1.2,
+            "area {total_area} vs ~{shell}"
+        );
 
         // Every panel must lie on the box shell (|coord| ≈ 0.5 ± cell).
         for p in &panels {
@@ -368,5 +375,4 @@ mod tests {
     fn empty_mesh_yields_no_panels() {
         assert!(voxelize_panels(&[], &[], 8).is_empty());
     }
-
 }

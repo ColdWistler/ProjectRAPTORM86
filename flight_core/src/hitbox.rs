@@ -31,27 +31,29 @@ pub fn check_terrain_contacts(
     terrain: Option<&Terrain>,
 ) -> Vec<Contact> {
     let mut contacts = Vec::new();
-    let Some(terrain) = terrain else { return contacts; };
-    
+    let Some(terrain) = terrain else {
+        return contacts;
+    };
+
     let rot = state.rotation_earth_to_body();
     let rot_inv = rot.inverse();
     let pos = Vector3::new(state.pos_x, state.pos_y, state.pos_z);
     let vel_ned = state.velocity_ned();
-    
+
     for panel in panels {
         let cp_body = Vector3::new(panel.cp[0], panel.cp[1], panel.cp[2]);
         let cp_ned = rot_inv.transform_vector(&cp_body) + pos;
-        
+
         // Get terrain height at this position
         let terrain_height = terrain.height(cp_ned.x, cp_ned.y);
         // Terrain height is in some frame; altitude is -pos_z
         let altitude = -cp_ned.z;
-        
+
         if altitude < terrain_height + 0.1 {
             let penetration = terrain_height + 0.1 - altitude;
             let normal_up = Vector3::new(0.0, 0.0, -1.0); // Upward in NED frame (negative z direction)
             let vel_rel = vel_ned.dot(&normal_up).min(0.0).abs();
-            
+
             contacts.push(Contact {
                 panel_id: panel.id.clone(),
                 position_ned: cp_ned,
@@ -62,7 +64,7 @@ pub fn check_terrain_contacts(
             });
         }
     }
-    
+
     contacts
 }
 
@@ -78,11 +80,11 @@ pub fn resolve_contacts(
 ) -> (Vector3<f64>, Vector3<f64>) {
     let mut force = Vector3::zeros();
     let moment = Vector3::zeros();
-    
+
     if contacts.is_empty() {
         return (force, moment);
     }
-    
+
     for contact in contacts {
         if contact.penetration > 0.0 {
             // Apply normal impulse
@@ -90,6 +92,6 @@ pub fn resolve_contacts(
             force += impulse_force;
         }
     }
-    
+
     (force, moment)
 }

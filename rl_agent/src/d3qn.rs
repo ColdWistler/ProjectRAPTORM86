@@ -11,7 +11,7 @@
 //! advantage is centred on the zero action so the decomposition has a fixed
 //! origin and the Q value still depends on the action that was taken.
 
-use crate::algo::{Algorithm, AlgoSpec, UpdateBatch, UpdateStats, ALGO_D3QN};
+use crate::algo::{AlgoSpec, Algorithm, UpdateBatch, UpdateStats, ALGO_D3QN};
 use crate::buffer::Transition;
 use crate::net::{polyak_linear, NetConfig};
 use crate::normalize::RunningNormalizer;
@@ -21,8 +21,8 @@ use burn::optim::{AdamW, AdamWConfig, GradientsParams, Optimizer};
 use burn::prelude::*;
 use burn::record::{BinFileRecorder, FullPrecisionSettings};
 use burn::tensor::backend::AutodiffBackend;
-use rand::Rng;
 use rand::rngs::StdRng;
+use rand::Rng;
 use rand::SeedableRng;
 use rand_distr::Distribution;
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,9 @@ impl<B: Backend> DuelingCriticNet<B> {
         let trunk = LinearConfig::new(obs_dim + act_dim, hidden)
             .with_bias(true)
             .init(device);
-        let fc2 = LinearConfig::new(hidden, hidden).with_bias(true).init(device);
+        let fc2 = LinearConfig::new(hidden, hidden)
+            .with_bias(true)
+            .init(device);
         let value_head = LinearConfig::new(hidden, 1).with_bias(true).init(device);
         let advantage_head = LinearConfig::new(hidden, 1).with_bias(true).init(device);
         Self {
@@ -157,9 +159,15 @@ pub struct PolicyNet<B: Backend> {
 
 impl<B: Backend> PolicyNet<B> {
     pub fn new(device: &B::Device, obs_dim: usize, act_dim: usize, hidden: usize) -> Self {
-        let trunk = LinearConfig::new(obs_dim, hidden).with_bias(true).init(device);
-        let fc2 = LinearConfig::new(hidden, hidden).with_bias(true).init(device);
-        let mu_head = LinearConfig::new(hidden, act_dim).with_bias(true).init(device);
+        let trunk = LinearConfig::new(obs_dim, hidden)
+            .with_bias(true)
+            .init(device);
+        let fc2 = LinearConfig::new(hidden, hidden)
+            .with_bias(true)
+            .init(device);
+        let mu_head = LinearConfig::new(hidden, act_dim)
+            .with_bias(true)
+            .init(device);
         Self {
             trunk,
             fc2,
@@ -332,7 +340,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
         let (net, policy) = {
             let _guard = crate::net::init_lock();
             B::seed(device, seed);
-            let net = DuelingCriticNet::new(device, net_cfg.obs_dim, net_cfg.action_dim, cfg.hidden);
+            let net =
+                DuelingCriticNet::new(device, net_cfg.obs_dim, net_cfg.action_dim, cfg.hidden);
             let policy = PolicyNet::new(device, net_cfg.obs_dim, net_cfg.action_dim, cfg.hidden);
             crate::net::materialize(&net);
             crate::net::materialize(&policy);
@@ -364,8 +373,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
     }
 
     pub fn deterministic_action(&self, obs_norm: &[f32]) -> Vec<f32> {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let mu = self.policy.mu(x);
         let v: Vec<f32> = mu.into_data().to_vec::<f32>().expect("mu f32");
         v.into_iter()
@@ -374,23 +383,22 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
     }
 
     pub fn act(&mut self, obs_norm: &[f32]) -> (Vec<f32>, f32) {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let mu = self.policy.mu(x);
         let v: Vec<f32> = mu.into_data().to_vec::<f32>().expect("mu f32");
         let mut action = Vec::with_capacity(self.net_cfg.action_dim);
-        for d in 0..self.net_cfg.action_dim {
+        for &mean in &v {
             let noise: f32 = rand_distr::StandardNormal.sample(&mut self.rng);
-            let a = (v[d] + self.cfg.exploration_noise * noise)
-                .clamp(-ACTION_CLAMP, ACTION_CLAMP);
+            let a = (mean + self.cfg.exploration_noise * noise).clamp(-ACTION_CLAMP, ACTION_CLAMP);
             action.push(a);
         }
         (action, 0.0f32)
     }
 
     pub fn value_single(&self, obs_norm: &[f32]) -> f32 {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         self.state_value(x).into_scalar()
     }
 
@@ -398,7 +406,10 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
         let n = obs_norm_flat.len() / self.net_cfg.obs_dim;
         let x = Tensor::<B, 1>::from_floats(obs_norm_flat, &self.device)
             .reshape([n, self.net_cfg.obs_dim]);
-        self.state_value(x).into_data().to_vec::<f32>().expect("value f32")
+        self.state_value(x)
+            .into_data()
+            .to_vec::<f32>()
+            .expect("value f32")
     }
 
     /// `V(s, μ(s))` — the critic's value at the policy's own action.
@@ -408,9 +419,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
     }
 
     pub fn replay_sample(&mut self, n: usize) -> Vec<ReplayItem> {
-        self.replay
-            .sample_with_indices(n, &mut self.rng)
-            .1
+        self.replay.sample_with_indices(n, &mut self.rng).1
     }
 
     pub fn replay_push(&mut self, item: ReplayItem, priority: f32) {
@@ -485,13 +494,12 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
     ) -> Tensor<B, 1> {
         let obs_dim = self.net_cfg.obs_dim;
         let act_dim = self.net_cfg.action_dim;
-        let next_obs_t = Tensor::<B, 1>::from_floats(next_obs, &self.device)
-            .reshape([m, obs_dim]);
+        let next_obs_t = Tensor::<B, 1>::from_floats(next_obs, &self.device).reshape([m, obs_dim]);
         let mu = self.policy.mu(next_obs_t.clone());
         let mu_host = mu.into_data().to_vec::<f32>().expect("mu f32");
         let a_star = self.greedy_action(next_obs_host, &mu_host, m);
-        let a_star_t = Tensor::<B, 1>::from_floats(a_star.as_slice(), &self.device)
-            .reshape([m, act_dim]);
+        let a_star_t =
+            Tensor::<B, 1>::from_floats(a_star.as_slice(), &self.device).reshape([m, act_dim]);
         let q_next = self.tgt.q(next_obs_t, a_star_t);
         let rewards_t = Tensor::<B, 1>::from_floats(rewards, &self.device);
         let alive_t = Tensor::<B, 1>::from_floats(alive, &self.device);
@@ -502,14 +510,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
     pub fn compute_target(&mut self, item: &ReplayItem) -> f32 {
         let next_obs = self.normalizer.normalize_f32(&item.next_obs);
         let alive = if item.terminated { 0.0 } else { 1.0 };
-        self.compute_targets(
-            &next_obs,
-            &next_obs,
-            &[item.reward],
-            &[alive],
-            1,
-        )
-        .into_scalar()
+        self.compute_targets(&next_obs, &next_obs, &[item.reward], &[alive], 1)
+            .into_scalar()
     }
 
     /// One D3QN gradient step.
@@ -543,10 +545,9 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
         let obs = self.normalizer.normalize_batch(&obs_raw);
         let next_obs = self.normalizer.normalize_batch(&next_obs_raw);
 
-        let obs_t = Tensor::<B, 1>::from_floats(obs.as_slice(), &self.device)
-            .reshape([m, obs_dim]);
-        let act_t = Tensor::<B, 1>::from_floats(act_flat.as_slice(), &self.device)
-            .reshape([m, act_dim]);
+        let obs_t = Tensor::<B, 1>::from_floats(obs.as_slice(), &self.device).reshape([m, obs_dim]);
+        let act_t =
+            Tensor::<B, 1>::from_floats(act_flat.as_slice(), &self.device).reshape([m, act_dim]);
 
         // ---- Critic target (double Q: online picks, target scores) ----
         let targets = self.compute_targets(&next_obs, &next_obs, &rewards, &alive, m);
@@ -556,7 +557,9 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
         let loss = (preds.clone() - targets.clone()).powf_scalar(2.0).mean();
         let grads = loss.backward();
         let grads = GradientsParams::from_grads(grads, &self.net);
-        self.net = self.optimizer.step(self.cfg.lr as f64, self.net.clone(), grads);
+        self.net = self
+            .optimizer
+            .step(self.cfg.lr as f64, self.net.clone(), grads);
 
         // ---- Policy update: maximise Q(s, μ(s)) ----
         let mu_pi = self.policy.mu(obs_t.clone());
@@ -564,19 +567,16 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
         let policy_loss = q_pi.mul_scalar(-1.0).mean();
         let grads_p = policy_loss.backward();
         let grads_p_params = GradientsParams::from_grads(grads_p, &self.policy);
-        self.policy = self
-            .policy_optimizer
-            .step(self.cfg.lr as f64, self.policy.clone(), grads_p_params);
+        self.policy =
+            self.policy_optimizer
+                .step(self.cfg.lr as f64, self.policy.clone(), grads_p_params);
 
         // ---- Re-prioritise the sampled items by their TD error ----
-        let td: Vec<f32> = (preds - targets)
-            .into_data()
-            .to_vec::<f32>()
-            .expect("f32");
+        let td: Vec<f32> = (preds - targets).into_data().to_vec::<f32>().expect("f32");
         self.replay.update_priorities(&indices, &td);
 
         // ---- Target critic: Polyak average, never re-randomise ----
-        self.tgt = polyak_critic(&self.tgt, &self.net, self.cfg.tau as f32);
+        self.tgt = polyak_critic(&self.tgt, &self.net, self.cfg.tau);
 
         UpdateStats {
             policy_loss: policy_loss.into_data().to_vec::<f32>().expect("f32")[0],
@@ -591,15 +591,30 @@ impl<B: AutodiffBackend<FloatElem = f32>> D3qnAgent<B> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
         self.net.clone().save_file(dir.join("net"), &recorder)?;
         self.tgt.clone().save_file(dir.join("tgt"), &recorder)?;
-        self.policy.clone().save_file(dir.join("policy"), &recorder)?;
+        self.policy
+            .clone()
+            .save_file(dir.join("policy"), &recorder)?;
         Ok(())
     }
 
-    pub fn load_weights(&mut self, dir: &Path, device: &B::Device) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn load_weights(
+        &mut self,
+        dir: &Path,
+        device: &B::Device,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
-        self.net = self.net.clone().load_file(dir.join("net"), &recorder, device)?;
-        self.tgt = self.tgt.clone().load_file(dir.join("tgt"), &recorder, device)?;
-        self.policy = self.policy.clone().load_file(dir.join("policy"), &recorder, device)?;
+        self.net = self
+            .net
+            .clone()
+            .load_file(dir.join("net"), &recorder, device)?;
+        self.tgt = self
+            .tgt
+            .clone()
+            .load_file(dir.join("tgt"), &recorder, device)?;
+        self.policy = self
+            .policy
+            .clone()
+            .load_file(dir.join("policy"), &recorder, device)?;
         Ok(())
     }
 }
@@ -669,7 +684,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for D3qnAgent<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{Cpu, cpu_device};
+    use crate::backend::{cpu_device, Cpu};
     use crate::buffer::Transition;
     use crate::net::NetConfig;
 
@@ -697,11 +712,25 @@ mod tests {
     #[test]
     fn replay_sample_continuous_tuples() {
         let mut a = agent();
-        a.replay_push(ReplayItem { obs: vec![0.1;4], action: vec![0.2, -0.3, 0.1, 0.4], reward: 1.0, terminated: false, truncated: false, next_obs: vec![0.1;4] }, 1.0);
+        a.replay_push(
+            ReplayItem {
+                obs: vec![0.1; 4],
+                action: vec![0.2, -0.3, 0.1, 0.4],
+                reward: 1.0,
+                terminated: false,
+                truncated: false,
+                next_obs: vec![0.1; 4],
+            },
+            1.0,
+        );
         let samples = a.replay_sample(2);
         assert!(!samples.is_empty());
         for s in &samples {
-            assert_eq!(s.action.len(), 4, "continuous action must be 4-dim f32, not int");
+            assert_eq!(
+                s.action.len(),
+                4,
+                "continuous action must be 4-dim f32, not int"
+            );
         }
     }
 
@@ -839,6 +868,10 @@ mod tests {
             next_obs: vec![0.3; 4],
         };
         Algorithm::observe_transition(&mut a, &t);
-        assert_eq!(a.replay_len(), 1, "D3QN replay did not receive the transition");
+        assert_eq!(
+            a.replay_len(),
+            1,
+            "D3QN replay did not receive the transition"
+        );
     }
 }

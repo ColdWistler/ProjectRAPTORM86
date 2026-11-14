@@ -128,8 +128,8 @@ impl AircraftState {
 
         // 4. Pitching moment = 0 -> required elevator trim, including the
         //    thrust-line pitching moment (engine offset from CG).
-        let cm_thrust = (thrust_req * config.thrust_arm)
-            / (q_dyn * config.wing_area * config.chord).max(1e-6);
+        let cm_thrust =
+            (thrust_req * config.thrust_arm) / (q_dyn * config.wing_area * config.chord).max(1e-6);
         let elev_trim = -(config.cm0 + config.cma * alpha_trim + cm_thrust)
             / if config.cme.abs() < 1e-9 {
                 1e-6
@@ -234,8 +234,8 @@ impl AircraftState {
     /// Normalize the orientation quaternion back to unit length. Called
     /// after every integration step to prevent drift.
     pub fn normalize_quaternion(&mut self) {
-        let norm = (self.q0 * self.q0 + self.q1 * self.q1 + self.q2 * self.q2 + self.q3 * self.q3)
-            .sqrt();
+        let norm =
+            (self.q0 * self.q0 + self.q1 * self.q1 + self.q2 * self.q2 + self.q3 * self.q3).sqrt();
         if norm > QUAT_NORM_MIN {
             let inv = 1.0 / norm;
             self.q0 *= inv;
@@ -254,18 +254,8 @@ impl AircraftState {
     /// reinforcement-learning agent.
     pub fn to_observation_array(&self) -> [f64; 12] {
         [
-            self.pos_x,
-            self.pos_z,
-            self.u,
-            self.v,
-            self.w,
-            self.q0,
-            self.q1,
-            self.q2,
-            self.q3,
-            self.p,
-            self.q,
-            self.r,
+            self.pos_x, self.pos_z, self.u, self.v, self.w, self.q0, self.q1, self.q2, self.q3,
+            self.p, self.q, self.r,
         ]
     }
 
@@ -291,7 +281,10 @@ impl AircraftState {
     /// relative to the horizon. Positive = climbing.
     pub fn flight_path_angle(&self) -> f64 {
         let body = Vector3::new(self.u, self.v, self.w);
-        let earth = self.rotation_earth_to_body().inverse().transform_vector(&body);
+        let earth = self
+            .rotation_earth_to_body()
+            .inverse()
+            .transform_vector(&body);
         let climb = -earth.z;
         let horiz = (earth.x * earth.x + earth.y * earth.y).sqrt().max(1e-6);
         climb.atan2(horiz)

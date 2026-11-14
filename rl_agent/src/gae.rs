@@ -68,14 +68,7 @@ mod tests {
     fn gae_discounts_simple_episode() {
         // Two-step episode: r = [1, 1], V = [0.5, 0.6], no termination,
         // last_value = 0.7, γ=0.99, λ=0.95.
-        let (adv, ret) = compute_gae(
-            &[1.0, 1.0],
-            &[0.5, 0.6],
-            &[false, false],
-            0.7,
-            0.99,
-            0.95,
-        );
+        let (adv, ret) = compute_gae(&[1.0, 1.0], &[0.5, 0.6], &[false, false], 0.7, 0.99, 0.95);
         let delta_1 = 1.0 + 0.99 * 0.7 - 0.6;
         let delta_0 = 1.0 + 0.99 * 0.6 - 0.5;
         let adv_1 = delta_1;

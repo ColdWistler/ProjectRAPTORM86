@@ -158,14 +158,21 @@ impl<B: Backend> ActorCritic<B> {
 
     /// Build the network without seeding or forcing materialization.
     fn build(device: &B::Device, cfg: &NetConfig) -> Self {
-        let fc1 = LinearConfig::new(cfg.obs_dim, cfg.hidden).with_bias(true).init(device);
-        let fc2 = LinearConfig::new(cfg.hidden, cfg.hidden).with_bias(true).init(device);
-        let mu_head = LinearConfig::new(cfg.hidden, cfg.action_dim).with_bias(true).init(device);
-        let value_head = LinearConfig::new(cfg.hidden, 1).with_bias(true).init(device);
+        let fc1 = LinearConfig::new(cfg.obs_dim, cfg.hidden)
+            .with_bias(true)
+            .init(device);
+        let fc2 = LinearConfig::new(cfg.hidden, cfg.hidden)
+            .with_bias(true)
+            .init(device);
+        let mu_head = LinearConfig::new(cfg.hidden, cfg.action_dim)
+            .with_bias(true)
+            .init(device);
+        let value_head = LinearConfig::new(cfg.hidden, 1)
+            .with_bias(true)
+            .init(device);
 
         let log_std_vec = vec![cfg.log_std_init; cfg.action_dim];
-        let log_std_data =
-            Tensor::<B, 1>::from_floats(log_std_vec.as_slice(), device).into_data();
+        let log_std_data = Tensor::<B, 1>::from_floats(log_std_vec.as_slice(), device).into_data();
         let log_std = Param::from_data(log_std_data, device);
 
         Self {
@@ -289,9 +296,7 @@ pub fn gaussian_log_prob_tanh(action: f32, mean: f32, log_std: f32) -> f32 {
     let a = action.clamp(-ACTION_CLAMP, ACTION_CLAMP);
     let x = 0.5 * ((1.0 + a).ln() - (1.0 - a).ln());
     let variance = (2.0 * log_std).exp() + 1e-6;
-    -0.5 * (x - mean).powi(2) / variance - log_std - 0.5 * LN_2PI
-        - (1.0 + a).ln()
-        - (1.0 - a).ln()
+    -0.5 * (x - mean).powi(2) / variance - log_std - 0.5 * LN_2PI - (1.0 + a).ln() - (1.0 - a).ln()
 }
 
 /// Polyak (soft) update of a rank-2 parameter:
@@ -372,7 +377,10 @@ mod tests {
         let v_host: Vec<f32> = v.into_data().to_vec().unwrap();
         assert!(v_host.iter().all(|&x| x.is_finite()));
         let a_host: Vec<f32> = a.into_data().to_vec().unwrap();
-        assert!(a_host.iter().all(|&a| a.abs() < 1.0), "tanh must squash actions");
+        assert!(
+            a_host.iter().all(|&a| a.abs() < 1.0),
+            "tanh must squash actions"
+        );
     }
 
     #[test]
@@ -409,22 +417,23 @@ mod tests {
     }
 
     #[test]
-    fn host_and_tensor_log_prob_agree() {        let device = cpu();
+    fn host_and_tensor_log_prob_agree() {
+        let device = cpu();
         let n = net();
-        let x = Tensor::<Cpu, 1>::from_floats(
-            [0.1f32, -0.2, 0.3, 0.4, -0.1, 0.2, 0.5, -0.3],
-            &device,
-        )
-        .reshape([2, 4]);
-        let a = Tensor::<Cpu, 1>::from_floats(
-            [0.3f32, -0.4, 0.7, 0.2],
-            &device,
-        )
-        .reshape([2, 2]);
+        let x =
+            Tensor::<Cpu, 1>::from_floats([0.1f32, -0.2, 0.3, 0.4, -0.1, 0.2, 0.5, -0.3], &device)
+                .reshape([2, 4]);
+        let a = Tensor::<Cpu, 1>::from_floats([0.3f32, -0.4, 0.7, 0.2], &device).reshape([2, 2]);
         let tensor_lp = n.log_prob(x, a.clone());
         let a_host: Vec<f32> = a.into_data().to_vec().unwrap();
         let mu_host: Vec<f32> = n
-            .mean(Tensor::<Cpu, 1>::from_floats([0.1f32, -0.2, 0.3, 0.4, -0.1, 0.2, 0.5, -0.3], &device).reshape([2, 4]))
+            .mean(
+                Tensor::<Cpu, 1>::from_floats(
+                    [0.1f32, -0.2, 0.3, 0.4, -0.1, 0.2, 0.5, -0.3],
+                    &device,
+                )
+                .reshape([2, 4]),
+            )
             .into_data()
             .to_vec()
             .unwrap();
@@ -433,11 +442,8 @@ mod tests {
         let mut host_lp = vec![0.0f32; batch];
         for i in 0..batch {
             for d in 0..2 {
-                host_lp[i] += gaussian_log_prob_tanh(
-                    a_host[i * 2 + d],
-                    mu_host[i * 2 + d],
-                    log_std[d],
-                );
+                host_lp[i] +=
+                    gaussian_log_prob_tanh(a_host[i * 2 + d], mu_host[i * 2 + d], log_std[d]);
             }
         }
         let tlp: Vec<f32> = tensor_lp.into_data().to_vec().unwrap();
@@ -468,12 +474,16 @@ mod tests {
             .save_file(dir.join("net"), &recorder)
             .expect("save should succeed");
 
-        let loaded = ActorCritic::<Cpu>::new(&device, &NetConfig {
-            obs_dim: 4,
-            hidden: 8,
-            action_dim: 2,
-            log_std_init: -1.0,
-        }, 0)
+        let loaded = ActorCritic::<Cpu>::new(
+            &device,
+            &NetConfig {
+                obs_dim: 4,
+                hidden: 8,
+                action_dim: 2,
+                log_std_init: -1.0,
+            },
+            0,
+        )
         .load_file(dir.join("net"), &recorder, &device)
         .expect("load should succeed");
 

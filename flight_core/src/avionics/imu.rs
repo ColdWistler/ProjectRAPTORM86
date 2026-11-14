@@ -183,9 +183,15 @@ impl AvionicsComponent for ImuSensor {
             Vector3::zeros()
         };
 
-        bus.gyro.x = self.gyro_x.process(bus.true_angular_rates.x + vibration.x, dt);
-        bus.gyro.y = self.gyro_y.process(bus.true_angular_rates.y + vibration.y, dt);
-        bus.gyro.z = self.gyro_z.process(bus.true_angular_rates.z + vibration.z, dt);
+        bus.gyro.x = self
+            .gyro_x
+            .process(bus.true_angular_rates.x + vibration.x, dt);
+        bus.gyro.y = self
+            .gyro_y
+            .process(bus.true_angular_rates.y + vibration.y, dt);
+        bus.gyro.z = self
+            .gyro_z
+            .process(bus.true_angular_rates.z + vibration.z, dt);
 
         // --- Accelerometer ---
         // Real accelerometer sees specific force: kinematic accel minus
@@ -199,8 +205,7 @@ impl AvionicsComponent for ImuSensor {
             bus.true_quat[2],
             bus.true_quat[3],
         ));
-        let gravity_body =
-            q.transform_vector(&Vector3::new(0.0, 0.0, 9.80665));
+        let gravity_body = q.transform_vector(&Vector3::new(0.0, 0.0, 9.80665));
         // Kinematic body accel (v_dot + omega x v) is unavailable without the
         // full state derivative, so model specific force as -gravity plus the
         // throttle-scaled vibration already applied to the gyro path.
@@ -341,7 +346,15 @@ mod tests {
         bus.sim_time = 0.01;
         imu.step(&mut bus, 0.01);
 
-        assert_eq!(bus.gyro, Vector3::zeros(), "gyro must read zero when IMU failed");
-        assert_eq!(bus.accel, Vector3::zeros(), "accel must read zero when IMU failed");
+        assert_eq!(
+            bus.gyro,
+            Vector3::zeros(),
+            "gyro must read zero when IMU failed"
+        );
+        assert_eq!(
+            bus.accel,
+            Vector3::zeros(),
+            "accel must read zero when IMU failed"
+        );
     }
 }

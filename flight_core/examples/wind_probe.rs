@@ -20,7 +20,7 @@ fn main() {
 
     for (name, wind_vec) in [
         ("still", Vector3::zeros()),
-        ("tailwind 10", Vector3::new(10.0, 0.0, 0.0)),   // blowing north
+        ("tailwind 10", Vector3::new(10.0, 0.0, 0.0)), // blowing north
         ("crosswind 10", Vector3::new(0.0, 10.0, 0.0)), // blowing east
         ("headwind 10", Vector3::new(-10.0, 0.0, 0.0)), // blowing south
     ] {

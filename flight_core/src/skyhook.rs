@@ -50,8 +50,8 @@ impl Default for SkyhookState {
 impl SkyhookState {
     pub fn new(config: &SkyhookConfig) -> Self {
         Self {
-            cable_rest_length: config.cable_length_max.min(8.0).max(2.0),
-            cable_length: config.cable_length_max.min(8.0).max(2.0),
+            cable_rest_length: config.cable_length_max.clamp(2.0, 8.0),
+            cable_length: config.cable_length_max.clamp(2.0, 8.0),
             target_ring_radius: config.capture_radius,
             ..Default::default()
         }
@@ -62,7 +62,11 @@ impl SkyhookState {
 pub fn hook_tip_position_ned(state: &AircraftState, hook_offset_body: &[f64; 3]) -> Vector3<f64> {
     let rot = state.rotation_earth_to_body();
     let rot_inv = rot.inverse();
-    let hook_body = Vector3::new(hook_offset_body[0], hook_offset_body[1], hook_offset_body[2]);
+    let hook_body = Vector3::new(
+        hook_offset_body[0],
+        hook_offset_body[1],
+        hook_offset_body[2],
+    );
     let hook_ned = rot_inv.transform_vector(&hook_body);
     Vector3::new(state.pos_x, state.pos_y, state.pos_z) + hook_ned
 }
@@ -80,14 +84,16 @@ pub fn update(
 ) -> (Vector3<f64>, Vector3<f64>) {
     let mut force = Vector3::zeros();
     let mut moment = Vector3::zeros();
-    
+
     // Update winch
     if skyhook.deployed && !skyhook.attached {
         skyhook.cable_rest_length += skyhook.winch_velocity * config.winch_rate * dt;
-        skyhook.cable_rest_length = skyhook.cable_rest_length.clamp(2.0, config.cable_length_max);
+        skyhook.cable_rest_length = skyhook
+            .cable_rest_length
+            .clamp(2.0, config.cable_length_max);
         skyhook.cable_length = skyhook.cable_rest_length;
     }
-    
+
     // Check for capture if armed and have target
     if skyhook.mode == SkyhookMode::Armed && !skyhook.attached {
         if let Some(target_pos) = skyhook.target_pos_ned {
@@ -95,7 +101,7 @@ pub fn update(
             let dist = (hook_pos - target_pos).norm();
             let hook_vel_ned = state.velocity_ned();
             let rel_vel = hook_vel_ned.norm();
-            
+
             if dist < skyhook.target_ring_radius && rel_vel < config.max_capture_speed {
                 // Attempt capture
                 skyhook.attached = true;
@@ -104,7 +110,7 @@ pub fn update(
             }
         }
     }
-    
+
     // Apply cable forces if attached
     if skyhook.attached {
         if let Some(target_pos) = skyhook.target_pos_ned {
@@ -112,17 +118,18 @@ pub fn update(
             let cable_vec = target_pos - hook_pos;
             let current_length = cable_vec.norm();
             skyhook.cable_length = current_length;
-            
+
             if current_length > 1e-6 {
                 let cable_dir = cable_vec / current_length;
                 let extension = current_length - skyhook.cable_rest_length;
                 let hook_vel = state.velocity_ned();
                 // Simple relative velocity along cable (approximate)
                 let vel_along = hook_vel.dot(&cable_dir);
-                let tension = (config.cable_stiffness * extension - config.cable_damping * vel_along)
+                let tension = (config.cable_stiffness * extension
+                    - config.cable_damping * vel_along)
                     .max(0.0);
                 skyhook.tension = tension.min(3500.0);
-                
+
                 if skyhook.tension > config.tension_breakaway {
                     // Breakaway
                     skyhook.attached = false;
@@ -131,19 +138,21 @@ pub fn update(
                 } else {
                     // Apply tension toward target
                     force = cable_dir * skyhook.tension;
-                    
+
                     // Apply moment about CG
                     let rot_inv = state.rotation_earth_to_body().inverse();
-                    let hook_body = Vector3::new(config.hook_offset_body[0], 
-                                                config.hook_offset_body[1], 
-                                                config.hook_offset_body[2]);
+                    let hook_body = Vector3::new(
+                        config.hook_offset_body[0],
+                        config.hook_offset_body[1],
+                        config.hook_offset_body[2],
+                    );
                     let force_body = rot_inv.transform_vector(&force);
                     moment = hook_body.cross(&force_body);
                 }
             }
         }
     }
-    
+
     // Winch when attached
     if skyhook.mode == SkyhookMode::Attached && skyhook.winch_velocity < 0.0 {
         skyhook.mode = SkyhookMode::Winching;
@@ -155,7 +164,7 @@ pub fn update(
             // Close to winched in
         }
     }
-    
+
     (force, moment)
 }
 

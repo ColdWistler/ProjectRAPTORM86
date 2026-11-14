@@ -90,8 +90,7 @@ fn d3qn_training_run_completes_without_panicking() {
     assert!(
         r.success,
         "d3qn training run failed:\nstdout:\n{}\nstderr:\n{}",
-        r.stdout,
-        r.stderr
+        r.stdout, r.stderr
     );
     assert!(
         !r.stdout.contains("Tensor Operation Error"),
@@ -111,8 +110,7 @@ fn sac_training_reports_a_nonzero_critic_loss() {
     assert!(
         r.success,
         "sac training run failed:\nstdout:\n{}\nstderr:\n{}",
-        r.stdout,
-        r.stderr
+        r.stdout, r.stderr
     );
     let value = metric(&r.stdout, "value ").expect("sac must print a value loss");
     assert!(
@@ -134,8 +132,7 @@ fn td3_training_reports_a_nonzero_critic_loss() {
     assert!(
         r.success,
         "td3 training run failed:\nstdout:\n{}\nstderr:\n{}",
-        r.stdout,
-        r.stderr
+        r.stdout, r.stderr
     );
     let value = metric(&r.stdout, "value ").expect("td3 must print a value loss");
     assert!(
@@ -151,8 +148,7 @@ fn a2c_training_run_reports_finite_metrics() {
     assert!(
         r.success,
         "a2c training run failed:\nstdout:\n{}\nstderr:\n{}",
-        r.stdout,
-        r.stderr
+        r.stdout, r.stderr
     );
     let value = metric(&r.stdout, "value ").expect("a2c must print a value loss");
     assert!(
@@ -189,8 +185,7 @@ fn off_policy_checkpoints_round_trip_through_the_cli() {
         assert!(
             train.success,
             "{algo} training run failed:\nstdout:\n{}\nstderr:\n{}",
-            train.stdout,
-            train.stderr
+            train.stdout, train.stderr
         );
         assert!(
             dir.join("algo.json").exists(),
@@ -342,7 +337,8 @@ fn unknown_flag_is_rejected() {
 }
 
 #[test]
-fn ppo_first_epoch_policy_loss_is_zero() {    // With one epoch and an unchanged policy, the importance ratio is exactly
+fn ppo_first_epoch_policy_loss_is_zero() {
+    // With one epoch and an unchanged policy, the importance ratio is exactly
     // 1.0 and the (whitened) surrogate averages to zero. A non-zero policy
     // loss means the rollout and the update normalized the observations with
     // different statistics, so the ratio at epoch 1 was not 1.
@@ -350,8 +346,7 @@ fn ppo_first_epoch_policy_loss_is_zero() {    // With one epoch and an unchanged
     assert!(
         r.success,
         "ppo training run failed:\nstdout:\n{}\nstderr:\n{}",
-        r.stdout,
-        r.stderr
+        r.stdout, r.stderr
     );
     let policy = metric(&r.stdout, "policy ").expect("ppo must print a policy loss");
     assert!(

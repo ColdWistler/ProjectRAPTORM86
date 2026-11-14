@@ -233,8 +233,22 @@ fn engine_thrusts(
     let half_p = config.power_max * 0.5;
     let left_thr = (throttle * (1.0 - split)).clamp(0.0, 1.0);
     let right_thr = (throttle * (1.0 + split)).clamp(0.0, 1.0);
-    let t_left = engine_thrust_ceiling(half_t, half_p, left_thr, v_tas, density_factor, config.propulsion);
-    let t_right = engine_thrust_ceiling(half_t, half_p, right_thr, v_tas, density_factor, config.propulsion);
+    let t_left = engine_thrust_ceiling(
+        half_t,
+        half_p,
+        left_thr,
+        v_tas,
+        density_factor,
+        config.propulsion,
+    );
+    let t_right = engine_thrust_ceiling(
+        half_t,
+        half_p,
+        right_thr,
+        v_tas,
+        density_factor,
+        config.propulsion,
+    );
     (t_left, t_right, 0.0)
 }
 
@@ -256,13 +270,8 @@ fn engine_forces_moments(
     config: &AircraftConfig,
 ) -> (Vector3<f64>, Vector3<f64>) {
     let split = config.throttle_split;
-    let (t_left, t_right, t_single) = engine_thrusts(
-        config,
-        eng.throttle,
-        split,
-        eng.v_tas,
-        eng.density_factor,
-    );
+    let (t_left, t_right, t_single) =
+        engine_thrusts(config, eng.throttle, split, eng.v_tas, eng.density_factor);
 
     let mut force = Vector3::zeros();
     let mut moment = Vector3::zeros();
@@ -450,7 +459,15 @@ fn compute_forces_impl(
     // blend starts continuous (includes PG slope + flap increment).
     let cl_stall_peak_pos = config.cl0 + cla_effective * alpha_stall_pos + dcl_flap;
     let cl_stall_peak_neg = config.cl0 + cla_effective * alpha_stall_neg + dcl_flap;
-    let cl_clean = compute_viterna_lift(alpha, cl_linear, config, alpha_stall_pos, alpha_stall_neg, cl_stall_peak_pos, cl_stall_peak_neg);
+    let cl_clean = compute_viterna_lift(
+        alpha,
+        cl_linear,
+        config,
+        alpha_stall_pos,
+        alpha_stall_neg,
+        cl_stall_peak_pos,
+        cl_stall_peak_neg,
+    );
 
     // --- Ground effect (when flying close above the terrain) ---
     // Raises the lift-curve slope (more effective CL) and suppresses induced
@@ -470,8 +487,13 @@ fn compute_forces_impl(
     // effect's induced-drag suppression, so the two corrections stay decoupled.
     let k_induced = config.induced_drag_k();
     let cd_induced = k_induced * cl_clean * cl_clean * cd_ind_mult;
-    let cd_base =
-        compute_viterna_drag(alpha, config.cd0 + cd_induced, config, alpha_stall_pos, alpha_stall_neg);
+    let cd_base = compute_viterna_drag(
+        alpha,
+        config.cd0 + cd_induced,
+        config,
+        alpha_stall_pos,
+        alpha_stall_neg,
+    );
 
     // Mach wave drag divergence (drag rise above Mach_crit)
     let cd_mach = if mach > config.mach_crit {

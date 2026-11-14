@@ -4,7 +4,7 @@
 //! advantages passed in [`UpdateBatch`], value loss targets [`returns`].
 //! Single-epoch update over the full rollout batch (minibatched if large).
 
-use crate::algo::{Algorithm, AlgoSpec, UpdateBatch, UpdateStats, ALGO_A2C};
+use crate::algo::{AlgoSpec, Algorithm, UpdateBatch, UpdateStats, ALGO_A2C};
 use crate::net::{ActorCritic, NetConfig, ACTION_CLAMP};
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::adaptor::OptimizerAdaptor;
@@ -84,20 +84,17 @@ impl<B: AutodiffBackend<FloatElem = f32>> A2cAgent<B> {
     }
 
     pub fn act(&mut self, obs_norm: &[f32]) -> (Vec<f32>, f32) {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let mu = self.net.mean(x);
-        let mu_host: Vec<f32> = mu
-            .into_data()
-            .to_vec::<f32>()
-            .expect("mean must be f32");
+        let mu_host: Vec<f32> = mu.into_data().to_vec::<f32>().expect("mean must be f32");
         let log_std = self.net.log_std_host();
         let mut action = Vec::with_capacity(self.net_cfg.action_dim);
         let mut logp = 0.0f32;
         for d in 0..self.net_cfg.action_dim {
             let std = log_std[d].exp();
-            let dist = rand_distr::Normal::new(mu_host[d], std)
-                .expect("policy std must be positive");
+            let dist =
+                rand_distr::Normal::new(mu_host[d], std).expect("policy std must be positive");
             let x_host: f32 = dist.sample(&mut self.rng);
             let a = x_host.tanh().clamp(-ACTION_CLAMP, ACTION_CLAMP);
             action.push(a);
@@ -107,10 +104,13 @@ impl<B: AutodiffBackend<FloatElem = f32>> A2cAgent<B> {
     }
 
     pub fn deterministic_action(&self, obs_norm: &[f32]) -> Vec<f32> {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
-        self.net.deterministic_action(x).into_data()
-            .to_vec::<f32>().expect("action must be f32")
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
+        self.net
+            .deterministic_action(x)
+            .into_data()
+            .to_vec::<f32>()
+            .expect("action must be f32")
     }
 
     pub fn value_all(&self, obs_norm_flat: &[f32]) -> Vec<f32> {
@@ -118,12 +118,16 @@ impl<B: AutodiffBackend<FloatElem = f32>> A2cAgent<B> {
         assert!(n > 0, "value_all needs at least one observation");
         let x = Tensor::<B, 1>::from_floats(obs_norm_flat, &self.device)
             .reshape([n, self.net_cfg.obs_dim]);
-        self.net.value(x).into_data().to_vec::<f32>().expect("value must be f32")
+        self.net
+            .value(x)
+            .into_data()
+            .to_vec::<f32>()
+            .expect("value must be f32")
     }
 
     pub fn value_single(&self, obs_norm: &[f32]) -> f32 {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         self.net.value(x).into_scalar()
     }
 
@@ -157,7 +161,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> A2cAgent<B> {
                 let mut mb_ret = Vec::with_capacity(m);
                 for &i in idx {
                     mb_obs.extend_from_slice(&batch.obs[i * obs_dim..(i + 1) * obs_dim]);
-                    mb_actions.extend_from_slice(&batch.actions[i * action_dim..(i + 1) * action_dim]);
+                    mb_actions
+                        .extend_from_slice(&batch.actions[i * action_dim..(i + 1) * action_dim]);
                     mb_adv.push(batch.advantages[i]);
                     mb_ret.push(batch.returns[i]);
                 }
@@ -178,8 +183,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> A2cAgent<B> {
 
                 let entropy = self.net.entropy(obs_t).mean();
 
-                let loss = policy_loss.clone()
-                    + value_loss.clone().mul_scalar(value_coef)
+                let loss = policy_loss.clone() + value_loss.clone().mul_scalar(value_coef)
                     - entropy.clone().mul_scalar(entropy_coef);
 
                 let grads = loss.backward();
@@ -195,7 +199,12 @@ impl<B: AutodiffBackend<FloatElem = f32>> A2cAgent<B> {
 
         let (adv_mean, adv_std) = {
             let mean = batch.advantages.iter().sum::<f32>() / n as f32;
-            let var = batch.advantages.iter().map(|a| (a - mean).powi(2)).sum::<f32>() / n as f32;
+            let var = batch
+                .advantages
+                .iter()
+                .map(|a| (a - mean).powi(2))
+                .sum::<f32>()
+                / n as f32;
             (mean, var.sqrt())
         };
         accum.policy_loss /= mb_count as f32;
@@ -240,9 +249,16 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for A2cAgent<B> {
         self.net.clone().save_file(dir.join("net"), &recorder)?;
         Ok(())
     }
-    fn load_weights(&mut self, dir: &Path, device: &B::Device) -> Result<(), Box<dyn std::error::Error>> {
+    fn load_weights(
+        &mut self,
+        dir: &Path,
+        device: &B::Device,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
-        self.net = self.net.clone().load_file(dir.join("net"), &recorder, device)?;
+        self.net = self
+            .net
+            .clone()
+            .load_file(dir.join("net"), &recorder, device)?;
         Ok(())
     }
 }

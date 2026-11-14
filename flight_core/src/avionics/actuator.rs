@@ -127,9 +127,7 @@ impl AvionicsComponent for ServoActuator {
 
 impl Actuator for ServoActuator {
     fn command(&mut self, target: f64) {
-        self.command = target
-            .max(self.config.min_deg)
-            .min(self.config.max_deg);
+        self.command = target.max(self.config.min_deg).min(self.config.max_deg);
     }
 
     fn actual_output(&self) -> f64 {

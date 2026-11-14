@@ -17,7 +17,7 @@
 //! r = exp(log π_θ(a|s) − log π_old(a|s))
 //! ```
 
-use crate::algo::{Algorithm, AlgoSpec, UpdateBatch, UpdateStats, ALGO_PPO};
+use crate::algo::{AlgoSpec, Algorithm, UpdateBatch, UpdateStats, ALGO_PPO};
 use crate::net::{gaussian_log_prob_tanh, ActorCritic, NetConfig, ACTION_CLAMP};
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::adaptor::OptimizerAdaptor;
@@ -117,21 +117,18 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
     /// Sample one stochastic action for a normalized observation. Returns
     /// `(action, log π(a|s))` in tanh-space.
     pub fn act(&mut self, obs_norm: &[f32]) -> (Vec<f32>, f32) {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let mu = self.net.mean(x);
-        let mu_host: Vec<f32> = mu
-            .into_data()
-            .to_vec::<f32>()
-            .expect("mean must be f32");
+        let mu_host: Vec<f32> = mu.into_data().to_vec::<f32>().expect("mean must be f32");
         let log_std = self.net.log_std_host();
 
         let mut action = Vec::with_capacity(self.net_cfg.action_dim);
         let mut logp = 0.0f32;
         for d in 0..self.net_cfg.action_dim {
             let std = log_std[d].exp();
-            let dist = rand_distr::Normal::new(mu_host[d], std)
-                .expect("policy std must be positive");
+            let dist =
+                rand_distr::Normal::new(mu_host[d], std).expect("policy std must be positive");
             let x_host: f32 = dist.sample(&mut self.rng);
             let a = x_host.tanh().clamp(-ACTION_CLAMP, ACTION_CLAMP);
             action.push(a);
@@ -142,8 +139,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
 
     /// Greedy deterministic action for a normalized observation.
     pub fn deterministic_action(&self, obs_norm: &[f32]) -> Vec<f32> {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         self.net
             .deterministic_action(x)
             .into_data()
@@ -166,8 +163,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
 
     /// Value of a single normalized observation.
     pub fn value_single(&self, obs_norm: &[f32]) -> f32 {
-        let x = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let x =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         self.net.value(x).into_scalar()
     }
 
@@ -205,7 +202,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
                 let mut mb_ret = Vec::with_capacity(m);
                 for &i in idx {
                     mb_obs.extend_from_slice(&batch.obs[i * obs_dim..(i + 1) * obs_dim]);
-                    mb_actions.extend_from_slice(&batch.actions[i * action_dim..(i + 1) * action_dim]);
+                    mb_actions
+                        .extend_from_slice(&batch.actions[i * action_dim..(i + 1) * action_dim]);
                     mb_old.push(batch.old_log_probs[i]);
                     mb_adv.push(batch.advantages[i]);
                     mb_ret.push(batch.returns[i]);
@@ -213,8 +211,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
 
                 // Whitening: per-minibatch mean/std subtraction.
                 let adv_mean = mb_adv.iter().sum::<f32>() / m as f32;
-                let adv_var =
-                    mb_adv.iter().map(|a| (a - adv_mean).powi(2)).sum::<f32>() / m as f32;
+                let adv_var = mb_adv.iter().map(|a| (a - adv_mean).powi(2)).sum::<f32>() / m as f32;
                 let adv_std = adv_var.sqrt() + 1e-8;
 
                 let obs_t = Tensor::<B, 1>::from_floats(mb_obs.as_slice(), &self.device)
@@ -223,8 +220,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
                     .reshape([m, action_dim]);
                 let old_logp_t = Tensor::<B, 1>::from_floats(mb_old.as_slice(), &self.device);
                 let returns_t = Tensor::<B, 1>::from_floats(mb_ret.as_slice(), &self.device);
-                let adv_host: Vec<f32> =
-                    mb_adv.iter().map(|a| (a - adv_mean) / adv_std).collect();
+                let adv_host: Vec<f32> = mb_adv.iter().map(|a| (a - adv_mean) / adv_std).collect();
                 let adv_t = Tensor::<B, 1>::from_floats(adv_host.as_slice(), &self.device);
 
                 let logp = self.net.log_prob(obs_t.clone(), actions_t);
@@ -241,8 +237,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
                 let value_loss = (values - returns_t).powf_scalar(2.0).mean();
                 let entropy = self.net.entropy(obs_t).mean();
 
-                let loss = policy_loss.clone()
-                    + value_loss.clone().mul_scalar(value_coef)
+                let loss = policy_loss.clone() + value_loss.clone().mul_scalar(value_coef)
                     - entropy.clone().mul_scalar(entropy_coef);
 
                 let grads = loss.backward();
@@ -258,7 +253,12 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
 
         let (adv_mean, adv_std) = {
             let mean = batch.advantages.iter().sum::<f32>() / n as f32;
-            let var = batch.advantages.iter().map(|a| (a - mean).powi(2)).sum::<f32>() / n as f32;
+            let var = batch
+                .advantages
+                .iter()
+                .map(|a| (a - mean).powi(2))
+                .sum::<f32>()
+                / n as f32;
             (mean, var.sqrt())
         };
         accum.policy_loss /= mb_count as f32;
@@ -321,7 +321,10 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for PpoAgent<B> {
         device: &B::Device,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
-        self.net = self.net.clone().load_file(dir.join("net"), &recorder, device)?;
+        self.net = self
+            .net
+            .clone()
+            .load_file(dir.join("net"), &recorder, device)?;
         Ok(())
     }
 }
@@ -423,7 +426,10 @@ mod tests {
         assert!(stats.advantage_std > 0.0);
 
         let after = ag.value_all(&normalized);
-        assert_ne!(before, after, "optimizer step must change the value function");
+        assert_ne!(
+            before, after,
+            "optimizer step must change the value function"
+        );
     }
 
     #[test]

@@ -6,10 +6,10 @@
 //!
 //! Uses [`MissionContext`] (Task 2) via [`PolicyContext`].
 
+use crate::contracts::MISSION_OBS_DIM;
 use crate::expert::ExpertRegistry;
 use crate::learned_gate::{features_to_input, GateMLP};
 use crate::policy::{ExpertCard, HeuristicPolicy, Policy, PolicyContext};
-use crate::contracts::MISSION_OBS_DIM;
 use flight_core::{MissionPhase, MISSION_FEATURE_DIM};
 use std::collections::{HashMap, HashSet};
 
@@ -93,7 +93,11 @@ impl PhaseSelector {
 
     /// Build with a learned gate (already trained). When `None`, behaves as the
     /// rule-based hybrid selector from before this feature.
-    pub fn with_gate(config: SelectorConfig, heuristic: HeuristicPolicy, gate: Option<GateMLP>) -> Self {
+    pub fn with_gate(
+        config: SelectorConfig,
+        heuristic: HeuristicPolicy,
+        gate: Option<GateMLP>,
+    ) -> Self {
         Self::with_experts(config, heuristic, ExpertRegistry::new(), gate)
     }
 
@@ -121,7 +125,8 @@ impl PhaseSelector {
                 "rule-based hybrid selector + learned phase gate"
             } else {
                 "rule-based hybrid selector with hysteresis + bumpless transfer"
-            }.into(),
+            }
+            .into(),
         };
         Self {
             config,
@@ -152,12 +157,16 @@ impl PhaseSelector {
     /// preserved around label transitions so the bumpless throttle filter
     /// stays attached to this selector.
     pub fn select_policy(&mut self, ctx: &PolicyContext) -> String {
-        let target_label = if self.config.learned_gate_enabled && self.gate.is_some() {
+        let target_label = if let Some(gate) = self
+            .gate
+            .as_ref()
+            .filter(|_| self.config.learned_gate_enabled)
+        {
             let x = ctx
                 .features
                 .map(|f| features_to_input(&f))
                 .unwrap_or_else(|| phase_feature_array(ctx.phase));
-            self.gate.as_ref().unwrap().predict_label(&x)
+            gate.predict_label(&x)
         } else {
             let target = self.config.phases.get(&phase_key(ctx.phase)).cloned();
             target.unwrap_or_else(|| "heuristic".into())
@@ -171,11 +180,11 @@ impl PhaseSelector {
             self.status = SelectorStatus::Transitioning;
         }
 
-        if self.stable_cnt >= self.config.hysteresis_steps {
-            if self.current_expert_label != target_label {
-                self.current_expert_label = target_label.clone();
-                self.status = SelectorStatus::Stable;
-            }
+        if self.stable_cnt >= self.config.hysteresis_steps
+            && self.current_expert_label != target_label
+        {
+            self.current_expert_label = target_label.clone();
+            self.status = SelectorStatus::Stable;
         }
 
         self.current_expert_label.clone()
@@ -377,14 +386,22 @@ mod tests {
         // First step: not enough stable.
         let l1 = sel.select_policy(&default_ctx(MissionPhase::Capture));
         assert_eq!(l1, "heuristic"); // hasn't met hysteresis yet
-        // Second step.
-        let ctx = PolicyContext { phase: MissionPhase::Capture, step: 1, captured: false,
-            features: None };
+                                     // Second step.
+        let ctx = PolicyContext {
+            phase: MissionPhase::Capture,
+            step: 1,
+            captured: false,
+            features: None,
+        };
         let l2 = sel.select_policy(&ctx);
         assert_eq!(l2, "heuristic");
         // Third step hits hysteresis.
-        let ctx3 = PolicyContext { phase: MissionPhase::Capture, step: 2, captured: false,
-            features: None };
+        let ctx3 = PolicyContext {
+            phase: MissionPhase::Capture,
+            step: 2,
+            captured: false,
+            features: None,
+        };
         let l3 = sel.select_policy(&ctx3);
         assert_eq!(l3, "sac_capture");
     }
@@ -403,7 +420,10 @@ mod tests {
         // Throttle should not jump by more than slew max (0.05) when previous exists.
         if sel.previous_action.len() == 4 {
             let delta = (a2[3] - sel.previous_action[3]).abs();
-            assert!(delta <= 0.05 + 1e-5, "bumpless slew exceeded: delta={delta}");
+            assert!(
+                delta <= 0.05 + 1e-5,
+                "bumpless slew exceeded: delta={delta}"
+            );
         }
     }
 
@@ -432,7 +452,9 @@ mod tests {
         );
         assert_eq!(label, "heuristic");
         assert_eq!(stable, 1);
-        assert!(status == SelectorStatus::Transitioning || status == SelectorStatus::FallbackHeuristic);
+        assert!(
+            status == SelectorStatus::Transitioning || status == SelectorStatus::FallbackHeuristic
+        );
     }
 
     #[test]
@@ -468,7 +490,10 @@ mod tests {
             Some(crate::learned_gate::train_gate()),
         );
         let label = sel.select_policy(&default_ctx(MissionPhase::Outbound));
-        assert!(label == "heuristic" || matches!(label.as_str(), "outbound" | "capture" | "return" | "done"));
+        assert!(
+            label == "heuristic"
+                || matches!(label.as_str(), "outbound" | "capture" | "return" | "done")
+        );
         // Gate should stay deterministic when called repeatedly.
         let label2 = sel.select_policy(&default_ctx(MissionPhase::Outbound));
         assert_eq!(label, label2);
@@ -493,11 +518,8 @@ mod tests {
 
         let mut cfg_off = SelectorConfig::new();
         cfg_off.phases.insert("outbound".into(), "heuristic".into());
-        let mut off = PhaseSelector::with_gate(
-            cfg_off,
-            HeuristicPolicy::new(55.0, 11.5, 10.0),
-            None,
-        );
+        let mut off =
+            PhaseSelector::with_gate(cfg_off, HeuristicPolicy::new(55.0, 11.5, 10.0), None);
 
         let mut cfg_on = SelectorConfig::new();
         cfg_on.phases.insert("outbound".into(), "heuristic".into());
@@ -536,13 +558,7 @@ mod tests {
             Self {
                 actions,
                 idx: 0,
-                card: ExpertCard::for_training(
-                    "ppo",
-                    MISSION_OBS_DIM,
-                    "balanced",
-                    "full",
-                    1,
-                ),
+                card: ExpertCard::for_training("ppo", MISSION_OBS_DIM, "balanced", "full", 1),
             }
         }
     }
@@ -584,12 +600,8 @@ mod tests {
 
         let mut experts = ExpertRegistry::new();
         experts.insert("expert_a", scripted(vec![vec![0.11, -0.22, 0.33, 0.44]]));
-        let mut sel = PhaseSelector::with_experts(
-            cfg,
-            HeuristicPolicy::new(55.0, 11.5, 10.0),
-            experts,
-            None,
-        );
+        let mut sel =
+            PhaseSelector::with_experts(cfg, HeuristicPolicy::new(55.0, 11.5, 10.0), experts, None);
 
         let action = sel.act(&obs(), &default_ctx(MissionPhase::Outbound));
         assert_eq!(
@@ -626,7 +638,10 @@ mod tests {
             let ctx = default_ctx(MissionPhase::Outbound);
             let expected = HeuristicPolicy::new(55.0, 11.5, 10.0).act(&obs(), &ctx);
             let action = sel.act(&obs(), &ctx);
-            assert_eq!(action, expected, "invalid expert action must not be emitted");
+            assert_eq!(
+                action, expected,
+                "invalid expert action must not be emitted"
+            );
             assert_eq!(sel.status(), SelectorStatus::FallbackHeuristic);
         }
     }
@@ -647,12 +662,8 @@ mod tests {
                 vec![0.0, f32::NAN, 0.0, 0.0],
             ]),
         );
-        let mut sel = PhaseSelector::with_experts(
-            cfg,
-            HeuristicPolicy::new(55.0, 11.5, 10.0),
-            experts,
-            None,
-        );
+        let mut sel =
+            PhaseSelector::with_experts(cfg, HeuristicPolicy::new(55.0, 11.5, 10.0), experts, None);
 
         let first = sel.act(&obs(), &default_ctx(MissionPhase::Outbound));
         assert_eq!(first, vec![0.1, 0.2, 0.3, 0.4]);
@@ -669,7 +680,8 @@ mod tests {
         cfg.hysteresis_steps = 0;
         // Isolate dispatch: the heuristic action must come through unchanged.
         cfg.bumpless_slew_max = 1.0;
-        cfg.phases.insert("outbound".into(), "nobody_registered".into());
+        cfg.phases
+            .insert("outbound".into(), "nobody_registered".into());
 
         let mut sel = PhaseSelector::with_experts(
             cfg,
@@ -703,12 +715,8 @@ mod tests {
         let mut experts = ExpertRegistry::new();
         experts.insert("expert_a", scripted(vec![vec![0.0, 0.0, 0.0, 0.5]]));
         experts.insert("expert_b", scripted(vec![vec![0.0, 0.0, 0.0, 0.9]]));
-        let mut sel = PhaseSelector::with_experts(
-            cfg,
-            HeuristicPolicy::new(55.0, 11.5, 10.0),
-            experts,
-            None,
-        );
+        let mut sel =
+            PhaseSelector::with_experts(cfg, HeuristicPolicy::new(55.0, 11.5, 10.0), experts, None);
 
         // First dispatch: throttle slews up from the zero baseline.
         let a1 = sel.act(&obs(), &default_ctx(MissionPhase::Outbound));

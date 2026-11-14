@@ -118,9 +118,9 @@ impl RewardProfile {
     }
 }
 
-use flight_core::{WeatherConfig, MissionConfig, MissionEnvironment};
-use crate::contracts::{MISSION_OBS_DIM, mission_observation, action_to_avionics};
+use crate::contracts::{action_to_avionics, mission_observation, MISSION_OBS_DIM};
 use crate::trainer::{EnvSpec, StepOutcome};
+use flight_core::{MissionConfig, MissionEnvironment, WeatherConfig};
 
 pub struct MissionEnv {
     inner: MissionEnvironment,
@@ -145,7 +145,8 @@ impl MissionEnv {
         seed: u64,
         weather_config: Option<WeatherConfig>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let inner = MissionEnvironment::new_with_weather(config_path, mission, seed, weather_config)?;
+        let inner =
+            MissionEnvironment::new_with_weather(config_path, mission, seed, weather_config)?;
         Ok(Self {
             inner,
             reward,
@@ -270,8 +271,13 @@ mod tests {
     use flight_core::MissionSignals;
 
     fn env() -> MissionEnv {
-        MissionEnv::new("../m_sweep_mini.toml", MissionConfig::default(), RewardProfile::balanced(), 7)
-            .expect("mission env")
+        MissionEnv::new(
+            "../m_sweep_mini.toml",
+            MissionConfig::default(),
+            RewardProfile::balanced(),
+            7,
+        )
+        .expect("mission env")
     }
 
     #[test]
@@ -306,7 +312,11 @@ mod tests {
     #[test]
     fn capture_and_return_bonuses_are_paid_once_in_the_signals() {
         let p = RewardProfile::balanced();
-        let s = MissionSignals { captured: true, returned: true, ..Default::default() };
+        let s = MissionSignals {
+            captured: true,
+            returned: true,
+            ..Default::default()
+        };
         assert_eq!(p.reward(&s), p.capture_bonus + p.return_bonus);
     }
 
@@ -318,7 +328,10 @@ mod tests {
 
     #[test]
     fn named_profiles_resolve_and_unknown_names_fail() {
-        assert_eq!(RewardProfile::from_name("balanced").unwrap().name, "balanced");
+        assert_eq!(
+            RewardProfile::from_name("balanced").unwrap().name,
+            "balanced"
+        );
         assert!(RewardProfile::from_name("nope").is_err());
     }
 }

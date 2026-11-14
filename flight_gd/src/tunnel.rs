@@ -26,7 +26,9 @@ use flight_core::config::CollisionPanel;
 use flight_core::nalgebra::Vector3 as NVec3;
 use flight_core::shape::{compute_imported_shape_wind, compute_shape_wind, ImportedAero};
 use flight_core::{AircraftConfig, AircraftState};
-use godot::builtin::{PackedFloat32Array, PackedFloat64Array, PackedVector3Array, Transform3D, Vector3};
+use godot::builtin::{
+    PackedFloat32Array, PackedFloat64Array, PackedVector3Array, Transform3D, Vector3,
+};
 use godot::classes::Node3D;
 use godot::prelude::*;
 
@@ -203,7 +205,14 @@ impl FlowGrid {
         }
     }
 
-    fn build(&mut self, wind: Vector3, speed: f32, cl: f32, t_sec: f32, axes: (Vector3, Vector3, Vector3)) {
+    fn build(
+        &mut self,
+        wind: Vector3,
+        speed: f32,
+        cl: f32,
+        t_sec: f32,
+        axes: (Vector3, Vector3, Vector3),
+    ) {
         let (fwd, up, right) = axes;
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
         self.data.clear();
@@ -275,7 +284,13 @@ impl WindTunnelNode {
         self.elapsed += dt as f32;
         let wind = self.wind_velocity() * self.wind_speed;
         let cl = (self.cl as f32 / CL_REF).clamp(-3.0, 3.0);
-        self.grid.build(wind, self.wind_speed, cl, self.elapsed, self.attitude_axes());
+        self.grid.build(
+            wind,
+            self.wind_speed,
+            cl,
+            self.elapsed,
+            self.attitude_axes(),
+        );
         self.advance_particles(dt as f32);
     }
 
@@ -536,7 +551,7 @@ impl WindTunnelNode {
                 self.sources.push(top_rake_slot(row, col));
             }
         }
-self.particles = (0..PARTICLE_COUNT)
+        self.particles = (0..PARTICLE_COUNT)
             .map(|i| {
                 let seed = prng(i);
                 Particle {
@@ -633,9 +648,7 @@ self.particles = (0..PARTICLE_COUNT)
         if !self.imported_panels.is_empty() {
             let state = self.attitude_state();
             // flow_wind is in the earth frame; express it in the body frame.
-            let stream_body = state
-                .rotation_earth_to_body()
-                .transform_vector(&flow_wind);
+            let stream_body = state.rotation_earth_to_body().transform_vector(&flow_wind);
             let aero = compute_imported_shape_wind(
                 &self.imported_panels,
                 &stream_body,
@@ -836,7 +849,11 @@ fn solid_body_displacement(local: Vector3, speed: f32) -> Vector3 {
         let pen = 1.0 + STANDOFF / 0.28 - er;
         if pen > 0.0 && pen > d_over_max {
             d_over_max = pen;
-            push = Vector3::new(canopy_x / (0.95 * 0.95), (y - 0.40) / (0.28 * 0.28), z / (0.35 * 0.35)) / er;
+            push = Vector3::new(
+                canopy_x / (0.95 * 0.95),
+                (y - 0.40) / (0.28 * 0.28),
+                z / (0.35 * 0.35),
+            ) / er;
         }
     }
 
@@ -867,7 +884,11 @@ fn solid_body_displacement(local: Vector3, speed: f32) -> Vector3 {
             let fin_pen = 0.06 + STANDOFF - n_nearest.abs();
             if fin_pen > 0.0 && along.abs() <= 0.45 && fin_pen > d_over_max {
                 d_over_max = fin_pen;
-                push = Vector3::new(0.0, n_nearest.signum() * cant.sin(), n_nearest.signum() * cant.cos());
+                push = Vector3::new(
+                    0.0,
+                    n_nearest.signum() * cant.sin(),
+                    n_nearest.signum() * cant.cos(),
+                );
             }
         }
     }
@@ -887,7 +908,11 @@ fn solid_body_displacement(local: Vector3, speed: f32) -> Vector3 {
         let intensity = (d_over_max / (STANDOFF * 3.0)).clamp(0.0, 1.0);
         v += push * (speed * 2.6 * intensity);
         let swirl = Vector3::new(0.0, -push.z, push.y);
-        v += (if swirl.length() > 1e-6 { swirl.normalized() } else { Vector3::ZERO }) * (speed * 1.2 * intensity);
+        v += (if swirl.length() > 1e-6 {
+            swirl.normalized()
+        } else {
+            Vector3::ZERO
+        }) * (speed * 1.2 * intensity);
         if x > FUSE_HALF_LEN * 0.5 && x <= FUSE_HALF_LEN + STANDOFF {
             v.x += speed * 0.9 * intensity;
         }

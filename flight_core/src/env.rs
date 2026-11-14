@@ -454,11 +454,7 @@ impl AvionicsEnvironment {
     }
 
     /// Reset to trimmed level flight at an arbitrary altitude and airspeed.
-    pub fn reset_trimmed(
-        &mut self,
-        altitude: f64,
-        airspeed: f64,
-    ) -> (AvionicsObservation, usize) {
+    pub fn reset_trimmed(&mut self, altitude: f64, airspeed: f64) -> (AvionicsObservation, usize) {
         let prev_steps = self.step_count;
         self.sim.reset();
         self.sim.trim_level_flight(altitude, airspeed);
@@ -611,7 +607,6 @@ impl AvionicsEnvironment {
     pub fn step_count(&self) -> usize {
         self.step_count
     }
-
 }
 
 /// Verification & Validation (V&V) for the OpenAI-gym-style environment

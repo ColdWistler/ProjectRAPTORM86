@@ -429,7 +429,10 @@ mod tests {
         for _ in 0..20_000 {
             meas += pid.compute(5.0, meas, 0.001) * 0.001;
         }
-        assert!((meas - 5.0).abs() < 0.1, "PID should converge to 5.0, got {meas}");
+        assert!(
+            (meas - 5.0).abs() < 0.1,
+            "PID should converge to 5.0, got {meas}"
+        );
     }
 
     #[test]
@@ -440,7 +443,10 @@ mod tests {
             ..Default::default()
         });
         let out = pid.compute(5.0, 0.0, 0.001);
-        assert!((out - 2.0).abs() < 1e-9, "output should clamp at 2.0, got {out}");
+        assert!(
+            (out - 2.0).abs() < 1e-9,
+            "output should clamp at 2.0, got {out}"
+        );
     }
 
     #[test]

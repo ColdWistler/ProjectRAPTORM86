@@ -12,18 +12,18 @@
 //! 4. Periodically evaluate and save a checkpoint
 //!    (weights + JSON configs; optimizer state is not persisted in v1).
 
-use crate::algo::{make_algorithm, Algorithm, AlgoSpec, UpdateBatch, UpdateStats};
+use crate::algo::{make_algorithm, AlgoSpec, Algorithm, UpdateBatch, UpdateStats};
 use crate::buffer::{RolloutBuffer, Transition};
+use crate::contracts::action_to_avionics;
 use crate::gae::compute_gae;
 use crate::net::NetConfig;
 use crate::normalize::RunningNormalizer;
 use crate::ppo::PpoConfig;
 use crate::telemetry::{
-    EpisodeRecord, EnvSummary, IterationRecord, RunMeta, TelemetryConfig, TelemetryWriter,
+    EnvSummary, EpisodeRecord, IterationRecord, RunMeta, TelemetryConfig, TelemetryWriter,
     WeatherSummary,
 };
 use crate::{ACTION_DIM, AVIONICS_OBS_DIM};
-use crate::contracts::action_to_avionics;
 use burn::tensor::backend::AutodiffBackend;
 use flight_core::{
     AvionicsEnvironment, EnvConfig, FlightFrame, TerminationReason, WeatherObservation,
@@ -111,7 +111,11 @@ pub struct AvionicsEnv {
 impl AvionicsEnv {
     /// Load the aircraft config and build an avionics environment with the
     /// given physics step and episode budget.
-    pub fn new(config_path: &str, dt: f64, max_steps: usize) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(
+        config_path: &str,
+        dt: f64,
+        max_steps: usize,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let env = AvionicsEnvironment::with_config(
             config_path,
             EnvConfig {
@@ -304,11 +308,19 @@ impl Series {
     }
 
     fn min(&self) -> f64 {
-        if self.count == 0 { 0.0 } else { self.min }
+        if self.count == 0 {
+            0.0
+        } else {
+            self.min
+        }
     }
 
     fn max(&self) -> f64 {
-        if self.count == 0 { 0.0 } else { self.max }
+        if self.count == 0 {
+            0.0
+        } else {
+            self.max
+        }
     }
 }
 
@@ -629,8 +641,7 @@ pub fn run_with_observer<B: AutodiffBackend<FloatElem = f32>>(
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
     let mut env = AvionicsEnv::new(config_path, tcfg.env_dt, tcfg.env_max_steps)?;
     run_with_env(
-        tcfg, telemetry, ncfg, spec, device, &mut env,
-        None, None, None, None, obs,
+        tcfg, telemetry, ncfg, spec, device, &mut env, None, None, None, None, obs,
     )
 }
 
@@ -671,8 +682,17 @@ pub fn run_mission<B: AutodiffBackend<FloatElem = f32>>(
         &reward.name,
     );
     run_with_env(
-        tcfg, telemetry, ncfg, spec, device, &mut env,
-        Some(&mission), None, Some(reward), specialization, obs,
+        tcfg,
+        telemetry,
+        ncfg,
+        spec,
+        device,
+        &mut env,
+        Some(&mission),
+        None,
+        Some(reward),
+        specialization,
+        obs,
     )
 }
 
@@ -1228,7 +1248,10 @@ pub fn save_checkpoint<B: AutodiffBackend<FloatElem = f32>>(
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(dir)?;
     agent.save_weights(Path::new(dir))?;
-    write_json(Path::new(dir).join("net.json"), &serde_json::to_string_pretty(ncfg)?)?;
+    write_json(
+        Path::new(dir).join("net.json"),
+        &serde_json::to_string_pretty(ncfg)?,
+    )?;
     write_json(Path::new(dir).join("algo.json"), &agent.spec().to_json()?)?;
     write_json(
         Path::new(dir).join("trainer.json"),
@@ -1282,24 +1305,22 @@ pub fn load_checkpoint<B: AutodiffBackend<FloatElem = f32>>(
     device: &B::Device,
     seed: u64,
 ) -> Result<Checkpoint<B>, Box<dyn std::error::Error>> {
-    let net_cfg: NetConfig = serde_json::from_str(&std::fs::read_to_string(
-        Path::new(dir).join("net.json"),
-    )?)?;
+    let net_cfg: NetConfig =
+        serde_json::from_str(&std::fs::read_to_string(Path::new(dir).join("net.json"))?)?;
     let spec: AlgoSpec = {
         let algo_path = Path::new(dir).join("algo.json");
         if algo_path.exists() {
             AlgoSpec::from_json(&std::fs::read_to_string(algo_path)?)?
         } else {
             // Legacy < 0.2 checkpoints: PPO only.
-            let ppo_cfg: PpoConfig = serde_json::from_str(&std::fs::read_to_string(
-                Path::new(dir).join("ppo.json"),
-            )?)?;
+            let ppo_cfg: PpoConfig =
+                serde_json::from_str(&std::fs::read_to_string(Path::new(dir).join("ppo.json"))?)?;
             AlgoSpec::Ppo { config: ppo_cfg }
         }
     };
-    let normalizer: RunningNormalizer = serde_json::from_str(
-        &std::fs::read_to_string(Path::new(dir).join("normalizer.json"))?,
-    )?;
+    let normalizer: RunningNormalizer = serde_json::from_str(&std::fs::read_to_string(
+        Path::new(dir).join("normalizer.json"),
+    )?)?;
     let mut algorithm = make_algorithm(&spec, &net_cfg, seed, device);
     algorithm.load_weights(Path::new(dir), device)?;
     Ok(Checkpoint {
@@ -1356,7 +1377,15 @@ mod tests {
                 minibatch_size: 32,
             },
         };
-        run::<Cpu>(&tcfg, &crate::telemetry::TelemetryConfig::disabled(), &ncfg, &spec, &device, &config_path()).expect("run should succeed")
+        run::<Cpu>(
+            &tcfg,
+            &crate::telemetry::TelemetryConfig::disabled(),
+            &ncfg,
+            &spec,
+            &device,
+            &config_path(),
+        )
+        .expect("run should succeed")
     }
 
     #[test]
@@ -1365,7 +1394,9 @@ mod tests {
         assert!(outcome.normalizer.count > 0);
         // Rollouts + an eval episode must move the running stats.
         assert!(outcome.normalizer.mean.iter().all(|m| m.is_finite()));
-        let ev = outcome.last_eval.expect("eval_every=1 must produce metrics");
+        let ev = outcome
+            .last_eval
+            .expect("eval_every=1 must produce metrics");
         assert!(ev.alt_err.is_finite());
         assert!(ev.spd_err.is_finite());
         assert!(ev.total_reward.is_finite());
@@ -1376,7 +1407,10 @@ mod tests {
     fn same_seed_reproduces_identical_training() {
         let a = trained();
         let b = trained();
-        assert_eq!(a.normalizer.mean, b.normalizer.mean, "normalizer must match run-to-run");
+        assert_eq!(
+            a.normalizer.mean, b.normalizer.mean,
+            "normalizer must match run-to-run"
+        );
         let obs = vec![0.0f32; AVIONICS_OBS_DIM];
         // Deterministic actions on a fixed input must match exactly.
         let act_a = a.algorithm.deterministic_action(&obs);
@@ -1385,9 +1419,9 @@ mod tests {
     }
 
     /// Read a frame out of a ring file at a logical index.
-///
-/// The ring only wraps once it is full, so for a short test run the logical
-/// index is still the physical slot.
+    ///
+    /// The ring only wraps once it is full, so for a short test run the logical
+    /// index is still the physical slot.
     fn ring_frame(ring: &[u8], index: usize) -> crate::stream::Frame {
         let stride = crate::stream::FRAME_BYTES;
         let slot = index % crate::stream::RING_SLOTS;
@@ -1396,22 +1430,22 @@ mod tests {
     }
 
     /// Unique temp dir per test.
-///
-/// Tests run concurrently in one process, so a dir keyed only on the pid would
-/// be shared and every run would see the others' artifacts.
+    ///
+    /// Tests run concurrently in one process, so a dir keyed only on the pid would
+    /// be shared and every run would see the others' artifacts.
     fn scratch(tag: &str) -> std::path::PathBuf {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!(
-            "rl_obs_{tag}_{}_{n}",
-            std::process::id()
-        ));
+        let p = std::env::temp_dir().join(format!("rl_obs_{tag}_{}_{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         p
     }
 
     /// Train a tiny run with live observation enabled, returning the run dir.
-    fn trained_with_observer(observer: &mut TrainObserver, tcfg: TrainerConfig) -> std::path::PathBuf {
+    fn trained_with_observer(
+        observer: &mut TrainObserver,
+        tcfg: TrainerConfig,
+    ) -> std::path::PathBuf {
         let device = crate::backend::cpu_device();
         let ncfg = NetConfig {
             obs_dim: AVIONICS_OBS_DIM,
@@ -1488,7 +1522,11 @@ mod tests {
         drop(obs);
 
         let ring_path = run_dir.join(crate::stream::FRAMES_FILE);
-        assert!(ring_path.exists(), "no ring written to {}", run_dir.display());
+        assert!(
+            ring_path.exists(),
+            "no ring written to {}",
+            run_dir.display()
+        );
 
         // The ring is a fixed-size file regardless of how much was recorded.
         let ring = std::fs::read(&ring_path).unwrap();
@@ -1513,10 +1551,7 @@ mod tests {
         // completes exactly one: the first ends truncated at step 60, and the
         // second needs another 60 steps it does not have. This is the
         // documented behaviour ("episodes continue across the boundary").
-        assert_eq!(
-            episodes, 1,
-            "96 steps at a 60-step budget ends one episode"
-        );
+        assert_eq!(episodes, 1, "96 steps at a 60-step budget ends one episode");
 
         // Decode the newest frame and check it carries real flight state.
         let f = ring_frame(&ring, written as usize - 1);
@@ -1525,8 +1560,16 @@ mod tests {
             (1, 47),
             "newest frame should be the last step of the last iteration"
         );
-        assert!(f.altitude.is_finite() && f.altitude > 0.0, "alt {}", f.altitude);
-        assert!(f.airspeed.is_finite() && f.airspeed > 10.0, "ias {}", f.airspeed);
+        assert!(
+            f.altitude.is_finite() && f.altitude > 0.0,
+            "alt {}",
+            f.altitude
+        );
+        assert!(
+            f.airspeed.is_finite() && f.airspeed > 10.0,
+            "ias {}",
+            f.airspeed
+        );
         assert!(f.roll.is_finite() && f.pitch.is_finite());
         assert!((-1.5..1.5).contains(&f.pitch), "pitch {}", f.pitch);
         assert!(f.throttle >= 0.0 && f.throttle <= 1.0);
@@ -1606,8 +1649,18 @@ mod tests {
             let n = bytes.len() / stride;
             lengths.push(n);
             let first = crate::stream::Frame::decode(&bytes[..stride]).unwrap();
-            assert_eq!(first.episode as usize, i, "episode numbering in {}", f.display());
-            assert!(n <= 40, "{} holds {} frames, past the 40-step budget", f.display(), n);
+            assert_eq!(
+                first.episode as usize,
+                i,
+                "episode numbering in {}",
+                f.display()
+            );
+            assert!(
+                n <= 40,
+                "{} holds {} frames, past the 40-step budget",
+                f.display(),
+                n
+            );
             // Complete episodes end on the frame the writer keys on; only the
             // final in-flight clip may lack it.
             let last = crate::stream::Frame::decode(&bytes[bytes.len() - stride..]).unwrap();
@@ -1696,19 +1749,24 @@ mod tests {
 
         // Episodes end on a crash or the step budget; which one is seed- and
         // policy-dependent, so assert the invariants rather than a fixed count.
-        let episodes =
-            std::fs::read_to_string(run_dir.join("episodes.jsonl")).expect("episodes");
+        let episodes = std::fs::read_to_string(run_dir.join("episodes.jsonl")).expect("episodes");
         let rows: Vec<serde_json::Value> = episodes
             .lines()
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).expect("episode json"))
             .collect();
-        assert!(!rows.is_empty(), "at least one episode ended inside the run");
+        assert!(
+            !rows.is_empty(),
+            "at least one episode ended inside the run"
+        );
         for (i, ep) in rows.iter().enumerate() {
             assert_eq!(ep["episode"], i as u64, "episodes are numbered in order");
             let steps = ep["steps"].as_u64().expect("steps");
             assert!((1..=60).contains(&steps), "steps {steps} outside budget");
-            assert_eq!(ep["env"]["samples"], steps, "one env sample per episode step");
+            assert_eq!(
+                ep["env"]["samples"], steps,
+                "one env sample per episode step"
+            );
             assert!(ep["reward_sum"].as_f64().unwrap().is_finite());
             let termination = ep["termination"].as_str().expect("termination");
             assert!(
@@ -1848,10 +1906,7 @@ mod tests {
         // it sees the command on the first poll is a scheduling detail. What
         // matters is that it stopped at all, and did not run to completion.
         let metrics = std::fs::read_to_string(run_dir.join("metrics.jsonl")).unwrap();
-        let lines = metrics
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .count();
+        let lines = metrics.lines().filter(|l| !l.trim().is_empty()).count();
         assert!(
             (1..50).contains(&lines),
             "expected an early stop, got {lines} iteration records"
@@ -1859,11 +1914,10 @@ mod tests {
 
         // And the trainer must acknowledge what it acted on.
         let ack_dir = run_dir.join(crate::stream::CONTROL_OUTBOX);
-        let ack: crate::stream::ControlAck = std::fs::read_to_string(
-            ack_dir.join("ack_000000000001.json"),
-        )
-        .map(|s| serde_json::from_str(&s).expect("ack is valid json"))
-        .expect("a stop command must be acknowledged");
+        let ack: crate::stream::ControlAck =
+            std::fs::read_to_string(ack_dir.join("ack_000000000001.json"))
+                .map(|s| serde_json::from_str(&s).expect("ack is valid json"))
+                .expect("a stop command must be acknowledged");
         assert_eq!(ack.seq, 1);
         assert!(ack.ok, "stop should be accepted: {ack:?}");
         let _ = std::fs::remove_dir_all(&root);
@@ -1893,7 +1947,11 @@ mod tests {
             print_every: 0,
             eval_episodes: 0,
             eval_every: 0,
-            checkpoint_dir: std::env::temp_dir().join("rl_agent_cp").to_str().unwrap().to_string(),
+            checkpoint_dir: std::env::temp_dir()
+                .join("rl_agent_cp")
+                .to_str()
+                .unwrap()
+                .to_string(),
         };
         let ncfg = NetConfig {
             obs_dim: AVIONICS_OBS_DIM,
@@ -1908,14 +1966,21 @@ mod tests {
                 ..Default::default()
             },
         };
-        run::<Cpu>(&tcfg, &crate::telemetry::TelemetryConfig::disabled(), &ncfg, &spec, &device, &config_path()).expect("run");
+        run::<Cpu>(
+            &tcfg,
+            &crate::telemetry::TelemetryConfig::disabled(),
+            &ncfg,
+            &spec,
+            &device,
+            &config_path(),
+        )
+        .expect("run");
 
         let cp = load_checkpoint::<Cpu>(&tcfg.checkpoint_dir, &device, tcfg.seed).expect("load");
         assert_eq!(cp.algorithm.net_config().hidden, 16);
         assert_eq!(cp.algorithm.id(), crate::algo::ALGO_PPO);
-        match cp.algorithm.spec() {
-            AlgoSpec::Ppo { config } => assert_eq!(config.minibatch_size, 16),
-            _ => (),
+        if let AlgoSpec::Ppo { config } = cp.algorithm.spec() {
+            assert_eq!(config.minibatch_size, 16)
         }
         assert_eq!(cp.normalizer.dim, AVIONICS_OBS_DIM);
 
@@ -1954,10 +2019,19 @@ mod tests {
         let spec = AlgoSpec::Ppo {
             config: PpoConfig::default(),
         };
-        run::<Cpu>(&tcfg, &crate::telemetry::TelemetryConfig::disabled(), &ncfg, &spec, &device, &config_path()).expect("run");
+        run::<Cpu>(
+            &tcfg,
+            &crate::telemetry::TelemetryConfig::disabled(),
+            &ncfg,
+            &spec,
+            &device,
+            &config_path(),
+        )
+        .expect("run");
 
         // Rewrite the checkpoint as a legacy one: drop algo.json, add ppo.json.
-        std::fs::remove_file(std::path::Path::new(&dir).join("algo.json")).expect("remove algo.json");
+        std::fs::remove_file(std::path::Path::new(&dir).join("algo.json"))
+            .expect("remove algo.json");
         let ppo_cfg = match spec {
             AlgoSpec::Ppo { config } => config,
             other => panic!("expected ppo, got {other:?}"),
@@ -1970,9 +2044,8 @@ mod tests {
 
         let cp = load_checkpoint::<Cpu>(&dir, &device, tcfg.seed).expect("legacy load");
         assert_eq!(cp.algorithm.id(), crate::algo::ALGO_PPO);
-        match cp.algorithm.spec() {
-            AlgoSpec::Ppo { config } => assert_eq!(config.minibatch_size, PpoConfig::default().minibatch_size),
-            _ => (),
+        if let AlgoSpec::Ppo { config } = cp.algorithm.spec() {
+            assert_eq!(config.minibatch_size, PpoConfig::default().minibatch_size)
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

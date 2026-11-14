@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use eframe::egui;
-use sysinfo::System;
+use sysinfo::{Disks, Networks, System};
 
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points, Polygon, VLine};
 use serde::Deserialize;
@@ -88,8 +88,12 @@ const PALETTE: [egui::Color32; 8] = [
 /// Cap per-run records so a pathological file can't grow memory forever.
 const MAX_RECORDS: usize = 300_000;
 
-/// How often the UI repaints and re-reads telemetry files.
+/// How often the UI repaints and re-reads telemetry files. Polling on a
+/// wall-clock cadence (not a repaint count) keeps file/rescan traffic constant
+/// however often egui redraws.
 const POLL_MS: u64 = 200;
+/// Spacing between system-resource samples; matches [`POLL_MS`].
+const SYS_SAMPLE_SECS: f64 = POLL_MS as f64 / 1000.0;
 
 /// Re-scan the runs dir every N polls (~1 s) so a trainer that spawns a run
 /// dir *after* the dashboard opens shows up without a manual "Rescan" click.
@@ -356,6 +360,7 @@ enum DetailTab {
     Table,
     Bar,
     Scatter,
+    System,
 }
 
 /// How runs are grouped into the dashboard's tabs.
@@ -538,7 +543,7 @@ impl RunModel {
         }
     }
 
-        /// Quick sparkline (last n points) for a metric in iteration mode
+    /// Quick sparkline (last n points) for a metric in iteration mode
     fn sparkline(&self, key: &str, n: usize) -> Vec<f64> {
         let s = self.series_for(key, XMode::Iteration);
         let start = if s.len() > n { s.len() - n } else { 0 };
@@ -655,8 +660,16 @@ impl RunModel {
         }
         let algo = m.algo.clone().unwrap_or_default();
         let backend = m.backend.clone().unwrap_or_default();
-        let network = m.network.as_ref().map(|v| v.to_string()).unwrap_or_default();
-        let algorithm = m.algorithm.as_ref().map(|v| v.to_string()).unwrap_or_default();
+        let network = m
+            .network
+            .as_ref()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let algorithm = m
+            .algorithm
+            .as_ref()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         Some(format!("{algo}|{backend}|{network}|{algorithm}|{trainer}"))
     }
 
@@ -700,9 +713,13 @@ impl RunModel {
     fn hidden_label(&self) -> Option<String> {
         match self.manifest.as_ref()?.network.as_ref()?.get("hidden")? {
             serde_json::Value::Number(n) => Some(n.to_string()),
-            serde_json::Value::Array(layers) => {
-                Some(layers.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("×"))
-            }
+            serde_json::Value::Array(layers) => Some(
+                layers
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join("×"),
+            ),
             _ => None,
         }
     }
@@ -783,6 +800,18 @@ fn discover_runs(root: &Path) -> Vec<PathBuf> {
 
 /// Exponential smoothing (EMA) over the value column; `alpha = 1/(window+1)`,
 /// `window = 0` disables smoothing. Keeps sparse points (eval) as-is.
+/// Map a rolling history to `[elapsed_seconds, value]` points.
+///
+/// Samples are taken at [`SYS_SAMPLE_SECS`] spacing, so the x axis is real
+/// elapsed time rather than a sample index.
+fn history_points<T: Copy + Into<f64>>(history: &[T], step_s: f64) -> Vec<[f64; 2]> {
+    history
+        .iter()
+        .enumerate()
+        .map(|(i, &value)| [i as f64 * step_s, value.into()])
+        .collect()
+}
+
 fn smooth(pts: &[[f64; 2]], window: u32) -> Vec<[f64; 2]> {
     if window == 0 {
         return pts.to_vec();
@@ -806,7 +835,11 @@ fn best_so_far(pts: &[[f64; 2]], lower_better: bool) -> Vec<[f64; 2]> {
     };
     let mut out = Vec::with_capacity(pts.len());
     for &p in pts {
-        best = if lower_better { best.min(p[1]) } else { best.max(p[1]) };
+        best = if lower_better {
+            best.min(p[1])
+        } else {
+            best.max(p[1])
+        };
         out.push([p[0], best]);
     }
     out
@@ -946,6 +979,27 @@ struct DashApp {
     /// KPI strip
     show_kpi: bool,
     kpi_expanded: Option<String>,
+    /// System resource monitor
+    sys: System,
+    sys_disks: Disks,
+    sys_networks: Networks,
+    sys_cpu_history: Vec<Vec<f32>>,  // per-core CPU % history
+    sys_mem_history: Vec<f32>,       // RAM used % history
+    sys_swap_history: Vec<f32>,      // Swap used % history
+    sys_disk_history: Vec<f32>,      // Runs dir used % history
+    sys_net_rx_history: Vec<f64>,    // Network RX bytes/sec
+    sys_net_tx_history: Vec<f64>,    // Network TX bytes/sec
+    sys_last_net: (u64, u64),        // Last net counters for delta (rx, tx)
+    sys_disk_total: u64,             // Runs dir total bytes
+    sys_processes: Vec<ProcessInfo>, // Tracked processes
+}
+
+#[derive(Debug, Clone)]
+struct ProcessInfo {
+    pid: u32,
+    name: String,
+    cpu_percent: f32,
+    memory_bytes: u64,
 }
 
 /// Sort key for run list
@@ -959,6 +1013,12 @@ enum SortKey {
 
 impl DashApp {
     fn new(runs_root: PathBuf, metric: usize) -> Self {
+        let mut sys = System::new_all();
+        sys.refresh_cpu();
+        sys.refresh_memory();
+        let sys_disks = Disks::new_with_refreshed_list();
+        let sys_networks = Networks::new_with_refreshed_list();
+
         let mut app = Self {
             runs_root,
             runs: BTreeMap::new(),
@@ -988,8 +1048,30 @@ impl DashApp {
             hide_interrupted: false,
             show_kpi: true,
             kpi_expanded: None,
+            sys,
+            sys_disks,
+            sys_networks,
+            sys_cpu_history: Vec::new(),
+            sys_mem_history: Vec::new(),
+            sys_swap_history: Vec::new(),
+            sys_disk_history: Vec::new(),
+            sys_net_rx_history: Vec::new(),
+            sys_net_tx_history: Vec::new(),
+            sys_last_net: (0, 0),
+            sys_disk_total: 0,
+            sys_processes: Vec::new(),
         };
         app.rescan();
+        // Initialize network baseline
+        {
+            let mut rx = 0u64;
+            let mut tx = 0u64;
+            for (_, net) in &app.sys_networks {
+                rx += net.received();
+                tx += net.transmitted();
+            }
+            app.sys_last_net = (rx, tx);
+        }
         app
     }
 
@@ -1055,6 +1137,7 @@ impl DashApp {
     }
 
     fn poll_all(&mut self) {
+        let sample_dt = self.last_poll.elapsed().as_secs_f64();
         for (id, run) in self.runs.iter_mut() {
             let before = run.records.len();
             run.poll();
@@ -1074,7 +1157,149 @@ impl DashApp {
                 self.visible.insert(newest, true);
             }
         }
+        self.poll_system(sample_dt);
         self.last_poll = Instant::now();
+    }
+
+    /// Collect system resource metrics and maintain rolling history
+    /// (`HISTORY_LEN` samples at [`POLL_MS`] ≈ 30 s).
+    fn poll_system(&mut self, sample_dt: f64) {
+        const HISTORY_LEN: usize = 150;
+
+        let sys = &mut self.sys;
+
+        // Refresh all subsystems
+        sys.refresh_cpu();
+        sys.refresh_memory();
+        // disks and networks are refreshed on access in sysinfo 0.30
+        sys.refresh_processes();
+
+        // --- CPU per-core ---
+        let cpus = sys.cpus();
+        if self.sys_cpu_history.is_empty() && !cpus.is_empty() {
+            // Initialize history vectors for each core
+            self.sys_cpu_history = vec![Vec::with_capacity(HISTORY_LEN); cpus.len()];
+        }
+        for (i, cpu) in cpus.iter().enumerate() {
+            if i < self.sys_cpu_history.len() {
+                let usage = cpu.cpu_usage();
+                self.sys_cpu_history[i].push(usage);
+                if self.sys_cpu_history[i].len() > HISTORY_LEN {
+                    self.sys_cpu_history[i].remove(0);
+                }
+            }
+        }
+
+        // --- Memory ---
+        let total_mem = sys.total_memory() as f64;
+        let used_mem = (sys.total_memory() - sys.available_memory()) as f64;
+        let mem_pct = if total_mem > 0.0 {
+            (used_mem / total_mem * 100.0) as f32
+        } else {
+            0.0
+        };
+        self.sys_mem_history.push(mem_pct);
+        if self.sys_mem_history.len() > HISTORY_LEN {
+            self.sys_mem_history.remove(0);
+        }
+
+        // --- Swap ---
+        let total_swap = sys.total_swap() as f64;
+        let used_swap = sys.used_swap() as f64;
+        let swap_pct = if total_swap > 0.0 {
+            (used_swap / total_swap * 100.0) as f32
+        } else {
+            0.0
+        };
+        self.sys_swap_history.push(swap_pct);
+        if self.sys_swap_history.len() > HISTORY_LEN {
+            self.sys_swap_history.remove(0);
+        }
+
+        // --- Disk (runs directory) ---
+        // Refresh disks list and data
+        self.sys_disks.refresh_list();
+        self.sys_disks.refresh();
+        // Use the first disk that contains our runs_root, or the first disk
+        let mut disk_pct = 0.0f32;
+        let mut disk_total = 0u64;
+        for disk in self.sys_disks.list() {
+            // Check if this disk contains our runs_root
+            let mount_point = disk.mount_point();
+            if self.runs_root.starts_with(mount_point) || disk_total == 0 {
+                let total = disk.total_space();
+                let available = disk.available_space();
+                if total > 0 {
+                    disk_total = total;
+                    let used = total - available;
+                    disk_pct = (used as f64 / total as f64 * 100.0) as f32;
+                }
+            }
+        }
+        self.sys_disk_total = disk_total;
+        self.sys_disk_history.push(disk_pct);
+        if self.sys_disk_history.len() > HISTORY_LEN {
+            self.sys_disk_history.remove(0);
+        }
+
+        // --- Network ---
+        // Refresh networks list and data
+        self.sys_networks.refresh_list();
+        self.sys_networks.refresh();
+        let mut rx_total = 0u64;
+        let mut tx_total = 0u64;
+        for (_, net) in &self.sys_networks {
+            rx_total += net.received();
+            tx_total += net.transmitted();
+        }
+        let (last_rx, last_tx) = self.sys_last_net;
+        // Use the measured interval rather than assuming POLL_MS: the first
+        // sample after launch (and any manual poll) has a shorter gap. Below
+        // 50 ms the delta is too small to divide reliably, so carry the last
+        // rate forward instead.
+        let dt = sample_dt;
+        let carry_rx = self.sys_net_rx_history.last().copied().unwrap_or(0.0);
+        let carry_tx = self.sys_net_tx_history.last().copied().unwrap_or(0.0);
+        let rx_rate = if dt >= 0.05 && rx_total >= last_rx {
+            (rx_total - last_rx) as f64 / dt // bytes/sec
+        } else {
+            carry_rx
+        };
+        let tx_rate = if dt >= 0.05 && tx_total >= last_tx {
+            (tx_total - last_tx) as f64 / dt
+        } else {
+            carry_tx
+        };
+        self.sys_last_net = (rx_total, tx_total);
+        self.sys_net_rx_history.push(rx_rate);
+        self.sys_net_tx_history.push(tx_rate);
+        if self.sys_net_rx_history.len() > HISTORY_LEN {
+            self.sys_net_rx_history.remove(0);
+        }
+        if self.sys_net_tx_history.len() > HISTORY_LEN {
+            self.sys_net_tx_history.remove(0);
+        }
+
+        // --- Processes (track rl_agent, rl_dash) ---
+        self.sys_processes.clear();
+        for (pid, process) in sys.processes() {
+            let name = process.name();
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("rl_agent") || lower.contains("rl_dash") {
+                self.sys_processes.push(ProcessInfo {
+                    pid: pid.as_u32(),
+                    name: name.to_string(),
+                    cpu_percent: process.cpu_usage(),
+                    memory_bytes: process.memory(),
+                });
+            }
+        }
+        // Sort by CPU usage descending
+        self.sys_processes.sort_by(|a, b| {
+            b.cpu_percent
+                .partial_cmp(&a.cpu_percent)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
     }
 
     fn newest_id(&self) -> Option<String> {
@@ -1133,7 +1358,11 @@ impl DashApp {
         let Some(group) = self.active_group.clone() else {
             return;
         };
-        if !self.runs.values().any(|run| run.tab_key(self.group_mode) == group) {
+        if !self
+            .runs
+            .values()
+            .any(|run| run.tab_key(self.group_mode) == group)
+        {
             self.active_group = None;
         }
     }
@@ -1151,7 +1380,11 @@ impl eframe::App for DashApp {
     // egui ≥0.35 hands the app a root `Ui` instead of a bare `Context`.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_all();
+        // egui may repaint more often than the poll cadence (input, animations),
+        // so gate the file/system I/O on wall-clock time instead of frame count.
+        if self.last_poll.elapsed() >= Duration::from_millis(POLL_MS) {
+            self.poll_all();
+        }
         self.ensure_active_group();
         ctx.request_repaint_after(Duration::from_millis(POLL_MS));
 
@@ -1192,7 +1425,7 @@ impl eframe::App for DashApp {
                 let cpu_usage = if let Some(c) = sys.cpus().first() { c.cpu_usage() } else { 0.0 };
                 let ram_used = sys.total_memory() - sys.available_memory();
                 let ram_total = sys.total_memory();
-                ui.add(egui::ProgressBar::new(cpu_usage as f32 / 100.0).text(format!("CPU {:.0}%", cpu_usage)));
+                ui.add(egui::ProgressBar::new(cpu_usage / 100.0).text(format!("CPU {:.0}%", cpu_usage)));
                 ui.add(egui::ProgressBar::new(ram_used as f32 / ram_total as f32).text(format!("RAM {:.0}MB / {:.0}MB", ram_used / 1024 / 1024, ram_total / 1024 / 1024)));
 
                 let tab_ids = self.active_run_ids();
@@ -1238,7 +1471,13 @@ impl eframe::App for DashApp {
                 // Main screen: compact overview - show chart + quick summaries
                 ui.horizontal(|ui| {
                     ui.heading("Overview");
-                    ui.label(egui::RichText::new("Click 'Detailed Analysis' for Heatmap/Table/Bar/Scatter").small().weak());
+                    ui.label(
+                        egui::RichText::new(
+                            "Click 'Detailed Analysis' for Heatmap/Table/Bar/Scatter/System",
+                        )
+                        .small()
+                        .weak(),
+                    );
                 });
                 self.plot_panel(ui);
             } else {
@@ -1248,6 +1487,7 @@ impl eframe::App for DashApp {
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Table, "Table");
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Bar, "Bar");
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Scatter, "Scatter");
+                    ui.selectable_value(&mut self.detail_tab, DetailTab::System, "System");
                 });
                 ui.separator();
                 match self.detail_tab {
@@ -1256,6 +1496,7 @@ impl eframe::App for DashApp {
                     DetailTab::Table => self.table_panel(ui),
                     DetailTab::Bar => self.bar_panel(ui),
                     DetailTab::Scatter => self.scatter_panel(ui),
+                    DetailTab::System => self.system_panel(ui),
                 }
             }
         });
@@ -1395,7 +1636,8 @@ impl DashApp {
                 self.visible.clear();
                 self.last_update.clear();
                 self.active_group = None;
-                self.banner = Some("Data cleared. Click Rescan to reload runs from disk.".to_string());
+                self.banner =
+                    Some("Data cleared. Click Rescan to reload runs from disk.".to_string());
             }
             if ui.button("Select all").clicked() {
                 for id in self.active_run_ids() {
@@ -1438,11 +1680,7 @@ impl DashApp {
         ui.separator();
         ui.label(egui::RichText::new("Runs").strong());
         if let Some(group) = &self.active_group {
-            ui.label(
-                egui::RichText::new(format!("tab: {group}"))
-                    .small()
-                    .weak(),
-            );
+            ui.label(egui::RichText::new(format!("tab: {group}")).small().weak());
         }
 
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1701,7 +1939,8 @@ impl DashApp {
                     continue;
                 }
                 let mean = vs.iter().map(|(_, y)| *y).sum::<f64>() / vs.len() as f64;
-                let var = vs.iter().map(|(_, y)| (*y - mean).powi(2)).sum::<f64>() / vs.len() as f64;
+                let var =
+                    vs.iter().map(|(_, y)| (*y - mean).powi(2)).sum::<f64>() / vs.len() as f64;
                 let sd = var.sqrt();
                 let x = vs.iter().map(|(x, _)| *x).sum::<f64>() / vs.len() as f64;
                 mean_pts.push([x, mean]);
@@ -1734,12 +1973,8 @@ impl DashApp {
                 );
             } else {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "  {} item(s) · x = {}",
-                        total,
-                        mode.label()
-                    ))
-                    .weak(),
+                    egui::RichText::new(format!("  {} item(s) · x = {}", total, mode.label()))
+                        .weak(),
                 );
             }
         });
@@ -1756,13 +1991,21 @@ impl DashApp {
         // Keep all series for crosshair lookup
         let mut all_series_for_hover: Vec<(String, egui::Color32, Vec<[f64; 2]>)> = Vec::new();
         for band in &bands {
-            let mean = if log_y { log10_pts(&band.mean) } else { band.mean.clone() };
+            let mean = if log_y {
+                log10_pts(&band.mean)
+            } else {
+                band.mean.clone()
+            };
             if !mean.is_empty() {
                 all_series_for_hover.push((band.name.clone(), band.color, mean));
             }
         }
         for item in &items {
-            let pts = if log_y { log10_pts(&item.pts) } else { item.pts.clone() };
+            let pts = if log_y {
+                log10_pts(&item.pts)
+            } else {
+                item.pts.clone()
+            };
             if !pts.is_empty() {
                 all_series_for_hover.push((item.name.clone(), item.color, pts));
             }
@@ -1795,8 +2038,16 @@ impl DashApp {
                 }
                 // Seed-replication bands
                 for band in &bands {
-                    let upper = if log_y { log10_pts(&band.upper) } else { band.upper.clone() };
-                    let lower = if log_y { log10_pts(&band.lower) } else { band.lower.clone() };
+                    let upper = if log_y {
+                        log10_pts(&band.upper)
+                    } else {
+                        band.upper.clone()
+                    };
+                    let lower = if log_y {
+                        log10_pts(&band.lower)
+                    } else {
+                        band.lower.clone()
+                    };
                     let mut poly = Vec::with_capacity(upper.len() + lower.len());
                     poly.extend(upper.iter().copied());
                     poly.extend(lower.iter().rev().copied());
@@ -1807,7 +2058,11 @@ impl DashApp {
                                 .stroke(egui::Stroke::NONE),
                         );
                     }
-                    let mean = if log_y { log10_pts(&band.mean) } else { band.mean.clone() };
+                    let mean = if log_y {
+                        log10_pts(&band.mean)
+                    } else {
+                        band.mean.clone()
+                    };
                     if !mean.is_empty() {
                         plot_ui.line(
                             Line::new(band.name.clone(), PlotPoints::from(mean))
@@ -1819,7 +2074,11 @@ impl DashApp {
                 }
                 // Per-run series
                 for item in &items {
-                    let pts = if log_y { log10_pts(&item.pts) } else { item.pts.clone() };
+                    let pts = if log_y {
+                        log10_pts(&item.pts)
+                    } else {
+                        item.pts.clone()
+                    };
                     if pts.is_empty() {
                         continue;
                     }
@@ -1883,9 +2142,11 @@ impl DashApp {
                 });
         } else {
             ui.label(
-                egui::RichText::new("Hover for crosshair values across all series • drag to pan • scroll to zoom")
-                    .weak()
-                    .small(),
+                egui::RichText::new(
+                    "Hover for crosshair values across all series • drag to pan • scroll to zoom",
+                )
+                .weak()
+                .small(),
             );
         }
 
@@ -1943,8 +2204,16 @@ impl DashApp {
                     .spacing([14.0, 4.0])
                     .show(ui, |ui| {
                         for h in [
-                            "run", "status", "iters", "wall", "env steps", "avg SPS", "final",
-                            "best", "crash", "backend",
+                            "run",
+                            "status",
+                            "iters",
+                            "wall",
+                            "env steps",
+                            "avg SPS",
+                            "final",
+                            "best",
+                            "crash",
+                            "backend",
                         ] {
                             ui.strong(h);
                         }
@@ -2009,7 +2278,11 @@ impl DashApp {
         ui.horizontal(|ui| {
             ui.heading(format!("Heatmap — {}", self.metric_label()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("Rows normalized • Buckets by iteration").small().weak());
+                ui.label(
+                    egui::RichText::new("Rows normalized • Buckets by iteration")
+                        .small()
+                        .weak(),
+                );
             });
         });
         ui.separator();
@@ -2020,9 +2293,16 @@ impl DashApp {
             .rev() // newest run on top
             .filter(|(id, run)| {
                 self.run_is_selected(id.as_str(), run)
-                    && !run.series_for(self.metric_key(), XMode::Iteration).is_empty()
+                    && !run
+                        .series_for(self.metric_key(), XMode::Iteration)
+                        .is_empty()
             })
-            .map(|(id, run)| (id.clone(), run.series_for(self.metric_key(), XMode::Iteration)))
+            .map(|(id, run)| {
+                (
+                    id.clone(),
+                    run.series_for(self.metric_key(), XMode::Iteration),
+                )
+            })
             .collect();
         if rows.is_empty() {
             ui.label(
@@ -2096,10 +2376,7 @@ impl DashApp {
                 );
                 for (c, cell) in row.iter().enumerate() {
                     let rect = egui::Rect::from_min_size(
-                        egui::pos2(
-                            origin.x + label_w + c as f32 * (cell_w + gap),
-                            y0,
-                        ),
+                        egui::pos2(origin.x + label_w + c as f32 * (cell_w + gap), y0),
                         egui::vec2(cell_w, cell_h),
                     );
                     let fill = match cell {
@@ -2178,8 +2455,14 @@ impl DashApp {
             ui.label(egui::RichText::new("No visible runs for KPIs").weak());
             return;
         };
-        let Some(run) = self.runs.get(&pid) else { return; };
-        let stale_secs = self.last_update.get(&pid).map(|t| t.elapsed().as_secs()).unwrap_or(u64::MAX);
+        let Some(run) = self.runs.get(&pid) else {
+            return;
+        };
+        let stale_secs = self
+            .last_update
+            .get(&pid)
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(u64::MAX);
         let is_stale = run.is_live() && stale_secs > 30;
 
         ui.horizontal_wrapped(|ui| {
@@ -2201,25 +2484,62 @@ impl DashApp {
             for (label, key, mode) in kpis {
                 let (val_str, color) = match mode {
                     "iters" => (run.records.len().to_string(), egui::Color32::from_gray(200)),
-                    "steps" => (run.total_env_steps().map(|v| format!("{:.1}M", v/1e6)).or_else(|| run.total_env_steps().map(|v| format!("{:.0}k", v/1e3))).unwrap_or_else(|| "—".into()), egui::Color32::from_gray(200)),
-                    "sps" => (run.mean_sps().map(fmt).unwrap_or_else(|| "—".into()), egui::Color32::from_gray(200)),
-                    "wall" => (fmt_duration(run.last_elapsed()), egui::Color32::from_gray(200)),
+                    "steps" => (
+                        run.total_env_steps()
+                            .map(|v| format!("{:.1}M", v / 1e6))
+                            .or_else(|| run.total_env_steps().map(|v| format!("{:.0}k", v / 1e3)))
+                            .unwrap_or_else(|| "—".into()),
+                        egui::Color32::from_gray(200),
+                    ),
+                    "sps" => (
+                        run.mean_sps().map(fmt).unwrap_or_else(|| "—".into()),
+                        egui::Color32::from_gray(200),
+                    ),
+                    "wall" => (
+                        fmt_duration(run.last_elapsed()),
+                        egui::Color32::from_gray(200),
+                    ),
                     "best" => {
                         if let Some(v) = run.best(key) {
-                            (fmt(v), if v >= 0.0 { egui::Color32::from_rgb(115, 217, 134) } else { egui::Color32::from_rgb(242, 154, 51) })
-                        } else { ("—".into(), egui::Color32::GRAY) }
+                            (
+                                fmt(v),
+                                if v >= 0.0 {
+                                    egui::Color32::from_rgb(115, 217, 134)
+                                } else {
+                                    egui::Color32::from_rgb(242, 154, 51)
+                                },
+                            )
+                        } else {
+                            ("—".into(), egui::Color32::GRAY)
+                        }
                     }
                     _ => {
                         if let Some(v) = run.latest(key) {
                             let c = if key == "crash_rate" {
-                                if v > 0.1 { egui::Color32::from_rgb(242, 115, 102) } else if v > 0.05 { egui::Color32::from_rgb(242, 204, 77) } else { egui::Color32::from_rgb(115, 217, 134) }
+                                if v > 0.1 {
+                                    egui::Color32::from_rgb(242, 115, 102)
+                                } else if v > 0.05 {
+                                    egui::Color32::from_rgb(242, 204, 77)
+                                } else {
+                                    egui::Color32::from_rgb(115, 217, 134)
+                                }
                             } else if key == "mean_reward_per_step" || key == "eval_reward" {
-                                if v >= 0.0 { egui::Color32::from_rgb(115, 217, 134) } else { egui::Color32::from_rgb(242, 154, 51) }
+                                if v >= 0.0 {
+                                    egui::Color32::from_rgb(115, 217, 134)
+                                } else {
+                                    egui::Color32::from_rgb(242, 154, 51)
+                                }
                             } else {
                                 egui::Color32::from_gray(220)
                             };
-                            if key == "crash_rate" { (format!("{:.1}%", v*100.0), c) } else { (fmt(v), c) }
-                        } else { ("—".into(), egui::Color32::GRAY) }
+                            if key == "crash_rate" {
+                                (format!("{:.1}%", v * 100.0), c)
+                            } else {
+                                (fmt(v), c)
+                            }
+                        } else {
+                            ("—".into(), egui::Color32::GRAY)
+                        }
                     }
                 };
                 let frame = egui::Frame::group(ui.style()).inner_margin(6.0);
@@ -2229,10 +2549,19 @@ impl DashApp {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(label).small().weak());
                             if is_stale && label.contains("Reward") {
-                                ui.label(egui::RichText::new("STALE").small().color(egui::Color32::YELLOW));
+                                ui.label(
+                                    egui::RichText::new("STALE")
+                                        .small()
+                                        .color(egui::Color32::YELLOW),
+                                );
                             }
                         });
-                        ui.label(egui::RichText::new(&val_str).strong().monospace().color(color));
+                        ui.label(
+                            egui::RichText::new(&val_str)
+                                .strong()
+                                .monospace()
+                                .color(color),
+                        );
                         // mini sparkline
                         if !key.is_empty() && mode != "best" {
                             let sp = run.sparkline(key, 20);
@@ -2240,15 +2569,25 @@ impl DashApp {
                                 let minv = sp.iter().copied().fold(f64::INFINITY, f64::min);
                                 let maxv = sp.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                                 let span = (maxv - minv).max(1e-9);
-                                let w = 90.0f32; let h = 16.0f32;
-                                let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+                                let w = 90.0f32;
+                                let h = 16.0f32;
+                                let (rect, _) =
+                                    ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
                                 let painter = ui.painter();
                                 for i in 0..sp.len().saturating_sub(1) {
-                                    let x1 = rect.left() + (i as f32 / (sp.len()-1).max(1) as f32) * rect.width();
-                                    let x2 = rect.left() + ((i+1) as f32 / (sp.len()-1).max(1) as f32) * rect.width();
-                                    let y1 = rect.bottom() - ((sp[i]-minv)/span) as f32 * rect.height();
-                                    let y2 = rect.bottom() - ((sp[i+1]-minv)/span) as f32 * rect.height();
-                                    painter.line_segment([egui::pos2(x1,y1), egui::pos2(x2,y2)], egui::Stroke::new(1.0, color));
+                                    let x1 = rect.left()
+                                        + (i as f32 / (sp.len() - 1).max(1) as f32) * rect.width();
+                                    let x2 = rect.left()
+                                        + ((i + 1) as f32 / (sp.len() - 1).max(1) as f32)
+                                            * rect.width();
+                                    let y1 = rect.bottom()
+                                        - ((sp[i] - minv) / span) as f32 * rect.height();
+                                    let y2 = rect.bottom()
+                                        - ((sp[i + 1] - minv) / span) as f32 * rect.height();
+                                    painter.line_segment(
+                                        [egui::pos2(x1, y1), egui::pos2(x2, y2)],
+                                        egui::Stroke::new(1.0, color),
+                                    );
                                 }
                             }
                         }
@@ -2264,10 +2603,16 @@ impl DashApp {
                 if let Some(r) = self.runs.get(&pid) {
                     let series = r.series_for(exp, XMode::Iteration);
                     if !series.is_empty() {
-                        ui.label(format!("Points: {} | Min: {} | Max: {} | Last: {}",
-                            series.len(), fmt(series.iter().map(|p|p[1]).fold(f64::INFINITY,f64::min)),
-                            fmt(series.iter().map(|p|p[1]).fold(f64::NEG_INFINITY,f64::max)),
-                            fmt(series.last().unwrap()[1])));
+                        ui.label(format!(
+                            "Points: {} | Min: {} | Max: {} | Last: {}",
+                            series.len(),
+                            fmt(series.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min)),
+                            fmt(series
+                                .iter()
+                                .map(|p| p[1])
+                                .fold(f64::NEG_INFINITY, f64::max)),
+                            fmt(series.last().unwrap()[1])
+                        ));
                     } else {
                         ui.label("No data");
                     }
@@ -2286,7 +2631,17 @@ impl DashApp {
                 .striped(true)
                 .spacing([16.0, 4.0])
                 .show(ui, |ui| {
-                    for h in ["run", "status", "iters", "latest", "best", "final", "wall", "env steps", "avg SPS"] {
+                    for h in [
+                        "run",
+                        "status",
+                        "iters",
+                        "latest",
+                        "best",
+                        "final",
+                        "wall",
+                        "env steps",
+                        "avg SPS",
+                    ] {
                         ui.strong(h);
                     }
                     ui.end_row();
@@ -2309,8 +2664,16 @@ impl DashApp {
                         ui.label(best_v.map(fmt).unwrap_or_else(|| "—".into()));
                         ui.label(latest.map(fmt).unwrap_or_else(|| "—".into()));
                         ui.label(fmt_duration(run.last_elapsed()));
-                        ui.label(run.total_env_steps().map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()));
-                        ui.label(run.mean_sps().map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()));
+                        ui.label(
+                            run.total_env_steps()
+                                .map(|v| format!("{v:.0}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                        ui.label(
+                            run.mean_sps()
+                                .map(|v| format!("{v:.0}"))
+                                .unwrap_or_else(|| "—".into()),
+                        );
                         ui.end_row();
                     }
                 });
@@ -2338,17 +2701,25 @@ impl DashApp {
             ui.label(egui::RichText::new("No data").weak());
             return;
         }
-        let max_v = bars.iter().map(|(_, v, _)| v.abs()).fold(0.0f64, f64::max).max(1e-9);
+        let max_v = bars
+            .iter()
+            .map(|(_, v, _)| v.abs())
+            .fold(0.0f64, f64::max)
+            .max(1e-9);
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (name, val, color) in &bars {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(name).monospace().small());
-                    let w = (ui.available_width() * 0.6) as f32;
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 18.0), egui::Sense::hover());
+                    let w = ui.available_width() * 0.6;
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(w, 18.0), egui::Sense::hover());
                     let painter = ui.painter();
                     let pct = ((val.abs() / max_v) as f32).clamp(0.0, 1.0);
                     painter.rect_filled(
-                        egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * pct, rect.height())),
+                        egui::Rect::from_min_size(
+                            rect.min,
+                            egui::vec2(rect.width() * pct, rect.height()),
+                        ),
                         4.0,
                         *color,
                     );
@@ -2377,7 +2748,11 @@ impl DashApp {
                 continue;
             }
             let steps = run.total_env_steps().unwrap_or(0.0);
-            let reward = run.series_for("mean_reward_per_step", XMode::Iteration).last().map(|p| p[1]).unwrap_or(0.0);
+            let reward = run
+                .series_for("mean_reward_per_step", XMode::Iteration)
+                .last()
+                .map(|p| p[1])
+                .unwrap_or(0.0);
             pts.push((steps, reward, id.clone(), PALETTE[i % PALETTE.len()]));
             i += 1;
         }
@@ -2402,8 +2777,348 @@ impl DashApp {
                 hover = plot_ui.pointer_coordinate();
             });
         if let Some(p) = hover {
-            ui.label(egui::RichText::new(format!("cursor → steps {} · reward {}", fmt(p.x), fmt(p.y))).monospace().weak());
+            ui.label(
+                egui::RichText::new(format!("cursor → steps {} · reward {}", fmt(p.x), fmt(p.y)))
+                    .monospace()
+                    .weak(),
+            );
         }
+    }
+
+    fn system_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("System Resources");
+            ui.label(
+                egui::RichText::new(format!(
+                    "Real-time resource monitoring ({:.0}s history)",
+                    SYS_SAMPLE_SECS * 150.0
+                ))
+                .weak(),
+            );
+        });
+        ui.separator();
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            self.system_cpu_section(ui);
+            ui.separator();
+            self.system_memory_section(ui);
+            ui.separator();
+            self.system_disk_section(ui);
+            ui.separator();
+            self.system_network_section(ui);
+            ui.separator();
+            self.system_processes_section(ui);
+        });
+    }
+
+    fn system_cpu_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("CPU");
+            ui.label(
+                egui::RichText::new(format!("{} logical cores", self.sys_cpu_history.len())).weak(),
+            );
+        });
+
+        // Per-core bars
+        ui.horizontal_wrapped(|ui| {
+            for (i, cpu) in self.sys.cpus().iter().enumerate() {
+                let usage = cpu.cpu_usage();
+                let color = if usage > 80.0 {
+                    egui::Color32::from_rgb(230, 80, 56)
+                } else if usage > 50.0 {
+                    egui::Color32::from_rgb(240, 200, 80)
+                } else {
+                    egui::Color32::from_rgb(115, 217, 134)
+                };
+                let pb = egui::ProgressBar::new(usage / 100.0)
+                    .text(format!("Core {}: {:.0}%", i, usage))
+                    .fill(color);
+                ui.add_sized([120.0, 18.0], pb);
+            }
+        });
+
+        // CPU history plot
+        if !self.sys_cpu_history.is_empty() {
+            let plot = Plot::new("cpu_history")
+                .height(150.0)
+                .show_axes([true, true])
+                .x_axis_label("Elapsed (s)")
+                .y_axis_label("CPU %")
+                .include_y(0.0)
+                .include_y(100.0)
+                .legend(Legend::default());
+
+            plot.show(ui, |plot_ui| {
+                for (core_idx, history) in self.sys_cpu_history.iter().enumerate() {
+                    if history.is_empty() {
+                        continue;
+                    }
+                    let color = PALETTE[core_idx % PALETTE.len()];
+                    let points = history_points(history, SYS_SAMPLE_SECS);
+                    plot_ui.line(
+                        Line::new(format!("Core {}", core_idx), points)
+                            .color(color)
+                            .width(1.5),
+                    );
+                }
+            });
+        }
+    }
+
+    fn system_memory_section(&mut self, ui: &mut egui::Ui) {
+        let total = self.sys.total_memory();
+        let used = total.saturating_sub(self.sys.available_memory());
+        let ram_pct = if total > 0 {
+            used as f32 / total as f32
+        } else {
+            0.0
+        };
+        let total_swap = self.sys.total_swap();
+        let swap_pct = if total_swap > 0 {
+            self.sys.used_swap() as f32 / total_swap as f32
+        } else {
+            0.0
+        };
+
+        ui.horizontal(|ui| {
+            ui.strong("Memory");
+            ui.label(
+                egui::RichText::new(format!(
+                    "Used: {} MB / {} MB ({:.1}%)",
+                    used / 1024 / 1024,
+                    total / 1024 / 1024,
+                    ram_pct * 100.0
+                ))
+                .weak(),
+            );
+        });
+
+        // RAM + Swap bars
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [200.0, 18.0],
+                egui::ProgressBar::new(ram_pct)
+                    .text(format!("RAM {:.0}%", ram_pct * 100.0))
+                    .fill(egui::Color32::from_rgb(77, 166, 242)),
+            );
+
+            let swap_color = if swap_pct > 0.5 {
+                egui::Color32::from_rgb(230, 80, 56)
+            } else {
+                egui::Color32::from_rgb(240, 200, 80)
+            };
+            ui.add_sized(
+                [200.0, 18.0],
+                egui::ProgressBar::new(swap_pct)
+                    .text(format!("Swap {:.0}%", swap_pct * 100.0))
+                    .fill(swap_color),
+            );
+        });
+
+        // Memory history plot
+        if !self.sys_mem_history.is_empty() {
+            let plot = Plot::new("mem_history")
+                .height(120.0)
+                .show_axes([true, true])
+                .x_axis_label("Elapsed (s)")
+                .y_axis_label("%")
+                .include_y(0.0)
+                .include_y(100.0)
+                .legend(Legend::default());
+
+            plot.show(ui, |plot_ui| {
+                plot_ui.line(
+                    Line::new(
+                        "RAM %",
+                        history_points(&self.sys_mem_history, SYS_SAMPLE_SECS),
+                    )
+                    .color(egui::Color32::from_rgb(77, 166, 242))
+                    .width(2.0),
+                );
+                if !self.sys_swap_history.is_empty() {
+                    plot_ui.line(
+                        Line::new(
+                            "Swap %",
+                            history_points(&self.sys_swap_history, SYS_SAMPLE_SECS),
+                        )
+                        .color(egui::Color32::from_rgb(240, 200, 80))
+                        .width(2.0)
+                        .style(LineStyle::dashed_dense()),
+                    );
+                }
+            });
+        }
+    }
+
+    fn system_disk_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Disk (runs directory)");
+            for disk in self.sys_disks.list() {
+                if self.runs_root.starts_with(disk.mount_point()) {
+                    let total = disk.total_space();
+                    let avail = disk.available_space();
+                    let used = total.saturating_sub(avail);
+                    if total > 0 {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} / {} GB free ({:.1}% used)",
+                                avail / 1024 / 1024 / 1024,
+                                total / 1024 / 1024 / 1024,
+                                used as f64 / total as f64 * 100.0
+                            ))
+                            .weak(),
+                        );
+                    }
+                    break;
+                }
+            }
+        });
+
+        // Disk usage bar
+        if self.sys_disk_total > 0 {
+            for disk in self.sys_disks.list() {
+                if self.runs_root.starts_with(disk.mount_point()) {
+                    let total = disk.total_space();
+                    let avail = disk.available_space();
+                    let used = total.saturating_sub(avail);
+                    let pct = if total > 0 {
+                        used as f32 / total as f32
+                    } else {
+                        0.0
+                    };
+                    let color = if pct > 0.9 {
+                        egui::Color32::from_rgb(230, 80, 56)
+                    } else if pct > 0.7 {
+                        egui::Color32::from_rgb(240, 200, 80)
+                    } else {
+                        egui::Color32::from_rgb(140, 217, 115)
+                    };
+                    ui.add_sized(
+                        [400.0, 18.0],
+                        egui::ProgressBar::new(pct)
+                            .text(format!("{:.1}% used", pct * 100.0))
+                            .fill(color),
+                    );
+                    break;
+                }
+            }
+        }
+
+        // Disk history plot
+        if !self.sys_disk_history.is_empty() {
+            let plot = Plot::new("disk_history")
+                .height(100.0)
+                .show_axes([true, true])
+                .x_axis_label("Elapsed (s)")
+                .y_axis_label("Disk %")
+                .include_y(0.0)
+                .include_y(100.0);
+
+            plot.show(ui, |plot_ui| {
+                plot_ui.line(
+                    Line::new(
+                        "Disk %",
+                        history_points(&self.sys_disk_history, SYS_SAMPLE_SECS),
+                    )
+                    .color(egui::Color32::from_rgb(191, 115, 242))
+                    .width(2.0),
+                );
+            });
+        }
+    }
+
+    fn system_network_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Network");
+            let rx_latest = self.sys_net_rx_history.last().copied().unwrap_or(0.0);
+            let tx_latest = self.sys_net_tx_history.last().copied().unwrap_or(0.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "↓ {:.1} KB/s  ↑ {:.1} KB/s",
+                    rx_latest / 1024.0,
+                    tx_latest / 1024.0
+                ))
+                .weak()
+                .monospace(),
+            );
+        });
+
+        // Network history plot
+        if !self.sys_net_rx_history.is_empty() || !self.sys_net_tx_history.is_empty() {
+            let plot = Plot::new("net_history")
+                .height(100.0)
+                .show_axes([true, true])
+                .x_axis_label("Elapsed (s)")
+                .y_axis_label("KB/s")
+                .legend(Legend::default());
+
+            plot.show(ui, |plot_ui| {
+                if !self.sys_net_rx_history.is_empty() {
+                    let points: Vec<[f64; 2]> =
+                        history_points(&self.sys_net_rx_history, SYS_SAMPLE_SECS)
+                            .into_iter()
+                            .map(|[x, v]| [x, v / 1024.0])
+                            .collect();
+                    plot_ui.line(
+                        Line::new("RX KB/s", points)
+                            .color(egui::Color32::from_rgb(77, 217, 217))
+                            .width(2.0),
+                    );
+                }
+
+                if !self.sys_net_tx_history.is_empty() {
+                    let points: Vec<[f64; 2]> =
+                        history_points(&self.sys_net_tx_history, SYS_SAMPLE_SECS)
+                            .into_iter()
+                            .map(|[x, v]| [x, v / 1024.0])
+                            .collect();
+                    plot_ui.line(
+                        Line::new("TX KB/s", points)
+                            .color(egui::Color32::from_rgb(242, 154, 51))
+                            .width(2.0),
+                    );
+                }
+            });
+        }
+    }
+
+    fn system_processes_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Tracked Processes (rl_agent / rl_dash)");
+        });
+
+        if self.sys_processes.is_empty() {
+            ui.label(
+                egui::RichText::new("No rl_agent or rl_dash processes found")
+                    .weak()
+                    .small(),
+            );
+            return;
+        }
+
+        egui::Grid::new("process_table")
+            .striped(true)
+            .min_col_width(80.0)
+            .show(ui, |ui| {
+                ui.strong("PID");
+                ui.strong("Name");
+                ui.strong("CPU %");
+                ui.strong("RSS");
+                ui.end_row();
+
+                for proc in &self.sys_processes {
+                    ui.label(proc.pid.to_string());
+                    ui.label(&proc.name);
+                    ui.label(format!("{:.1}", proc.cpu_percent));
+                    ui.label(format!(
+                        "{:.1} MB",
+                        proc.memory_bytes as f64 / 1024.0 / 1024.0
+                    ));
+                    ui.end_row();
+                }
+            });
     }
 }
 
@@ -2891,11 +3606,10 @@ mod tests {
             for _ in 0..3 {
                 app.poll_all();
             }
-            if app
-                .runs
-                .values()
-                .any(|r| !r.series_for("mean_reward_per_step", XMode::Iteration).is_empty())
-            {
+            if app.runs.values().any(|r| {
+                !r.series_for("mean_reward_per_step", XMode::Iteration)
+                    .is_empty()
+            }) {
                 app.log_y = true;
                 app.show_best = true;
                 app.show_evals = true;
@@ -2933,11 +3647,7 @@ mod tests {
         if let Some(m) = manifest {
             std::fs::write(dir.join("run.json"), m).unwrap();
         }
-        std::fs::write(
-            dir.join("metrics.jsonl"),
-            records.join("\n") + "\n",
-        )
-        .unwrap();
+        std::fs::write(dir.join("metrics.jsonl"), records.join("\n") + "\n").unwrap();
         let mut run = RunModel::new(dir.clone());
         run.poll();
         let _ = std::fs::remove_dir_all(&dir);
@@ -3043,7 +3753,10 @@ mod tests {
         assert_eq!(run.total_env_steps(), Some(800.0));
         assert_eq!(fmt_duration(Some(125.0)), "2m 05s");
         assert_eq!(fmt_duration(None), "—");
-        assert_eq!(short_backend(Some("burn_ndarray::backend::NdArrayDevice")), "NdArrayDevice");
+        assert_eq!(
+            short_backend(Some("burn_ndarray::backend::NdArrayDevice")),
+            "NdArrayDevice"
+        );
     }
 
     // ---- Tab grouping -------------------------------------------------
@@ -3097,7 +3810,11 @@ mod tests {
         let spaced = make_run_at(
             &root,
             "20260101_000000_000_ppo_seed42",
-            Some(&manifest(Some("alpha"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("alpha"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         assert_eq!(spaced.explicit_model_name().as_deref(), Some("alpha"));
 
@@ -3146,25 +3863,44 @@ mod tests {
         make_run_at(
             &root,
             "20260102_000000_000_ppo_seed42",
-            Some(&manifest(Some("alpha"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("alpha"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         make_run_at(
             &root,
             "20260103_000000_000_ppo_seed42",
-            Some(&manifest(Some("alpha"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("alpha"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         make_run_at(
             &root,
             "20260104_000000_000_ppo_seed42",
-            Some(&manifest(Some("beta"), 256, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("beta"),
+                256,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
 
         let app = DashApp::new(root.clone(), 0);
         let tabs = app.group_tabs();
         let keys: Vec<&str> = tabs.iter().map(|t| t.key.as_str()).collect();
-        assert_eq!(keys, vec!["old", "alpha", "beta"], "one tab per model, in first-seen order");
+        assert_eq!(
+            keys,
+            vec!["old", "alpha", "beta"],
+            "one tab per model, in first-seen order"
+        );
         assert_eq!(tabs[1].count, 2, "both alpha runs share one tab");
-        assert_eq!(tabs[0].label, "old", "run-id suffix becomes the model label");
+        assert_eq!(
+            tabs[0].label, "old",
+            "run-id suffix becomes the model label"
+        );
 
         // Unnamed runs with no suffix group by their architecture signature.
         let root2 = temp_root("modelfallback");
@@ -3189,22 +3925,38 @@ mod tests {
         make_run_at(
             &root,
             "20260101_000000_000_ppo_seed42",
-            Some(&manifest(Some("alpha"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("alpha"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         make_run_at(
             &root,
             "20260102_000000_000_ppo_seed42",
-            Some(&manifest(Some("beta"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("beta"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         make_run_at(
             &root,
             "20260103_000000_000_ppo_seed42",
-            Some(&manifest(Some("gamma"), 256, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("gamma"),
+                256,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         make_run_at(
             &root,
             "20260104_000000_000_ppo_seed42",
-            Some(&manifest(Some("delta"), 128, "cubecl_wgpu::device::WgpuDevice")),
+            Some(&manifest(
+                Some("delta"),
+                128,
+                "cubecl_wgpu::device::WgpuDevice",
+            )),
         );
 
         let mut app = DashApp::new(root.clone(), 0);
@@ -3220,8 +3972,16 @@ mod tests {
     #[test]
     fn run_mode_uses_compact_labels_and_one_tab_per_run() {
         let root = temp_root("runtabs");
-        make_run_at(&root, "20260101_101112_000_ppo_seed42", Some(&manifest(None, 128, "burn_ndarray::backend::NdArrayDevice")));
-        make_run_at(&root, "20260102_131415_000_ppo_seed42", Some(&manifest(None, 128, "burn_ndarray::backend::NdArrayDevice")));
+        make_run_at(
+            &root,
+            "20260101_101112_000_ppo_seed42",
+            Some(&manifest(None, 128, "burn_ndarray::backend::NdArrayDevice")),
+        );
+        make_run_at(
+            &root,
+            "20260102_131415_000_ppo_seed42",
+            Some(&manifest(None, 128, "burn_ndarray::backend::NdArrayDevice")),
+        );
 
         let mut app = DashApp::new(root.clone(), 0);
         app.group_mode = GroupMode::Run;
@@ -3238,12 +3998,20 @@ mod tests {
         make_run_at(
             &root,
             "20260101_000000_000_ppo_seed42",
-            Some(&manifest(Some("alpha"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("alpha"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         make_run_at(
             &root,
             "20260102_000000_000_ppo_seed42",
-            Some(&manifest(Some("beta"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("beta"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
 
         let mut app = DashApp::new(root.clone(), 0);
@@ -3268,7 +4036,10 @@ mod tests {
             app.visible.insert(id, false);
         }
         assert!(!app.visible[&beta_id]);
-        assert!(app.visible[&alpha_id], "other tabs keep their checkbox state");
+        assert!(
+            app.visible[&alpha_id],
+            "other tabs keep their checkbox state"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3278,13 +4049,21 @@ mod tests {
         make_run_at(
             &root,
             "20260101_000000_000_ppo_seed42",
-            Some(&manifest(Some("alpha"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("alpha"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
 
         let mut app = DashApp::new(root.clone(), 0);
         app.active_group = Some("alpha".into());
         app.ensure_active_group();
-        assert_eq!(app.active_group.as_deref(), Some("alpha"), "live group is kept");
+        assert_eq!(
+            app.active_group.as_deref(),
+            Some("alpha"),
+            "live group is kept"
+        );
 
         app.active_group = Some("deleted-model".into());
         app.ensure_active_group();
@@ -3293,7 +4072,10 @@ mod tests {
         app.active_group = Some("alpha".into());
         app.group_mode = GroupMode::Run;
         app.ensure_active_group();
-        assert_eq!(app.active_group, None, "a key from another mode is not valid");
+        assert_eq!(
+            app.active_group, None,
+            "a key from another mode is not valid"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3312,12 +4094,20 @@ mod tests {
         make_run_at(
             &root,
             "20260101_000000_000_ppo_seed42",
-            Some(&manifest(Some("alpha"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("alpha"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
         make_run_at(
             &root,
             "20260102_000000_000_ppo_seed42",
-            Some(&manifest(Some("beta"), 128, "burn_ndarray::backend::NdArrayDevice")),
+            Some(&manifest(
+                Some("beta"),
+                128,
+                "burn_ndarray::backend::NdArrayDevice",
+            )),
         );
 
         let mut app = DashApp::new(root.clone(), 0);

@@ -1,7 +1,7 @@
 //! Twin Delayed Deep Deterministic Policy Gradient (TD3) — off-policy twin-critic
 //! with target noise smoothing, delayed actor updates, deterministic tanh actor,
 //! and uniform replay.
-use crate::algo::{Algorithm, AlgoSpec, UpdateBatch, UpdateStats, ALGO_TD3};
+use crate::algo::{AlgoSpec, Algorithm, UpdateBatch, UpdateStats, ALGO_TD3};
 use crate::buffer::Transition;
 use crate::net::{polyak_linear, NetConfig};
 use crate::normalize::RunningNormalizer;
@@ -9,14 +9,14 @@ use burn::grad_clipping::GradientClippingConfig;
 use burn::nn::{Linear, LinearConfig};
 use burn::optim::{AdamW, AdamWConfig, GradientsParams, Optimizer};
 use burn::prelude::*;
+use burn::record::{BinFileRecorder, FullPrecisionSettings};
+use burn::tensor::backend::AutodiffBackend;
+use rand::rngs::StdRng;
 use rand::Rng;
 use rand::SeedableRng;
-use rand::rngs::StdRng;
 use rand_distr::Distribution;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use burn::record::{BinFileRecorder, FullPrecisionSettings};
-use burn::tensor::backend::AutodiffBackend;
 
 pub const ACTION_CLAMP: f32 = 0.999_999;
 
@@ -133,8 +133,12 @@ pub struct ActorNet<B: Backend> {
 
 impl<B: Backend> ActorNet<B> {
     pub fn new(device: &B::Device, obs_dim: usize, act_dim: usize, hidden: usize) -> Self {
-        let trunk = LinearConfig::new(obs_dim, hidden).with_bias(true).init(device);
-        let mean_head = LinearConfig::new(hidden, act_dim).with_bias(true).init(device);
+        let trunk = LinearConfig::new(obs_dim, hidden)
+            .with_bias(true)
+            .init(device);
+        let mean_head = LinearConfig::new(hidden, act_dim)
+            .with_bias(true)
+            .init(device);
         Self {
             trunk,
             mean_head,
@@ -165,8 +169,12 @@ pub struct CriticNet<B: Backend> {
 
 impl<B: Backend> CriticNet<B> {
     pub fn new(device: &B::Device, obs_dim: usize, act_dim: usize, hidden: usize) -> Self {
-        let trunk = LinearConfig::new(obs_dim + act_dim, hidden).with_bias(true).init(device);
-        let fc2 = LinearConfig::new(hidden, hidden).with_bias(true).init(device);
+        let trunk = LinearConfig::new(obs_dim + act_dim, hidden)
+            .with_bias(true)
+            .init(device);
+        let fc2 = LinearConfig::new(hidden, hidden)
+            .with_bias(true)
+            .init(device);
         let q_head = LinearConfig::new(hidden, 1).with_bias(true).init(device);
         Self {
             trunk,
@@ -204,11 +212,7 @@ fn polyak_critic<B: Backend>(
 }
 
 /// Polyak-average an actor network towards the online actor.
-fn polyak_actor<B: Backend>(
-    target: &ActorNet<B>,
-    online: &ActorNet<B>,
-    tau: f32,
-) -> ActorNet<B> {
+fn polyak_actor<B: Backend>(target: &ActorNet<B>, online: &ActorNet<B>, tau: f32) -> ActorNet<B> {
     ActorNet {
         trunk: polyak_linear(&target.trunk, &online.trunk, tau),
         mean_head: polyak_linear(&target.mean_head, &online.mean_head, tau),
@@ -288,27 +292,26 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
 
     /// Deterministic greedy action (tanh-squashed).
     pub fn deterministic_action(&self, obs_norm: &[f32]) -> Vec<f32> {
-        let obs_t = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let obs_t =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let a_t = self.actor.forward(obs_t);
         let v: Vec<f32> = a_t.into_data().to_vec::<f32>().expect("actor f32");
-        v.into_iter().map(|a| a.clamp(-ACTION_CLAMP, ACTION_CLAMP)).collect()
+        v.into_iter()
+            .map(|a| a.clamp(-ACTION_CLAMP, ACTION_CLAMP))
+            .collect()
     }
 
     /// Stochastic exploration action: deterministic mean + Gaussian noise, tanh-clamped.
     pub fn act(&mut self, obs_norm: &[f32]) -> (Vec<f32>, f32) {
-        let obs_t = Tensor::<B, 1>::from_floats(obs_norm, &self.device)
-            .reshape([1, self.net_cfg.obs_dim]);
+        let obs_t =
+            Tensor::<B, 1>::from_floats(obs_norm, &self.device).reshape([1, self.net_cfg.obs_dim]);
         let mean_t = self.actor.forward(obs_t);
         let mean_v: Vec<f32> = mean_t.into_data().to_vec::<f32>().expect("actor mean f32");
         let mut action = Vec::with_capacity(self.net_cfg.action_dim);
-        let mut noise_samples = Vec::with_capacity(self.net_cfg.action_dim);
-        for d in 0..self.net_cfg.action_dim {
+        for &mean in &mean_v {
             let noise: f32 = rand_distr::StandardNormal.sample(&mut self.rng);
-            noise_samples.push(noise);
-            let raw = mean_v[d] + self.cfg.action_noise_std * noise;
-            let a = raw.tanh();
-            action.push(a.clamp(-ACTION_CLAMP, ACTION_CLAMP));
+            let raw = mean + self.cfg.action_noise_std * noise;
+            action.push(raw.tanh().clamp(-ACTION_CLAMP, ACTION_CLAMP));
         }
         // Log-prob is not needed for deterministic actor with exploration; return 0.0.
         (action, 0.0f32)
@@ -333,14 +336,29 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
         let n = obs_norm_flat.len() / self.net_cfg.obs_dim;
         let mut flat = Vec::with_capacity(n * (self.net_cfg.obs_dim + self.net_cfg.action_dim));
         for i in 0..n {
-            flat.extend_from_slice(&obs_norm_flat[i * self.net_cfg.obs_dim..(i + 1) * self.net_cfg.obs_dim]);
-            flat.extend(std::iter::repeat(0.0f32).take(self.net_cfg.action_dim));
+            flat.extend_from_slice(
+                &obs_norm_flat[i * self.net_cfg.obs_dim..(i + 1) * self.net_cfg.obs_dim],
+            );
+            flat.extend(std::iter::repeat_n(0.0f32, self.net_cfg.action_dim));
         }
         let t = Tensor::<B, 1>::from_floats(flat.as_slice(), &self.device)
             .reshape([n, self.net_cfg.obs_dim + self.net_cfg.action_dim]);
-        let q1 = self.q1.forward(t.clone()).into_data().to_vec::<f32>().expect("q f32");
-        let q2 = self.q2.forward(t).into_data().to_vec::<f32>().expect("q f32");
-        q1.iter().zip(q2.iter()).map(|(a, b)| (*a).min(*b)).collect()
+        let q1 = self
+            .q1
+            .forward(t.clone())
+            .into_data()
+            .to_vec::<f32>()
+            .expect("q f32");
+        let q2 = self
+            .q2
+            .forward(t)
+            .into_data()
+            .to_vec::<f32>()
+            .expect("q f32");
+        q1.iter()
+            .zip(q2.iter())
+            .map(|(a, b)| (*a).min(*b))
+            .collect()
     }
 
     pub fn replay_push(&mut self, item: ReplayItem) {
@@ -358,7 +376,7 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
 
     /// Polyak-average the target networks towards the online networks.
     fn polyak_targets(&mut self) {
-        let tau = self.cfg.tau as f32;
+        let tau = self.cfg.tau;
         self.q1_target = polyak_critic(&self.q1_target, &self.q1, tau);
         self.q2_target = polyak_critic(&self.q2_target, &self.q2, tau);
         self.actor_target = polyak_actor(&self.actor_target, &self.actor, tau);
@@ -397,12 +415,11 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
         let obs = self.normalizer.normalize_batch(&obs_raw);
         let next_obs = self.normalizer.normalize_batch(&next_obs_raw);
 
-        let obs_t = Tensor::<B, 1>::from_floats(obs.as_slice(), &self.device)
-            .reshape([m, obs_dim]);
-        let next_obs_t = Tensor::<B, 1>::from_floats(next_obs.as_slice(), &self.device)
-            .reshape([m, obs_dim]);
-        let act_t = Tensor::<B, 1>::from_floats(act_flat.as_slice(), &self.device)
-            .reshape([m, act_dim]);
+        let obs_t = Tensor::<B, 1>::from_floats(obs.as_slice(), &self.device).reshape([m, obs_dim]);
+        let next_obs_t =
+            Tensor::<B, 1>::from_floats(next_obs.as_slice(), &self.device).reshape([m, obs_dim]);
+        let act_t =
+            Tensor::<B, 1>::from_floats(act_flat.as_slice(), &self.device).reshape([m, act_dim]);
         let rewards_t = Tensor::<B, 1>::from_floats(rewards.as_slice(), &self.device);
         let alive_t = Tensor::<B, 1>::from_floats(alive.as_slice(), &self.device);
 
@@ -410,9 +427,12 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
         // `a' = clamp(μ_target(s') + ε, ±c)` with `ε ~ N(0, action_noise_std)`
         // clipped to `±noise_clip·action_noise_std`. The smoothing breaks the
         // correlation between the critic's error and the actor's next action.
-        let noise_bound = (self.cfg.noise_clip * self.cfg.action_noise_std) as f32;
+        let noise_bound = self.cfg.noise_clip * self.cfg.action_noise_std;
         let a_target = self.actor_target.forward(next_obs_t.clone());
-        let mut a_next_v = a_target.into_data().to_vec::<f32>().expect("actor target f32");
+        let mut a_next_v = a_target
+            .into_data()
+            .to_vec::<f32>()
+            .expect("actor target f32");
         for i in 0..m {
             for d in 0..act_dim {
                 let noise: f32 = rand_distr::Normal::new(0.0, self.cfg.action_noise_std as f64)
@@ -423,8 +443,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
                 a_next_v[idx] = (a_next_v[idx] + clipped).clamp(-ACTION_CLAMP, ACTION_CLAMP);
             }
         }
-        let a_next_t = Tensor::<B, 1>::from_floats(a_next_v.as_slice(), &self.device)
-            .reshape([m, act_dim]);
+        let a_next_t =
+            Tensor::<B, 1>::from_floats(a_next_v.as_slice(), &self.device).reshape([m, act_dim]);
 
         let next_input = Tensor::cat(vec![next_obs_t.clone(), a_next_t], 1);
         let q1_next = self.q1_target.forward(next_input.clone());
@@ -438,20 +458,24 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
         let loss1 = (preds1 - targets.clone()).powf_scalar(2.0).mean();
         let grads1 = loss1.backward();
         let grads1_params = GradientsParams::from_grads(grads1, &self.q1);
-        self.q1 = self.critic_opt.step(self.cfg.lr as f64, self.q1.clone(), grads1_params);
+        self.q1 = self
+            .critic_opt
+            .step(self.cfg.lr as f64, self.q1.clone(), grads1_params);
 
         let preds2 = self.q2.forward(q_input.clone());
         let loss2 = (preds2 - targets.clone()).powf_scalar(2.0).mean();
         let grads2 = loss2.backward();
         let grads2_params = GradientsParams::from_grads(grads2, &self.q2);
-        self.q2 = self.critic_opt.step(self.cfg.lr as f64, self.q2.clone(), grads2_params);
+        self.q2 = self
+            .critic_opt
+            .step(self.cfg.lr as f64, self.q2.clone(), grads2_params);
 
         // ---- Delayed actor update ----
         // The actor's action must stay attached to the graph: the policy
         // gradient is `∂Q/∂a · ∂a/∂θ`, so a host round-trip would freeze
         // the actor forever.
-        let policy_loss_scalar: f32;
-        if self.update_counter % self.cfg.policy_delay == 0 {
+
+        let policy_loss_scalar: f32 = if self.update_counter.is_multiple_of(self.cfg.policy_delay) {
             let a_pred = self.actor.forward(obs_t.clone());
             let pi_input = Tensor::cat(vec![obs_t.clone(), a_pred], 1);
             // TD3 convention: the actor is updated through Q1 only.
@@ -459,11 +483,16 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
             let actor_loss = q1_pi.mul_scalar(-1.0).mean();
             let grads_a = actor_loss.backward();
             let grads_a_params = GradientsParams::from_grads(grads_a, &self.actor);
-            self.actor = self.actor_opt.step(self.cfg.lr as f64, self.actor.clone(), grads_a_params);
-            policy_loss_scalar = actor_loss.into_data().to_vec::<f32>().expect("actor loss f32")[0];
+            self.actor =
+                self.actor_opt
+                    .step(self.cfg.lr as f64, self.actor.clone(), grads_a_params);
+            actor_loss
+                .into_data()
+                .to_vec::<f32>()
+                .expect("actor loss f32")[0]
         } else {
-            policy_loss_scalar = 0.0; // no actor update this step
-        }
+            0.0 // no actor update this step
+        };
 
         // ---- Target networks ----
         self.polyak_targets();
@@ -484,22 +513,50 @@ impl<B: AutodiffBackend<FloatElem = f32>> Td3Agent<B> {
     pub fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
         self.actor.clone().save_file(dir.join("actor"), &recorder)?;
-        self.actor_target.clone().save_file(dir.join("actor_target"), &recorder)?;
+        self.actor_target
+            .clone()
+            .save_file(dir.join("actor_target"), &recorder)?;
         self.q1.clone().save_file(dir.join("q1"), &recorder)?;
         self.q2.clone().save_file(dir.join("q2"), &recorder)?;
-        self.q1_target.clone().save_file(dir.join("q1_target"), &recorder)?;
-        self.q2_target.clone().save_file(dir.join("q2_target"), &recorder)?;
+        self.q1_target
+            .clone()
+            .save_file(dir.join("q1_target"), &recorder)?;
+        self.q2_target
+            .clone()
+            .save_file(dir.join("q2_target"), &recorder)?;
         Ok(())
     }
 
-    pub fn load_weights(&mut self, dir: &Path, device: &B::Device) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn load_weights(
+        &mut self,
+        dir: &Path,
+        device: &B::Device,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
-        self.actor = self.actor.clone().load_file(dir.join("actor"), &recorder, device)?;
-        self.actor_target = self.actor_target.clone().load_file(dir.join("actor_target"), &recorder, device)?;
-        self.q1 = self.q1.clone().load_file(dir.join("q1"), &recorder, device)?;
-        self.q2 = self.q2.clone().load_file(dir.join("q2"), &recorder, device)?;
-        self.q1_target = self.q1_target.clone().load_file(dir.join("q1_target"), &recorder, device)?;
-        self.q2_target = self.q2_target.clone().load_file(dir.join("q2_target"), &recorder, device)?;
+        self.actor = self
+            .actor
+            .clone()
+            .load_file(dir.join("actor"), &recorder, device)?;
+        self.actor_target =
+            self.actor_target
+                .clone()
+                .load_file(dir.join("actor_target"), &recorder, device)?;
+        self.q1 = self
+            .q1
+            .clone()
+            .load_file(dir.join("q1"), &recorder, device)?;
+        self.q2 = self
+            .q2
+            .clone()
+            .load_file(dir.join("q2"), &recorder, device)?;
+        self.q1_target =
+            self.q1_target
+                .clone()
+                .load_file(dir.join("q1_target"), &recorder, device)?;
+        self.q2_target =
+            self.q2_target
+                .clone()
+                .load_file(dir.join("q2_target"), &recorder, device)?;
         Ok(())
     }
 }
@@ -554,7 +611,11 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for Td3Agent<B> {
     fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         self.save_weights(dir)
     }
-    fn load_weights(&mut self, dir: &Path, device: &B::Device) -> Result<(), Box<dyn std::error::Error>> {
+    fn load_weights(
+        &mut self,
+        dir: &Path,
+        device: &B::Device,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         self.load_weights(dir, device)
     }
 }
@@ -562,8 +623,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for Td3Agent<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::algo::{AlgoSpec, make_algorithm, ALGO_TD3};
-    use crate::backend::{Cpu, cpu_device};
+    use crate::algo::{make_algorithm, AlgoSpec, ALGO_TD3};
+    use crate::backend::{cpu_device, Cpu};
     use crate::buffer::Transition;
     use crate::net::NetConfig;
 
@@ -585,10 +646,7 @@ mod tests {
         assert_eq!(action.len(), 4);
         assert!(lp.is_finite());
         for &x in &action {
-            assert!(
-                x.abs() <= 1.0,
-                "action out of tanh bound: {x}"
-            );
+            assert!(x.abs() <= 1.0, "action out of tanh bound: {x}");
         }
     }
 
@@ -598,7 +656,10 @@ mod tests {
         let action = a.deterministic_action(&[0.1, -0.2, 0.3, 0.4]);
         assert_eq!(action.len(), 4);
         for &x in &action {
-            assert!(x.abs() <= 1.0, "deterministic action out of tanh bound: {x}");
+            assert!(
+                x.abs() <= 1.0,
+                "deterministic action out of tanh bound: {x}"
+            );
         }
     }
 
@@ -639,7 +700,9 @@ mod tests {
             log_std_init: -0.5,
         };
         let mut algo: Box<dyn Algorithm<Cpu>> = make_algorithm(
-            &AlgoSpec::Td3 { config: Td3Config::default() },
+            &AlgoSpec::Td3 {
+                config: Td3Config::default(),
+            },
             &ncfg,
             1,
             &device,
@@ -740,10 +803,7 @@ mod tests {
         let target_after = param_vec(&a.q1_target.trunk.weight);
         let online_after = param_vec(&a.q1.trunk.weight);
 
-        assert_ne!(
-            target_before, target_after,
-            "TD3 target critic never moved"
-        );
+        assert_ne!(target_before, target_after, "TD3 target critic never moved");
         assert_ne!(
             online_after, target_after,
             "TD3 target critic was hard-synced; spec requires Polyak averaging with tau"
@@ -775,6 +835,10 @@ mod tests {
             next_obs: vec![0.3; 4],
         };
         Algorithm::observe_transition(&mut a, &t);
-        assert_eq!(a.replay_len(), 1, "TD3 replay did not receive the transition");
+        assert_eq!(
+            a.replay_len(),
+            1,
+            "TD3 replay did not receive the transition"
+        );
     }
 }

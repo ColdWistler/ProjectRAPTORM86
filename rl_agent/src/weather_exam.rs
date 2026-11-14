@@ -14,11 +14,10 @@
 //! No new physics is added; weather scenes pass through the existing
 //! [`MissionEnvironment`] via `EnvConfig.weather_config`.
 
-use serde::{Serialize, Deserialize};
 use flight_core::{
-    MissionConfig, MissionEnvironment, MissionPhase, MissionScenario, WeatherConfig,
-    WeatherPreset,
+    MissionConfig, MissionEnvironment, MissionPhase, MissionScenario, WeatherConfig, WeatherPreset,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Number of weather exam episodes (2 per preset × 5 presets = 10).
@@ -62,9 +61,8 @@ pub fn weather_scenarios() -> Vec<WeatherExamEntry> {
             let dist = if cycle == 0 { 1200.0 } else { 1800.0 };
             let alt = if cycle == 0 { 900.0 } else { 1100.0 };
             let label = format!("weather_{:?}_{}", preset, cycle);
-            let seed = (
-                label.bytes().map(|b| b as u64).sum::<u64>() % 10_000
-            ) + (preset_idx as u64 * 1_000 + 7);
+            let seed = (label.bytes().map(|b| b as u64).sum::<u64>() % 10_000)
+                + (preset_idx as u64 * 1_000 + 7);
             entries.push(WeatherExamEntry {
                 label,
                 scenario: MissionScenario {
@@ -160,7 +158,8 @@ pub fn run_weather_episode(
     let success = env.phase() == MissionPhase::Done
         || terminated == flight_core::MissionTermination::CapturedAndReturned;
     let captured = terminated == flight_core::MissionTermination::CapturedAndReturned
-        || env.phase() == MissionPhase::Return || env.phase() == MissionPhase::Done;
+        || env.phase() == MissionPhase::Return
+        || env.phase() == MissionPhase::Done;
     let crash = matches!(
         terminated,
         flight_core::MissionTermination::GroundImpact
@@ -218,22 +217,18 @@ pub fn wilson_interval(successes: usize, n: usize, z: f64) -> (f64, f64) {
     let p = successes as f64 / n as f64;
     let denom = 1.0 + z * z / n as f64;
     let centre = (p + z * z / (2.0 * n as f64)) / denom;
-    let delta = z
-        * (p * (1.0 - p) / n as f64 + z * z / (4.0 * n as f64 * n as f64)).sqrt()
-        / denom;
+    let delta = z * (p * (1.0 - p) / n as f64 + z * z / (4.0 * n as f64 * n as f64)).sqrt() / denom;
     ((centre - delta).max(0.0), (centre + delta).min(1.0))
 }
 
 /// Build a [`WeatherExamSummary`] from a vector of per-episode results.
-pub fn build_summary(
-    results: &[(String, bool, bool, bool, String)],
-) -> WeatherExamSummary {
+pub fn build_summary(results: &[(String, bool, bool, bool, String)]) -> WeatherExamSummary {
     let mut preset_stats: BTreeMap<String, Vec<(bool, bool, bool)>> = BTreeMap::new();
     for (label, success, captured, crash, _termination) in results {
         // Extract preset key from label: `w01_Clear` etc.
         let preset_key = label
             .split('_')
-            .last()
+            .next_back()
             .unwrap_or("unknown")
             .to_string();
         preset_stats
@@ -270,9 +265,21 @@ pub fn build_summary(
                 successes,
                 captures,
                 crashes,
-                success_rate: if n > 0 { successes as f64 / n as f64 } else { 0.0 },
-                capture_rate: if n > 0 { captures as f64 / n as f64 } else { 0.0 },
-                crash_rate: if n > 0 { crashes as f64 / n as f64 } else { 0.0 },
+                success_rate: if n > 0 {
+                    successes as f64 / n as f64
+                } else {
+                    0.0
+                },
+                capture_rate: if n > 0 {
+                    captures as f64 / n as f64
+                } else {
+                    0.0
+                },
+                crash_rate: if n > 0 {
+                    crashes as f64 / n as f64
+                } else {
+                    0.0
+                },
                 success_ci_low: s_lo,
                 success_ci_high: s_hi,
                 capture_ci_low: c_lo,
@@ -292,11 +299,23 @@ pub fn build_summary(
             successes: total_successes,
             captures: total_captures,
             crashes: total_crashes,
-            success_rate: if total_n > 0 { total_successes as f64 / total_n as f64 } else { 0.0 },
+            success_rate: if total_n > 0 {
+                total_successes as f64 / total_n as f64
+            } else {
+                0.0
+            },
             success_ci_low: s_lo,
             success_ci_high: s_hi,
-            capture_rate: if total_n > 0 { total_captures as f64 / total_n as f64 } else { 0.0 },
-            crash_rate: if total_n > 0 { total_crashes as f64 / total_n as f64 } else { 0.0 },
+            capture_rate: if total_n > 0 {
+                total_captures as f64 / total_n as f64
+            } else {
+                0.0
+            },
+            crash_rate: if total_n > 0 {
+                total_crashes as f64 / total_n as f64
+            } else {
+                0.0
+            },
         },
     }
 }
@@ -338,8 +357,20 @@ mod tests {
     #[test]
     fn build_summary_aggregates_correctly() {
         let results = vec![
-            ("w01_Clear".into(), true, true, false, "CapturedAndReturned".into()),
-            ("w02_Clear".into(), false, false, true, "GroundImpact".into()),
+            (
+                "w01_Clear".into(),
+                true,
+                true,
+                false,
+                "CapturedAndReturned".into(),
+            ),
+            (
+                "w02_Clear".into(),
+                false,
+                false,
+                true,
+                "GroundImpact".into(),
+            ),
         ];
         let summary = build_summary(&results);
         assert_eq!(summary.overall.n, 2);
@@ -351,6 +382,6 @@ mod tests {
     fn weather_config_preset_roundtrip() {
         let cfg = WeatherConfig::from_preset(WeatherPreset::Clear, 42);
         assert_eq!(cfg.seed, 42);
-        assert!(cfg.deterministic == false); // default recipe
+        assert!(!cfg.deterministic); // default recipe
     }
 }

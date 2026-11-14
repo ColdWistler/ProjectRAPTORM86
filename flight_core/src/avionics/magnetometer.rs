@@ -131,18 +131,9 @@ impl AvionicsComponent for MagnetometerSensor {
         let b_body = ned_to_body(b_earth, bus.true_quat);
 
         // Add hard-iron offset + noise
-        bus.mag_field_body.x = self.mag_x.process(
-            b_body.x + self.config.hard_iron[0],
-            dt,
-        );
-        bus.mag_field_body.y = self.mag_y.process(
-            b_body.y + self.config.hard_iron[1],
-            dt,
-        );
-        bus.mag_field_body.z = self.mag_z.process(
-            b_body.z + self.config.hard_iron[2],
-            dt,
-        );
+        bus.mag_field_body.x = self.mag_x.process(b_body.x + self.config.hard_iron[0], dt);
+        bus.mag_field_body.y = self.mag_y.process(b_body.y + self.config.hard_iron[1], dt);
+        bus.mag_field_body.z = self.mag_z.process(b_body.z + self.config.hard_iron[2], dt);
 
         self.last_sample_time = bus.sim_time;
         bus.mag_sample_time = bus.sim_time;

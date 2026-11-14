@@ -136,6 +136,8 @@ pub fn standard_stack(dt: f64) -> AvionicsSystem {
         actuator::ServoConfig::default(),
     )));
     sys.add_component(Box::new(esc::Esc::new(esc::EscConfig::default())));
-    sys.add_component(Box::new(battery::Battery::new(battery::BatteryConfig::default())));
+    sys.add_component(Box::new(battery::Battery::new(
+        battery::BatteryConfig::default(),
+    )));
     sys
 }

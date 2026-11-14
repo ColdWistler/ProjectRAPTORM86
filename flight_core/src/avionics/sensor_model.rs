@@ -132,13 +132,14 @@ pub struct SensorModel {
 impl SensorModel {
     /// Create a new sensor model from configuration.
     pub fn new(config: SensorConfig) -> Self {
-        let (quant_step, _quant_divisions) = if config.quantization_bits > 0 && config.quantization_bits < 64 {
-            let divisions = (1u64 << config.quantization_bits) as f64;
-            let step = (config.quantize_max - config.quantize_min) / divisions;
-            (step, divisions)
-        } else {
-            (0.0, 0.0)
-        };
+        let (quant_step, _quant_divisions) =
+            if config.quantization_bits > 0 && config.quantization_bits < 64 {
+                let divisions = (1u64 << config.quantization_bits) as f64;
+                let step = (config.quantize_max - config.quantize_min) / divisions;
+                (step, divisions)
+            } else {
+                (0.0, 0.0)
+            };
 
         Self {
             config,
@@ -314,10 +315,7 @@ mod tests {
             sum += s.process(5.0, 0.001);
         }
         let mean = sum / n as f64;
-        assert!(
-            (mean - 5.0).abs() < 0.1,
-            "mean should be ~5.0, got {mean}"
-        );
+        assert!((mean - 5.0).abs() < 0.1, "mean should be ~5.0, got {mean}");
     }
 
     #[test]
@@ -406,10 +404,7 @@ mod tests {
             last = s.process(10.0, dt);
         }
         // After 1s with τ=0.1, should be very close to 10
-        assert!(
-            last > 9.9,
-            "lag should smooth to ~10 after 1s, got {last}"
-        );
+        assert!(last > 9.9, "lag should smooth to ~10 after 1s, got {last}");
 
         // Reset and step back to 0
         s.reset();
@@ -474,7 +469,10 @@ mod tests {
         for _ in 0..100 {
             let va = a.process(10.0, 0.001);
             let vb = b.process(10.0, 0.001);
-            assert!((va - vb).abs() < 1e-9, "same seed should produce same output");
+            assert!(
+                (va - vb).abs() < 1e-9,
+                "same seed should produce same output"
+            );
         }
     }
 }

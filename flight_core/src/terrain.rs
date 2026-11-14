@@ -61,7 +61,14 @@ impl TerrainGrid {
     /// Build a grid. `heights` must be exactly `nx * nz` (row-major, `j·nx + i`).
     /// Returns the grid; invalid sizes/spacing fall back to a safe 1x1 flat
     /// grid instead of panicking so bad configs can't crash production.
-    pub fn new(north0: f64, east0: f64, spacing: f64, nx: usize, nz: usize, heights: Vec<f64>) -> Self {
+    pub fn new(
+        north0: f64,
+        east0: f64,
+        spacing: f64,
+        nx: usize,
+        nz: usize,
+        heights: Vec<f64>,
+    ) -> Self {
         assert_eq!(
             heights.len(),
             nx * nz,
@@ -100,7 +107,8 @@ impl TerrainGrid {
         }
         if self.nx == 1 && self.nz == 1 {
             return self.heights[0];
-        }        let fx = (north - self.north0) / self.spacing.max(1e-9);
+        }
+        let fx = (north - self.north0) / self.spacing.max(1e-9);
         let fz = (east - self.east0) / self.spacing.max(1e-9);
         let i = fx.floor().clamp(0.0, (self.nx as f64) - 1.0) as usize;
         let j = fz.floor().clamp(0.0, (self.nz as f64) - 1.0) as usize;
@@ -124,7 +132,8 @@ impl TerrainGrid {
     pub fn gradient(&self, north: f64, east: f64) -> Vector2<f64> {
         if self.nx < 3 || self.nz < 3 {
             return Vector2::zeros();
-        }        let fx = (north - self.north0) / self.spacing.max(1e-9);
+        }
+        let fx = (north - self.north0) / self.spacing.max(1e-9);
         let fz = (east - self.east0) / self.spacing.max(1e-9);
         let i = fx.clamp(1.0, (self.nx as f64) - 2.0) as usize;
         let j = fz.clamp(1.0, (self.nz as f64) - 2.0) as usize;
@@ -166,7 +175,14 @@ impl Terrain {
     }
 
     /// Build a terrain from a sampled grid heightfield.
-    pub fn from_grid(north0: f64, east0: f64, spacing: f64, nx: usize, nz: usize, heights: Vec<f64>) -> Self {
+    pub fn from_grid(
+        north0: f64,
+        east0: f64,
+        spacing: f64,
+        nx: usize,
+        nz: usize,
+        heights: Vec<f64>,
+    ) -> Self {
         Self {
             hills: Vec::new(),
             grid: Some(TerrainGrid::new(north0, east0, spacing, nx, nz, heights)),
@@ -318,7 +334,10 @@ mod tests {
         assert!((t.height(100.0, 100.0) - 200.0).abs() < 1e-9, "high cell");
         assert!((t.height(0.0, 0.0) - 0.0).abs() < 1e-9, "corner cell");
         // Between them: x=50, y=50 → 0.25·200 = 50.
-        assert!((t.height(50.0, 50.0) - 50.0).abs() < 1e-9, "bilinear midpoint");
+        assert!(
+            (t.height(50.0, 50.0) - 50.0).abs() < 1e-9,
+            "bilinear midpoint"
+        );
         // Out-of-range clamps to the edge value.
         assert!((t.height(5000.0, 5000.0) - 0.0).abs() < 1e-9);
     }
@@ -334,7 +353,11 @@ mod tests {
         }
         let t = Terrain::from_grid(0.0, 0.0, 100.0, 3, 3, heights);
         let g = t.gradient(100.0, 100.0);
-        assert!((g.x - 0.1).abs() < 1e-9, "dh/dnorth = 20m/200m, got {}", g.x);
+        assert!(
+            (g.x - 0.1).abs() < 1e-9,
+            "dh/dnorth = 20m/200m, got {}",
+            g.x
+        );
         assert!(g.y.abs() < 1e-9, "dh/deast should be 0");
     }
 }

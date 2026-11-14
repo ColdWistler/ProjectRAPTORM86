@@ -33,17 +33,9 @@ pub mod terrain;
 pub mod weather;
 pub mod wind;
 
-#[cfg(any(
-    feature = "imu",
-    feature = "gps",
-    feature = "baro",
-    feature = "magnetometer",
-    feature = "airspeed",
-    feature = "servo",
-    feature = "esc",
-    feature = "battery",
-    feature = "flight_controller",
-))]
+// The module itself is always available: the bus/traits are engine-level
+// types (e.g. `FlightFrame::capture` takes an `AvionicsBus`), while each
+// hardware component is still gated behind its own Cargo feature.
 pub mod avionics;
 
 #[cfg(feature = "full-avionics")]
@@ -56,14 +48,14 @@ pub use config::{AircraftConfig, MorphingWingConfig, Propulsion, SkyhookConfig, 
 pub use env::{
     AvionicsAction, AvionicsEnvStep, AvionicsEnvironment, AvionicsObservation, AVIONICS_OBS_DIM,
 };
+pub use env::{ControlAction, EnvConfig, EnvStep, Environment, Observation};
+pub use frame::FlightFrame;
 #[cfg(feature = "full-avionics")]
 pub use mission::{
-    sample_pickup, stall_speed, MissionConfig, MissionEnvironment, MissionContext, MissionFeatures,
+    sample_pickup, stall_speed, MissionConfig, MissionContext, MissionEnvironment, MissionFeatures,
     MissionPhase, MissionReset, MissionScenario, MissionSignals, MissionStep, MissionTermination,
     MISSION_FEATURE_DIM,
 };
-pub use env::{ControlAction, EnvConfig, EnvStep, Environment, Observation};
-pub use frame::FlightFrame;
 pub use nalgebra;
 pub use simulator::Simulator;
 pub use state::AircraftState;

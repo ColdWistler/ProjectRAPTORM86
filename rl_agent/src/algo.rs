@@ -17,13 +17,13 @@
 //!    (`rl_agent --algo <id>` in `main.rs`) and the Godot menu dropdown
 //!    (`ALGORITHMS` in `godot/scripts/rl_trainer.gd`).
 
+use crate::a2c::{A2cAgent, A2cConfig};
 use crate::buffer::Transition;
+use crate::d3qn::{D3qnAgent, D3qnConfig};
 use crate::net::NetConfig;
 use crate::normalize::RunningNormalizer;
 use crate::ppo::{PpoAgent, PpoConfig};
-use crate::a2c::{A2cAgent, A2cConfig};
-use crate::d3qn::{D3qnConfig, D3qnAgent};
-use crate::sac::{SacConfig, SacAgent};
+use crate::sac::{SacAgent, SacConfig};
 use crate::td3::{Td3Agent, Td3Config};
 use burn::tensor::backend::AutodiffBackend;
 use serde::{Deserialize, Serialize};
@@ -104,10 +104,18 @@ impl AlgoSpec {
             ALGO_PPO => Ok(AlgoSpec::Ppo {
                 config: PpoConfig::default(),
             }),
-            ALGO_A2C => Ok(AlgoSpec::A2c { config: A2cConfig::default() }),
-            ALGO_D3QN => Ok(AlgoSpec::D3qn { config: D3qnConfig::default() }),
-            ALGO_SAC => Ok(AlgoSpec::Sac { config: SacConfig::default() }),
-            ALGO_TD3 => Ok(AlgoSpec::Td3 { config: Td3Config::default() }),
+            ALGO_A2C => Ok(AlgoSpec::A2c {
+                config: A2cConfig::default(),
+            }),
+            ALGO_D3QN => Ok(AlgoSpec::D3qn {
+                config: D3qnConfig::default(),
+            }),
+            ALGO_SAC => Ok(AlgoSpec::Sac {
+                config: SacConfig::default(),
+            }),
+            ALGO_TD3 => Ok(AlgoSpec::Td3 {
+                config: Td3Config::default(),
+            }),
             other => Err(format!(
                 "unknown algorithm `{other}` (registered: {})",
                 ALGORITHM_IDS.join(", ")
@@ -269,22 +277,15 @@ mod tests {
         let json = spec.to_json().expect("serialize");
         let back = AlgoSpec::from_json(&json).expect("deserialize");
         assert_eq!(back.id(), ALGO_PPO);
-        match back {
-            AlgoSpec::Ppo { config } => assert_eq!(config.lr, PpoConfig::default().lr),
-            _ => (),
+        if let AlgoSpec::Ppo { config } = back {
+            assert_eq!(config.lr, PpoConfig::default().lr)
         }
     }
 
     #[test]
     fn from_id_resolves_registered_algorithms() {
-        assert_eq!(
-            AlgoSpec::from_id(ALGO_PPO).expect("ppo").id(),
-            ALGO_PPO
-        );
-        assert_eq!(
-            AlgoSpec::from_id(ALGO_A2C).expect("a2c").id(),
-            ALGO_A2C
-        );
+        assert_eq!(AlgoSpec::from_id(ALGO_PPO).expect("ppo").id(), ALGO_PPO);
+        assert_eq!(AlgoSpec::from_id(ALGO_A2C).expect("a2c").id(), ALGO_A2C);
         assert!(AlgoSpec::from_id("dqn").is_err());
         assert!(AlgoSpec::from_id("a2c_beta").is_err());
     }
@@ -312,7 +313,9 @@ mod tests {
     #[test]
     fn d3qn_spec_serde_round_trip() {
         use crate::d3qn::D3qnConfig;
-        let spec = AlgoSpec::D3qn { config: D3qnConfig::default() };
+        let spec = AlgoSpec::D3qn {
+            config: D3qnConfig::default(),
+        };
         let json = spec.to_json().expect("serialize");
         let back = AlgoSpec::from_json(&json).expect("deserialize");
         assert_eq!(back.id(), ALGO_D3QN);
@@ -330,7 +333,9 @@ mod tests {
     #[test]
     fn td3_spec_serde_round_trip() {
         use crate::td3::Td3Config;
-        let spec = AlgoSpec::Td3 { config: Td3Config::default() };
+        let spec = AlgoSpec::Td3 {
+            config: Td3Config::default(),
+        };
         let json = spec.to_json().expect("serialize");
         let back = AlgoSpec::from_json(&json).expect("deserialize");
         assert_eq!(back.id(), ALGO_TD3);
@@ -351,7 +356,9 @@ mod tests {
             log_std_init: -0.5,
         };
         let mut algo: Box<dyn Algorithm<Cpu>> = make_algorithm(
-            &AlgoSpec::Td3 { config: Td3Config::default() },
+            &AlgoSpec::Td3 {
+                config: Td3Config::default(),
+            },
             &ncfg,
             1,
             &device,

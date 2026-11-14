@@ -148,24 +148,24 @@ impl AvionicsComponent for GpsSensor {
         }
 
         // Position: true NED + noise
-        bus.gps_position_ned.x = self
-            .pos_noise_x
-            .process(bus.true_position_ned.x, dt);
-        bus.gps_position_ned.y = self
-            .pos_noise_y
-            .process(bus.true_position_ned.y, dt);
-        bus.gps_position_ned.z = self
-            .pos_noise_z
-            .process(bus.true_position_ned.z, dt);
+        bus.gps_position_ned.x = self.pos_noise_x.process(bus.true_position_ned.x, dt);
+        bus.gps_position_ned.y = self.pos_noise_y.process(bus.true_position_ned.y, dt);
+        bus.gps_position_ned.z = self.pos_noise_z.process(bus.true_position_ned.z, dt);
 
         // Velocity: body-frame velocity rotated to NED + noise.
         // quat_to_dcm returns the Earth->body DCM, so transpose it
         // (body->Earth) for the body-to-NED velocity transform.
         let (d00, d01, d02, d10, d11, d12, d20, d21, d22) = quat_to_dcm(bus.true_quat);
         let v_ned = Vector3::new(
-            d00 * bus.true_velocity_body.x + d10 * bus.true_velocity_body.y + d20 * bus.true_velocity_body.z,
-            d01 * bus.true_velocity_body.x + d11 * bus.true_velocity_body.y + d21 * bus.true_velocity_body.z,
-            d02 * bus.true_velocity_body.x + d12 * bus.true_velocity_body.y + d22 * bus.true_velocity_body.z,
+            d00 * bus.true_velocity_body.x
+                + d10 * bus.true_velocity_body.y
+                + d20 * bus.true_velocity_body.z,
+            d01 * bus.true_velocity_body.x
+                + d11 * bus.true_velocity_body.y
+                + d21 * bus.true_velocity_body.z,
+            d02 * bus.true_velocity_body.x
+                + d12 * bus.true_velocity_body.y
+                + d22 * bus.true_velocity_body.z,
         );
 
         bus.gps_velocity_ned.x = self.vel_noise_x.process(v_ned.x, dt);
@@ -264,12 +264,18 @@ mod tests {
         bus.true_position_ned = Vector3::new(200.0, 0.0, 0.0);
         bus.sim_time = 0.050;
         gps.step(&mut bus, 0.001);
-        assert!((bus.gps_position_ned.x - 100.0).abs() < 1e-9, "should not update at 50ms");
+        assert!(
+            (bus.gps_position_ned.x - 100.0).abs() < 1e-9,
+            "should not update at 50ms"
+        );
 
         // t=101ms: should update
         bus.sim_time = 0.101;
         gps.step(&mut bus, 0.001);
-        assert!((bus.gps_position_ned.x - 200.0).abs() < 1e-9, "should update at 101ms");
+        assert!(
+            (bus.gps_position_ned.x - 200.0).abs() < 1e-9,
+            "should update at 101ms"
+        );
     }
 
     #[test]

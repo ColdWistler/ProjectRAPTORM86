@@ -29,9 +29,24 @@ fn mission_training_run_completes_and_writes_a_32_channel_checkpoint() {
     let _ = std::fs::remove_dir_all(&dir);
     let out = Command::new(bin())
         .args([
-            "--mode", "train", "--mission", "mission", "--algo", "ppo",
-            "--backend", "cpu", "--iterations", "1", "--rollout", "64",
-            "--env-max-steps", "64", "--seed", "42", "--telemetry", "off",
+            "--mode",
+            "train",
+            "--mission",
+            "mission",
+            "--algo",
+            "ppo",
+            "--backend",
+            "cpu",
+            "--iterations",
+            "1",
+            "--rollout",
+            "64",
+            "--env-max-steps",
+            "64",
+            "--seed",
+            "42",
+            "--telemetry",
+            "off",
             "--config",
         ])
         .arg(mission_config())
@@ -55,16 +70,28 @@ fn mission_training_run_completes_and_writes_a_32_channel_checkpoint() {
 
 #[test]
 fn mission_training_telemetry_records_capture_counters() {
-    let dir = std::env::temp_dir().join(format!(
-        "raptor-mission-telemetry-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("raptor-mission-telemetry-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out = Command::new(bin())
         .args([
-            "--mode", "train", "--mission", "mission", "--algo", "ppo",
-            "--backend", "cpu", "--iterations", "1", "--rollout", "64",
-            "--env-max-steps", "64", "--seed", "42", "--telemetry", "on",
+            "--mode",
+            "train",
+            "--mission",
+            "mission",
+            "--algo",
+            "ppo",
+            "--backend",
+            "cpu",
+            "--iterations",
+            "1",
+            "--rollout",
+            "64",
+            "--env-max-steps",
+            "64",
+            "--seed",
+            "42",
+            "--telemetry",
+            "on",
             "--run-dir",
         ])
         .arg(&dir)
@@ -98,7 +125,10 @@ fn mission_training_telemetry_records_capture_counters() {
         "mission_successes",
         "mean_phase_steps",
     ] {
-        assert!(line.get(key).is_some(), "mission record is missing `{key}`: {line}");
+        assert!(
+            line.get(key).is_some(),
+            "mission record is missing `{key}`: {line}"
+        );
     }
     assert_eq!(
         line["mean_phase_steps"].as_array().map(Vec::len),

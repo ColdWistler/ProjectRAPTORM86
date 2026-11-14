@@ -90,10 +90,7 @@ impl ExpertCard {
     /// experts. The observation width in `net.json` is the ground truth, so
     /// the contract and mask come from there. A malformed `expert.json` is an
     /// error rather than a panic.
-    pub fn from_checkpoint(
-        dir: &str,
-        algo_id: &str,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn from_checkpoint(dir: &str, algo_id: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let expert_path = std::path::Path::new(dir).join("expert.json");
         if expert_path.exists() {
             let content = std::fs::read_to_string(&expert_path)?;
@@ -332,7 +329,11 @@ impl HeuristicPolicy {
     /// Read one observation channel, mapping non-finite values to zero.
     fn read(obs: &[f32], index: usize) -> f64 {
         let v = obs.get(index).copied().unwrap_or(0.0) as f64;
-        if v.is_finite() { v } else { 0.0 }
+        if v.is_finite() {
+            v
+        } else {
+            0.0
+        }
     }
 }
 
@@ -392,8 +393,7 @@ impl Policy for HeuristicPolicy {
                 if distance_m < self.cfg.approach_distance_m {
                     let span = (self.cfg.approach_distance_m - self.cfg.capture_radius_m).max(1.0);
                     let ramp = ((distance_m - self.cfg.capture_radius_m) / span).clamp(0.0, 1.0);
-                    self.cfg.capture_speed
-                        + (self.cfg.cruise_speed - self.cfg.capture_speed) * ramp
+                    self.cfg.capture_speed + (self.cfg.cruise_speed - self.cfg.capture_speed) * ramp
                 } else {
                     self.cfg.cruise_speed
                 }
@@ -405,13 +405,12 @@ impl Policy for HeuristicPolicy {
         // at the pickup altitude, so the aircraft captures clear of it. When
         // the home altitude is already clear of the cable the capture happens
         // at the home altitude and the return leg needs no altitude change.
-        let capture_altitude = if (home_altitude - pickup_altitude).abs()
-            <= self.cfg.pickup_vertical_tolerance_m
-        {
-            pickup_altitude + self.cfg.capture_altitude_margin
-        } else {
-            home_altitude
-        };
+        let capture_altitude =
+            if (home_altitude - pickup_altitude).abs() <= self.cfg.pickup_vertical_tolerance_m {
+                pickup_altitude + self.cfg.capture_altitude_margin
+            } else {
+                home_altitude
+            };
         let altitude_target = if return_leg {
             home_altitude
         } else {
@@ -511,7 +510,11 @@ where
         normalizer: RunningNormalizer,
         card: ExpertCard,
     ) -> Self {
-        Self { algorithm, normalizer, card }
+        Self {
+            algorithm,
+            normalizer,
+            card,
+        }
     }
 }
 
@@ -585,8 +588,12 @@ mod tests {
     #[test]
     fn heuristic_actions_stay_in_bounds() {
         let mut p = HeuristicPolicy::new(55.0, 11.5, 10.0);
-        let ctx = PolicyContext { phase: MissionPhase::Outbound, step: 0, captured: false,
-            features: None };
+        let ctx = PolicyContext {
+            phase: MissionPhase::Outbound,
+            step: 0,
+            captured: false,
+            features: None,
+        };
         for bearing in [-3.0, -0.5, 0.0, 0.5, 3.0] {
             let a = p.act(&obs_with(bearing, 55.0), &ctx);
             assert_eq!(a.len(), 4);
@@ -600,8 +607,12 @@ mod tests {
     #[test]
     fn heuristic_rolls_toward_a_target_on_the_right() {
         let mut p = HeuristicPolicy::new(55.0, 11.5, 10.0);
-        let ctx = PolicyContext { phase: MissionPhase::Outbound, step: 0, captured: false,
-            features: None };
+        let ctx = PolicyContext {
+            phase: MissionPhase::Outbound,
+            step: 0,
+            captured: false,
+            features: None,
+        };
         let a = p.act(&obs_with(0.5, 55.0), &ctx);
         assert!(a[0] > 0.0);
     }
@@ -609,10 +620,18 @@ mod tests {
     #[test]
     fn heuristic_bleeds_throttle_in_capture_when_fast() {
         let mut p = HeuristicPolicy::new(55.0, 11.5, 10.0);
-        let fast = PolicyContext { phase: MissionPhase::Capture, step: 0, captured: false,
-            features: None };
-        let slow = PolicyContext { phase: MissionPhase::Capture, step: 0, captured: false,
-            features: None };
+        let fast = PolicyContext {
+            phase: MissionPhase::Capture,
+            step: 0,
+            captured: false,
+            features: None,
+        };
+        let slow = PolicyContext {
+            phase: MissionPhase::Capture,
+            step: 0,
+            captured: false,
+            features: None,
+        };
         let a_fast = p.act(&obs_with(0.0, 40.0), &fast);
         let a_slow = p.act(&obs_with(0.0, 11.5), &slow);
         assert!(a_fast[3] < a_slow[3]);
@@ -621,8 +640,12 @@ mod tests {
     #[test]
     fn heuristic_never_commands_nan_on_zero_airspeed() {
         let mut p = HeuristicPolicy::new(55.0, 11.5, 10.0);
-        let ctx = PolicyContext { phase: MissionPhase::Capture, step: 0, captured: false,
-            features: None };
+        let ctx = PolicyContext {
+            phase: MissionPhase::Capture,
+            step: 0,
+            captured: false,
+            features: None,
+        };
         let a = p.act(&obs_with(0.0, 0.0), &ctx);
         assert!(a.iter().all(|v| v.is_finite()));
     }
@@ -652,9 +675,13 @@ mod tests {
             notes: String::new(),
         };
         let mut p = RlPolicy::new(algo, normalizer, card);
-        let ctx = PolicyContext { phase: MissionPhase::Outbound, step: 0, captured: false,
-            features: None };
-        let a = p.act(&vec![0.0f32; MISSION_OBS_DIM], &ctx);
+        let ctx = PolicyContext {
+            phase: MissionPhase::Outbound,
+            step: 0,
+            captured: false,
+            features: None,
+        };
+        let a = p.act(&[0.0f32; MISSION_OBS_DIM], &ctx);
         assert_eq!(a.len(), crate::ACTION_DIM);
         assert!(a.iter().all(|v| v.is_finite()));
     }
@@ -668,7 +695,8 @@ mod tests {
             r#"{"obs_dim":32,"hidden":128,"action_dim":4,"log_std_init":-0.5}"#,
         )
         .unwrap();
-        let card = ExpertCard::from_checkpoint(dir.to_str().unwrap(), crate::algo::ALGO_PPO).unwrap();
+        let card =
+            ExpertCard::from_checkpoint(dir.to_str().unwrap(), crate::algo::ALGO_PPO).unwrap();
         assert_eq!(card.model, ModelKind::Ppo);
         assert_eq!(card.specialization, Specialization::Full);
         assert_eq!(card.contract, crate::contracts::MISSION_CONTRACT);

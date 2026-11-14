@@ -135,8 +135,14 @@ mod tests {
             });
         }
         assert_eq!(buf.len(), 4);
-        assert_eq!(buf.obs_flat(), vec![0.0, 1.0, 2.0, 1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 3.0, 4.0, 5.0]);
-        assert_eq!(buf.actions_flat(), vec![0.0, 0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
+        assert_eq!(
+            buf.obs_flat(),
+            vec![0.0, 1.0, 2.0, 1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 3.0, 4.0, 5.0]
+        );
+        assert_eq!(
+            buf.actions_flat(),
+            vec![0.0, 0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0]
+        );
         assert_eq!(buf.log_probs(), vec![0.0, 0.1, 0.2, 0.3]);
         assert_eq!(buf.rewards(), vec![1.0, 0.75, 0.5, 0.25]);
         assert_eq!(buf.terminated(), vec![false, false, false, true]);

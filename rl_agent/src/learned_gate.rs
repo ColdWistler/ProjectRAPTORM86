@@ -8,8 +8,8 @@
 //! synthetic exam, so the gate and its accuracy are reproducible.
 
 use flight_core::{MissionFeatures, MissionPhase, MISSION_FEATURE_DIM};
-use rand::{SeedableRng, Rng};
 use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 
 /// Seed for the synthetic exam. Fixed so every run sees the same samples.
 pub const EXAM_SEED: u64 = 2026;
@@ -47,9 +47,9 @@ pub fn idx_from_phase(p: MissionPhase) -> usize {
 /// Small MLP gate.
 pub struct GateMLP {
     w1: Vec<Vec<f32>>, // [13][32]
-    b1: Vec<f32>,       // [32]
+    b1: Vec<f32>,      // [32]
     w2: Vec<Vec<f32>>, // [32][4]
-    b2: Vec<f32>,       // [4]
+    b2: Vec<f32>,      // [4]
 }
 
 impl GateMLP {
@@ -81,21 +81,21 @@ impl GateMLP {
     /// Forward pass: input array (13) -> 4 logits.
     pub fn forward(&self, x: &[f32]) -> [f32; 4] {
         assert!(x.len() == MISSION_FEATURE_DIM);
-        let mut h = vec![0.0f32; 32];
-        for j in 0..32 {
+        let mut h = [0.0f32; 32];
+        for (j, h_j) in h.iter_mut().enumerate() {
             let mut s = self.b1[j];
-            for i in 0..MISSION_FEATURE_DIM {
-                s += x[i] * self.w1[i][j];
+            for (i, &x_i) in x.iter().enumerate() {
+                s += x_i * self.w1[i][j];
             }
-            h[j] = s.tanh();
+            *h_j = s.tanh();
         }
         let mut out = [0.0f32; 4];
-        for j in 0..4 {
+        for (j, out_j) in out.iter_mut().enumerate() {
             let mut s = self.b2[j];
-            for i in 0..32 {
-                s += h[i] * self.w2[i][j];
+            for (i, &h_i) in h.iter().enumerate() {
+                s += h_i * self.w2[i][j];
             }
-            out[j] = s;
+            *out_j = s;
         }
         out
     }
@@ -120,12 +120,12 @@ impl GateMLP {
     /// Helper to rebuild hidden for numeric update.
     fn hidden_for(&self, x: &[f32]) -> Vec<f32> {
         let mut h = vec![0.0f32; 32];
-        for j in 0..32 {
+        for (j, h_j) in h.iter_mut().enumerate() {
             let mut s = self.b1[j];
-            for i in 0..MISSION_FEATURE_DIM {
-                s += x[i] * self.w1[i][j];
+            for (i, &x_i) in x.iter().enumerate() {
+                s += x_i * self.w1[i][j];
             }
-            h[j] = s.tanh();
+            *h_j = s.tanh();
         }
         h
     }
@@ -141,9 +141,9 @@ impl GateMLP {
         }
         let n = samples.len() as f32;
         let mut grad_w1 = vec![vec![0.0f32; 32]; MISSION_FEATURE_DIM];
-        let mut grad_b1 = vec![0.0f32; 32];
+        let mut grad_b1 = [0.0f32; 32];
         let mut grad_w2 = vec![vec![0.0f32; 4]; 32];
-        let mut grad_b2 = vec![0.0f32; 4];
+        let mut grad_b2 = [0.0f32; 4];
 
         for _ in 0..epochs {
             for g in &mut grad_w1 {
@@ -175,49 +175,49 @@ impl GateMLP {
                 }
 
                 // Output layer.
-                for i in 0..32 {
-                    for j in 0..4 {
-                        grad_w2[i][j] += h[i] * dz2[j];
+                for (&h_i, grad_row) in h.iter().zip(grad_w2.iter_mut()) {
+                    for (j, &dz) in dz2.iter().enumerate() {
+                        grad_row[j] += h_i * dz;
                     }
                 }
-                for j in 0..4 {
-                    grad_b2[j] += dz2[j];
+                for (g, &dz) in grad_b2.iter_mut().zip(&dz2) {
+                    *g += dz;
                 }
 
                 // Backprop through tanh hidden layer.
                 let mut dz1 = [0.0f32; 32];
-                for i in 0..32 {
+                for (i, d) in dz1.iter_mut().enumerate() {
                     let mut dh = 0.0f32;
-                    for j in 0..4 {
-                        dh += self.w2[i][j] * dz2[j];
+                    for (j, &dz) in dz2.iter().enumerate() {
+                        dh += self.w2[i][j] * dz;
                     }
-                    dz1[i] = dh * (1.0 - h[i] * h[i]);
+                    *d = dh * (1.0 - h[i] * h[i]);
                 }
-                for i in 0..MISSION_FEATURE_DIM {
-                    for j in 0..32 {
-                        grad_w1[i][j] += x[i] * dz1[j];
+                for (&x_i, grad_row) in x.iter().zip(grad_w1.iter_mut()) {
+                    for (j, &dz) in dz1.iter().enumerate() {
+                        grad_row[j] += x_i * dz;
                     }
                 }
-                for j in 0..32 {
-                    grad_b1[j] += dz1[j];
+                for (g, &dz) in grad_b1.iter_mut().zip(&dz1) {
+                    *g += dz;
                 }
             }
 
-            for i in 0..MISSION_FEATURE_DIM {
-                for j in 0..32 {
-                    self.w1[i][j] -= lr * grad_w1[i][j];
+            for (row, grad_row) in self.w1.iter_mut().zip(&grad_w1) {
+                for (w, &g) in row.iter_mut().zip(grad_row) {
+                    *w -= lr * g;
                 }
             }
-            for j in 0..32 {
-                self.b1[j] -= lr * grad_b1[j];
+            for (b, &g) in self.b1.iter_mut().zip(&grad_b1) {
+                *b -= lr * g;
             }
-            for i in 0..32 {
-                for j in 0..4 {
-                    self.w2[i][j] -= lr * grad_w2[i][j];
+            for (row, grad_row) in self.w2.iter_mut().zip(&grad_w2) {
+                for (w, &g) in row.iter_mut().zip(grad_row) {
+                    *w -= lr * g;
                 }
             }
-            for j in 0..4 {
-                self.b2[j] -= lr * grad_b2[j];
+            for (b, &g) in self.b2.iter_mut().zip(&grad_b2) {
+                *b -= lr * g;
             }
         }
     }
