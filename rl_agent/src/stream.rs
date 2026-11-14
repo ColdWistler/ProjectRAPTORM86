@@ -20,7 +20,7 @@
 //! ──────────────          ─────────────
 //! sink.push(frame)  ──►  bounded channel (8192 slots)
 //!   try_send, never          │
-//!   blocks; drops on full    └─► frames.bin   (fixed ~7.8 MiB ring)
+//!   blocks; drops on full    └─► frames.bin   (fixed ~10 MiB ring)
 //!                                     └► episodes/ep_<n>.f32 on episode end
 //! ```
 //!
@@ -34,9 +34,9 @@
 //! # Why a ring buffer rather than an append-only log
 //!
 //! At 2048 steps/iteration and 1000 iterations a run produces ~2M frames.
-//! At [`FRAME_BYTES`] (~124 B) each that is ~250 MiB of append-only log, of
+//! At [`FRAME_BYTES`] (~160 B) each that is ~320 MiB of append-only log, of
 //! which a live viewer would ever look at the last few thousand.
-//! [`FrameRing`] keeps a fixed ~7.8 MiB file and overwrites the oldest slots,
+//! [`FrameRing`] keeps a fixed ~10 MiB file and overwrites the oldest slots,
 //! so the on-disk cost is constant for the whole run and the GUI can
 //! memory-map it.
 //!
@@ -63,12 +63,19 @@ use std::thread::JoinHandle;
 
 /// Wire format version for [`FrameRing`] / episode files. Bump on any layout
 /// change so consumers can refuse a file they cannot parse.
-pub const STREAM_SCHEMA: &str = "rl_agent.stream.v1";
+pub const STREAM_SCHEMA: &str = "rl_agent.stream.v2";
 
 /// Name of the live ring buffer inside a run directory.
 pub const FRAMES_FILE: &str = "frames.bin";
 /// Subdirectory holding per-episode replay files.
 pub const EPISODES_DIR: &str = "episodes";
+
+/// [`Frame::phase`] value for runs without a mission.
+pub const PHASE_NONE: u32 = u32::MAX;
+/// [`Frame::mission_flags`] bit: this run has mission geometry.
+pub const MISSION_FLAG_HAS_MISSION: u32 = 1 << 0;
+/// [`Frame::mission_flags`] bit: the pickup has been captured.
+pub const MISSION_FLAG_CAPTURED: u32 = 1 << 1;
 
 /// Bounded channel capacity, in frames.
 ///
@@ -79,7 +86,7 @@ const CHANNEL_CAPACITY: usize = 8192;
 
 /// Ring-buffer capacity in slots (power of two, so the wrap is a mask).
 ///
-/// 65536 slots x [`FRAME_BYTES`] (~7.8 MiB). At 30 Hz simulated time that is
+/// 65536 slots x [`FRAME_BYTES`] (~10 MiB). At 30 Hz simulated time that is
 /// ~36 minutes of flight — far longer than anyone watches live.
 ///
 /// Public so a reader can compute a slot's byte offset without duplicating
@@ -159,6 +166,30 @@ pub struct Frame {
 
     /// Reward credited for this step (crash penalty folded in).
     pub reward: f32,
+
+    // ---- Derived true-state quantities (v2) ----
+    /// Signed body-normal load factor (`-specific_force.z / g0`).
+    pub g_load: f32,
+    /// Height above the ground datum (m).
+    pub agl: f32,
+
+    // ---- Mission geometry (v2) ----
+    /// Mission pickup north position (m); 0 when the run has no mission.
+    pub target_north: f32,
+    /// Mission pickup east position (m); 0 when the run has no mission.
+    pub target_east: f32,
+    /// Mission pickup altitude (m); 0 when the run has no mission.
+    pub target_altitude: f32,
+    /// Episode home/start north position (m); 0 when the run has no mission.
+    pub home_north: f32,
+    /// Episode home/start east position (m); 0 when the run has no mission.
+    pub home_east: f32,
+    /// Mission phase: 0 outbound, 1 capture, 2 return, 3 done,
+    /// [`PHASE_NONE`] when the run has no mission.
+    pub phase: u32,
+    /// Mission flags: [`MISSION_FLAG_HAS_MISSION`] and
+    /// [`MISSION_FLAG_CAPTURED`].
+    pub mission_flags: u32,
 }
 
 impl Frame {
@@ -211,7 +242,39 @@ impl Frame {
             baro_altitude: f.baro_altitude as f32,
             airspeed_indicated: f.airspeed_indicated as f32,
             reward,
+            g_load: f.g_load as f32,
+            agl: f.agl as f32,
+            // Mission fields default to "no mission"; the trainer calls
+            // `apply_mission` for mission runs, which overwrites them.
+            target_north: 0.0,
+            target_east: 0.0,
+            target_altitude: 0.0,
+            home_north: 0.0,
+            home_east: 0.0,
+            phase: PHASE_NONE,
+            mission_flags: 0,
         }
+    }
+
+    /// Fill the mission columns from a mission context.
+    ///
+    /// Avionics runs never call this, so their frames keep
+    /// [`PHASE_NONE`] and [`MISSION_FLAG_HAS_MISSION`] clear.
+    pub fn apply_mission(&mut self, ctx: &flight_core::MissionContext) {
+        use flight_core::MissionPhase;
+        self.phase = match ctx.phase {
+            MissionPhase::Outbound => 0,
+            MissionPhase::Capture => 1,
+            MissionPhase::Return => 2,
+            MissionPhase::Done => 3,
+        };
+        self.mission_flags =
+            MISSION_FLAG_HAS_MISSION | ((ctx.captured as u32) * MISSION_FLAG_CAPTURED);
+        self.target_north = ctx.pickup_north as f32;
+        self.target_east = ctx.pickup_east as f32;
+        self.target_altitude = ctx.pickup_altitude as f32;
+        self.home_north = ctx.home_north as f32;
+        self.home_east = ctx.home_east as f32;
     }
 
     /// `true` when this frame ends an episode.
@@ -370,8 +433,8 @@ pub const STREAM_MANIFEST: &str = "stream.json";
 /// Number of declared [`Frame`] fields.
 ///
 /// Distinct from the 4-byte *word* count: `worker_id` and `flags` are `u16` and
-/// share one word, so there are 32 fields in 31 words.
-pub const FRAME_FIELD_COUNT: usize = 32;
+/// share one word, so there are 41 fields in 40 words.
+pub const FRAME_FIELD_COUNT: usize = 41;
 
 /// What a reader needs to know before it can parse a run's frames.
 ///
@@ -401,7 +464,7 @@ pub struct StreamManifest {
 /// pair at 12/14 — the offsets are not a uniform stride.
 pub const FRAME_FIELD_OFFSETS: [u16; FRAME_FIELD_COUNT] = [
     0, 4, 8, 12, 14, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88,
-    92, 96, 100, 104, 108, 112, 116, 120,
+    92, 96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156,
 ];
 
 /// Names of the [`Frame`] fields, parallel to [`FRAME_FIELD_OFFSETS`].
@@ -441,6 +504,15 @@ pub const FRAME_FIELD_NAMES: [&str; FRAME_FIELD_COUNT] = [
     "baro_altitude",
     "airspeed_indicated",
     "reward",
+    "g_load",
+    "agl",
+    "target_north",
+    "target_east",
+    "target_altitude",
+    "home_north",
+    "home_east",
+    "phase",
+    "mission_flags",
 ];
 
 const _: () = assert!(FRAME_FIELD_NAMES.len() == FRAME_FIELD_OFFSETS.len());
@@ -998,6 +1070,60 @@ mod tests {
     }
 
     #[test]
+    fn frame_v2_is_160_bytes() {
+        assert_eq!(STREAM_SCHEMA, "rl_agent.stream.v2");
+        assert_eq!(FRAME_BYTES, 160);
+        assert_eq!(FRAME_FIELD_COUNT, 41);
+        let m = manifest();
+        assert_eq!(m.schema, STREAM_SCHEMA);
+        assert_eq!(m.frame_bytes, FRAME_BYTES);
+    }
+
+    #[test]
+    fn non_mission_frame_has_no_phase() {
+        let ff = FlightFrame::capture(
+            &flight_core::AircraftState::default(),
+            &flight_core::avionics::AvionicsBus::default(),
+        );
+        let frame = Frame::from_flight(&ff, &[], 0.0, 0, 0, 0, 0, false, false);
+        assert_eq!(frame.phase, u32::MAX);
+        assert_eq!(frame.mission_flags, 0);
+        assert_eq!(frame.target_north, 0.0);
+        assert_eq!(frame.target_east, 0.0);
+        assert_eq!(frame.target_altitude, 0.0);
+        assert_eq!(frame.home_north, 0.0);
+        assert_eq!(frame.home_east, 0.0);
+        assert_eq!(frame.g_load, ff.g_load as f32);
+        assert_eq!(frame.agl, ff.agl as f32);
+    }
+
+    #[test]
+    fn apply_mission_copies_context_geometry() {
+        let ctx = flight_core::MissionContext {
+            phase: flight_core::MissionPhase::Return,
+            step: 12,
+            captured: true,
+            pickup_north: 1200.0,
+            pickup_east: -800.0,
+            pickup_altitude: 1400.0,
+            home_north: 300.0,
+            home_east: -200.0,
+        };
+        let mut frame = Frame::default();
+        frame.apply_mission(&ctx);
+        assert_eq!(frame.phase, 2);
+        assert_eq!(
+            frame.mission_flags,
+            MISSION_FLAG_HAS_MISSION | MISSION_FLAG_CAPTURED
+        );
+        assert_eq!(frame.target_north, 1200.0);
+        assert_eq!(frame.target_east, -800.0);
+        assert_eq!(frame.target_altitude, 1400.0);
+        assert_eq!(frame.home_north, 300.0);
+        assert_eq!(frame.home_east, -200.0);
+    }
+
+    #[test]
     fn frame_layout_is_a_multiple_of_four_with_no_padding() {
         assert_eq!(std::mem::size_of::<Frame>(), FRAME_BYTES);
         // Every field is 4 bytes wide and the struct has no padding, which is
@@ -1006,7 +1132,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Frame>() % 4, 0);
         assert_eq!(std::mem::align_of::<Frame>(), 4);
         assert_eq!(std::mem::size_of::<Frame>(), 4 * WORD_COUNT);
-        // 32 fields in 31 words: the two u16s share one.
+        // 41 fields in 40 words: the two u16s share one.
         assert_eq!(FRAME_FIELD_COUNT, WORD_COUNT + 1);
     }
 
@@ -1014,7 +1140,7 @@ mod tests {
     /// because `worker_id` and `flags` are `u16` and share a word. Kept as a
     /// constant so the padding assertion above fails loudly when someone adds
     /// a field without updating it.
-    const WORD_COUNT: usize = 31;
+    const WORD_COUNT: usize = 40;
 
     #[test]
     fn ring_is_bounded_and_wraps() {
@@ -1233,6 +1359,15 @@ mod tests {
             baro_altitude: 25.0,
             airspeed_indicated: 26.0,
             reward: 27.0,
+            g_load: 28.0,
+            agl: 29.0,
+            target_north: 30.0,
+            target_east: 31.0,
+            target_altitude: 32.0,
+            home_north: 33.0,
+            home_east: 34.0,
+            phase: 35,
+            mission_flags: 36,
         };
         // SAFETY: `Frame` is `repr(C)` over POD scalars — the same soundness
         // argument `FrameRing::push` relies on.
@@ -1249,14 +1384,16 @@ mod tests {
         let expected: [f64; FRAME_FIELD_COUNT] = [
             11.0, 22.0, 33.0, 44.0, 55.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0,
             12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0,
-            26.0, 27.0,
+            26.0, 27.0, 28.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0, 35.0, 36.0,
         ];
 
         for (i, name) in FRAME_FIELD_NAMES.iter().enumerate() {
             let off = FRAME_FIELD_OFFSETS[i] as usize;
             let actual = match *name {
                 "worker_id" | "flags" => f64::from(u16_at(off)),
-                "iteration" | "step" | "episode" => f64::from(u32_at(off)),
+                "iteration" | "step" | "episode" | "phase" | "mission_flags" => {
+                    f64::from(u32_at(off))
+                }
                 _ => f64::from(f32_at(off)),
             };
             assert_eq!(
