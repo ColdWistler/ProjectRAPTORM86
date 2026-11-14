@@ -906,7 +906,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                         episode_stats.observe(&ff, wx.as_ref());
                     }
                     if streaming {
-                        obs.frames.push(crate::stream::Frame::from_flight(
+                        let mut frame = crate::stream::Frame::from_flight(
                             &ff,
                             &action,
                             reward as f32,
@@ -916,7 +916,11 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                             0, // worker_id: the rollout is serial today.
                             outcome.terminated,
                             outcome.truncated,
-                        ));
+                        );
+                        if let Some(ctx) = env.mission_context() {
+                            frame.apply_mission(&ctx);
+                        }
+                        obs.frames.push(frame);
                     }
                 }
             }
