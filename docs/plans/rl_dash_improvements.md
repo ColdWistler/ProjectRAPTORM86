@@ -6,7 +6,8 @@
 - Environment telemetry: each iteration's `env` block is flattened to `env_*` / `weather_*` series (altitude, airspeed, climb, attitude, wind, throttle, surface effort, sensor error, battery, weather), so ground-truth flight state can be plotted beside the training metrics.
 - Integration: standalone CLI, launched from Godot RL tab with auto-launch option, shares schema with `rl_agent/telemetry.rs` and Godot chart.
 - System tab: live CPU per-core, RAM/swap, runs-disk and network readouts with a 30 s rolling history.
-- Tests: 27 passing unit tests covering polling, transforms, grouping, tab filtering, rendering with real data, and the System tab.
+- 3D Flight tab: live replay of a run's `frames.bin` ring (v2 layout, 160-byte frames) or any finished episode, drawn with a CPU-projected egui viewport — orbit/zoom/fit/follow, altitude or mission-phase colouring, HOME/PICKUP markers, G-load/AGL HUD. No GPU pipeline and no new dependencies.
+- Tests: unit tests covering polling, transforms, grouping, tab filtering, rendering with real data, the System tab, and the frame wire format/live ring/3D viewport.
 
 ## Goals
 Make the dashboard more usable for analysis/comparison of training runs - better UX, clearer visualization, improved performance/robustness, useful features for debugging/tracking experiments.
@@ -23,6 +24,7 @@ Make the dashboard more usable for analysis/comparison of training runs - better
 - [ ] **Tooltips**: Add tooltips to toggles explaining what they do.
 
 ### 2) Visualization Enhancements (High Impact)
+- [x] **3D flight-path view**: perspective replay of the live frame ring or a finished episode, with orbit/zoom/fit/follow, mission geometry and a G-load/AGL HUD.
 - [ ] **Crosshair/hover sync**: Show values for ALL visible series at cursor x-position (not just latest strip). Add vertical crosshair line.
 - [ ] **Interactive legend**: Click legend items to toggle visibility/hide/show individual series.
 - [ ] **Better downsampling**: For large series (>10k points), downsample for plotting (LTTB or uniform) to improve FPS. Keep full data for stats/summary.

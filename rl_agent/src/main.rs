@@ -103,7 +103,9 @@ LIVE OBSERVATION (train mode):
                                                       (default on, needs telemetry)
 
   Artifacts written into runs/<run_id>/:
-    frames.bin           fixed-size ring of recent steps (~7.8 MiB, overwritten)
+    stream.json          frame layout (schema rl_agent.stream.v2, stride, offsets)
+    frames.bin           fixed-size ring of recent steps (~10 MiB, overwritten)
+    stream_head.bin      little-endian u64 write cursor into frames.bin
     episodes/ep_N.f32    one file per completed episode, for replay
     control/inbox/       drop cmd_<seq>.json here to steer the run
     control/outbox/      trainer writes ack_<seq>.json for each command

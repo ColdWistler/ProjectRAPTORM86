@@ -446,7 +446,11 @@ runs/
 └── 20260923_143512_123_ppo_seed42_smoke/
     ├── run.json        # manifest: status, timestamps, git commit, argv, all configs
     ├── metrics.jsonl   # one JSON object per PPO iteration (flush per write)
-    └── episodes.jsonl  # one JSON object per finished rollout episode
+    ├── episodes.jsonl  # one JSON object per finished rollout episode
+    ├── stream.json     # frame layout: schema, stride, ring slots, field offsets
+    ├── frames.bin      # fixed-size ring of the newest 65,536 frames (~10 MiB)
+    ├── stream_head.bin # little-endian u64 write cursor into frames.bin
+    └── episodes/       # ep_NNNNNN.f32, one flat frame array per finished episode
 ```
 
 - `--name LABEL` appends a slugified label to the run id
@@ -534,6 +538,67 @@ Both dashboards expose the series as `env_*` / `weather_*` keys (for example
 `env_alt_mean`, `env_throttle_mean`, `weather_gust_rms_max`), so altitude,
 airspeed and control effort can be plotted against the training reward.
 
+### Live frame stream (`--stream on`)
+
+With telemetry and streaming on, the run directory is also a live observation
+surface: every environment step is published as a fixed **160-byte `Frame`**
+record under schema `rl_agent.stream.v2`. A bounded, lossy channel feeds a
+writer thread, so training never waits on a slow consumer — frames are dropped
+rather than buffered without limit.
+
+`frames.bin` is a **ring** of 65,536 slots (`RING_SLOTS`), about 10 MiB. The
+writer overwrites the oldest slot and publishes the absolute frame count to
+`stream_head.bin` only after the bytes it refers to are flushed, so a reader
+never sees a partially written slot.
+
+`stream.json` is the layout contract: schema, stride, ring size and the
+41 field offsets in declaration order. Consumers validate it before decoding;
+a mismatch is reported as an error instead of being decoded into a physically
+impossible aircraft.
+
+v2 appended nine fields after `reward` (byte offsets 124–156): `g_load`,
+`agl`, `target_north`, `target_east`, `target_altitude`, `home_north`,
+`home_east`, `phase` and `mission_flags`.
+
+- `g_load` is the signed body-normal load factor (`-specific_force.z / g0`),
+  so level flight reads about `+1.0`. It carries a one-step lag, invisible at
+  30 Hz.
+- `agl` is height above the flat ground datum (`altitude - ground_altitude`).
+  Terrain is not wired into the avionics environment yet, so this is exact for
+  the current simulator.
+- Mission runs set the `target_*` / `home_*` geometry and a `phase` of
+  `0` outbound, `1` capture, `2` return, `3` done (`u32::MAX` for no mission);
+  `mission_flags` bit 0 means "has mission", bit 1 means "captured". Avionics
+  runs leave those columns at their defaults.
+
+> **Breaking:** v1 runs (`rl_agent.stream.v1`, 124-byte frames) are not
+> readable by the v2 reader. The dashboard says so explicitly; it does not
+> guess at the layout.
+
+Each finished episode is also written whole to `episodes/ep_NNNNNN.f32`
+(headerless, flat frames), so a specific attempt can be replayed after the
+live ring has moved on.
+
+#### 3D Flight tab (`rl_dash`)
+
+Run `cargo run -p rl_dash -- --runs DIR`, then **Detailed Analysis → 3D
+Flight**. The tab needs `--stream on`; point it at a directory containing a
+v2 run.
+
+- **Live** replays the most recent ~2,048 frames and then follows
+  `stream_head.bin`, so the aircraft is drawn moving while it trains. The last
+  ~24,000 frames are kept; if the viewer falls far behind it skips ahead and
+  reports how many frames it dropped.
+- **Episode** loads a finished `ep_NNNNNN.f32` picked from `episodes.jsonl`,
+  showing step count, reward and termination cause.
+- Path colour follows altitude for avionics runs and mission phase for mission
+  runs; mission geometry draws **HOME** and **PICKUP** markers. Red dots mark
+  episode ends (crash or step budget).
+- Drag to orbit, scroll to zoom, double-click (or **Fit**) to frame the whole
+  path; **Follow** keeps the camera on the newest frame.
+- The HUD shows altitude, AGL, speed, G-load and phase. A layout mismatch is
+  drawn in full instead of an empty or garbled scene.
+
 ### Live chart (Godot RL tab)
 
 The main-menu RL tab now shows a **Live metrics** card that streams the run's
@@ -595,6 +660,12 @@ cargo run -p rl_dash -- --metric policy_loss
     and plots their mean ± std as filled bands across replications.
 - **Heatmap view** — a run × iteration color matrix of any metric; each row
   normalizes over its own range so per-run trends stay readable.
+- **3D Flight view** — replays the run's live `frames.bin` ring or a finished
+  episode in a lightweight perspective viewport (CPU projection, no GPU
+  pipeline): orbit, zoom, fit/follow, altitude or mission-phase colouring,
+  HOME/PICKUP markers, and a HUD with altitude, AGL, speed and G-load.
+  Requires `--stream on`. v1 runs are reported as a schema error rather than
+  decoded.
 - **Run summary** — a collapsible leaderboard per visible run: status, iters,
   wall time, cumulative env steps, average SPS, final/best reward, crash
   rate, backend.
@@ -606,8 +677,9 @@ cargo run -p rl_dash -- --metric policy_loss
 - A collapsible panel shows each run's `run.json` manifest (status, commit,
   algo, start/end times).
 - Uses `egui_plot`; the JSONL schema is mirrored in
-  `rl_dash/src/main.rs` — keep it in sync with `rl_agent/src/telemetry.rs`
-  when adding fields.
+  `rl_dash/src/main.rs` and the frame layout in
+  `rl_dash/src/flight/wire.rs` — keep both in sync with
+  `rl_agent/src/telemetry.rs` and `rl_agent/src/stream.rs` when adding fields.
 
 Why a native app instead of another HTML page? The browser dashboard is
 great for one run at a time; `rl_dash` stays open across whole training

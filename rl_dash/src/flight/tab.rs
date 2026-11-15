@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::flight::reader::{
-    list_episodes, EpisodeCache, EpisodeMeta, LiveRing, FRAMES_FILE, MANIFEST_FILE,
+    list_episodes, EpisodeCache, EpisodeMeta, LiveRing, EPISODES_FILE, FRAMES_FILE, MANIFEST_FILE,
 };
 use crate::flight::view::{FlightMeta, ViewState};
 use crate::flight::wire::{split_by_episode, Sample, FRAME_BYTES, RING_SLOTS};
@@ -60,6 +60,9 @@ pub struct FlightTab {
     note: String,
 
     episodes: Vec<EpisodeMeta>,
+    /// Byte length of `episodes.jsonl` at the last parse, so a 5 Hz poll does
+    /// not re-read a file with tens of thousands of rows.
+    episodes_len: u64,
     cache: EpisodeCache,
 
     view: ViewState,
@@ -83,6 +86,7 @@ impl FlightTab {
             attach_error: None,
             note: String::new(),
             episodes: Vec::new(),
+            episodes_len: 0,
             cache: EpisodeCache::default(),
             view: ViewState::default(),
             last_poll: Instant::now(),
@@ -196,8 +200,9 @@ impl FlightTab {
         self.cache = EpisodeCache::default();
         self.attach_error = None;
         self.note.clear();
-        self.episodes = list_episodes(dir);
-        self.selected_episode = self.episodes.last().map(|e| e.episode);
+        self.episodes.clear();
+        self.episodes_len = 0;
+        self.selected_episode = None;
         self.view.auto_fit = true;
         self.refresh(dir);
         self.last_poll = Instant::now();
@@ -205,9 +210,20 @@ impl FlightTab {
 
     /// Re-read the episode list and pull any frames the writer appended.
     fn refresh(&mut self, dir: &Path) {
-        self.episodes = list_episodes(dir);
-        if self.selected_episode.is_none() {
-            self.selected_episode = self.episodes.last().map(|e| e.episode);
+        // Only re-parse the episode list when the writer appended to it. A
+        // finished run's list is static, and a long run's can be large.
+        let len = std::fs::metadata(dir.join(EPISODES_FILE))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if len != self.episodes_len {
+            self.episodes = list_episodes(dir);
+            self.episodes_len = len;
+            let selected_present = self
+                .selected_episode
+                .is_some_and(|ep| self.episodes.iter().any(|m| m.episode == ep));
+            if !selected_present {
+                self.selected_episode = self.episodes.last().map(|e| e.episode);
+            }
         }
 
         if self.live.is_none() {

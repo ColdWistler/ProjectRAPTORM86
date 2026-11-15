@@ -298,6 +298,25 @@ fn add_scaled(a: &DynState, b: &DynState, scale: f64) -> DynState {
     }
 }
 
+/// Weighted combination `(k1 + 2*k2 + 2*k3 + k4) * w`.
+fn combine_k(k1: &DynState, k2: &DynState, k3: &DynState, k4: &DynState, w: f64) -> DynState {
+    DynState {
+        pos_x: (k1.pos_x + 2.0 * k2.pos_x + 2.0 * k3.pos_x + k4.pos_x) * w,
+        pos_y: (k1.pos_y + 2.0 * k2.pos_y + 2.0 * k3.pos_y + k4.pos_y) * w,
+        pos_z: (k1.pos_z + 2.0 * k2.pos_z + 2.0 * k3.pos_z + k4.pos_z) * w,
+        u: (k1.u + 2.0 * k2.u + 2.0 * k3.u + k4.u) * w,
+        v: (k1.v + 2.0 * k2.v + 2.0 * k3.v + k4.v) * w,
+        w: (k1.w + 2.0 * k2.w + 2.0 * k3.w + k4.w) * w,
+        q0: (k1.q0 + 2.0 * k2.q0 + 2.0 * k3.q0 + k4.q0) * w,
+        q1: (k1.q1 + 2.0 * k2.q1 + 2.0 * k3.q1 + k4.q1) * w,
+        q2: (k1.q2 + 2.0 * k2.q2 + 2.0 * k3.q2 + k4.q2) * w,
+        q3: (k1.q3 + 2.0 * k2.q3 + 2.0 * k3.q3 + k4.q3) * w,
+        p: (k1.p + 2.0 * k2.p + 2.0 * k3.p + k4.p) * w,
+        q: (k1.q + 2.0 * k2.q + 2.0 * k3.q + k4.q) * w,
+        r: (k1.r + 2.0 * k2.r + 2.0 * k3.r + k4.r) * w,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,24 +349,5 @@ mod tests {
             (0.9..=1.1).contains(&load),
             "level-flight body-normal load = {load}, expected about 1"
         );
-    }
-}
-
-/// Weighted combination `(k1 + 2*k2 + 2*k3 + k4) * w`.
-fn combine_k(k1: &DynState, k2: &DynState, k3: &DynState, k4: &DynState, w: f64) -> DynState {
-    DynState {
-        pos_x: (k1.pos_x + 2.0 * k2.pos_x + 2.0 * k3.pos_x + k4.pos_x) * w,
-        pos_y: (k1.pos_y + 2.0 * k2.pos_y + 2.0 * k3.pos_y + k4.pos_y) * w,
-        pos_z: (k1.pos_z + 2.0 * k2.pos_z + 2.0 * k3.pos_z + k4.pos_z) * w,
-        u: (k1.u + 2.0 * k2.u + 2.0 * k3.u + k4.u) * w,
-        v: (k1.v + 2.0 * k2.v + 2.0 * k3.v + k4.v) * w,
-        w: (k1.w + 2.0 * k2.w + 2.0 * k3.w + k4.w) * w,
-        q0: (k1.q0 + 2.0 * k2.q0 + 2.0 * k3.q0 + k4.q0) * w,
-        q1: (k1.q1 + 2.0 * k2.q1 + 2.0 * k3.q1 + k4.q1) * w,
-        q2: (k1.q2 + 2.0 * k2.q2 + 2.0 * k3.q2 + k4.q2) * w,
-        q3: (k1.q3 + 2.0 * k2.q3 + 2.0 * k3.q3 + k4.q3) * w,
-        p: (k1.p + 2.0 * k2.p + 2.0 * k3.p + k4.p) * w,
-        q: (k1.q + 2.0 * k2.q + 2.0 * k3.q + k4.q) * w,
-        r: (k1.r + 2.0 * k2.r + 2.0 * k3.r + k4.r) * w,
     }
 }

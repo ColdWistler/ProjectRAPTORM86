@@ -8,6 +8,35 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 Versions before `0.2.0` were never tagged or published; `0.2.0` is the
 first tagged build of the workspace.
 
+## Unreleased
+
+### Added
+
+- **3D Flight tab in `rl_dash`** — a perspective flight-path viewport drawn
+  with egui's painter (no GPU pipeline, no new dependencies). Replays the
+  run's live `frames.bin` ring or any finished `episodes/ep_NNNNNN.f32`;
+  orbit/zoom/fit/follow, altitude or mission-phase colouring, HOME/PICKUP
+  markers, episode-end dots, and a HUD with speed, altitude, AGL and G-load.
+- **G-load and AGL telemetry** — `FlightFrame` now carries the signed
+  body-normal load factor and height above the ground datum, captured from the
+  integrator's specific force and the configured ground altitude.
+- **Mission geometry in the frame stream** — mission runs publish pickup and
+  home positions, the current phase, and captured/has-mission flags.
+- **Mission runs stream frames** — `MissionEnvironment::frame()` delegates to
+  the avionics environment instead of returning `None`.
+
+### Changed
+
+- **Breaking: frame stream schema is now `rl_agent.stream.v2`.** Frames grew
+  from 124 to 160 bytes (41 fields) with nine fields appended after `reward`:
+  `g_load`, `agl`, `target_north`, `target_east`, `target_altitude`,
+  `home_north`, `home_east`, `phase`, `mission_flags`. The ring is now
+  ~10 MiB. Readers (`rl_dash`, the Godot frame reader) validate `stream.json`
+  and reject v1 runs with an explicit schema error rather than decoding them.
+- The frame writer now publishes `stream.json` alongside `frames.bin` and
+  `stream_head.bin` so consumers can verify stride, ring size and every field
+  offset before decoding.
+
 ## 0.2.0 — 2026-11-05
 
 The first stable build. Everything below shipped together as one release:
