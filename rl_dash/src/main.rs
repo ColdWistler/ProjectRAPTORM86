@@ -1506,7 +1506,7 @@ impl eframe::App for DashApp {
                     ui.heading("Overview");
                     ui.label(
                         egui::RichText::new(
-                            "Click 'Detailed Analysis' for Heatmap/Table/Bar/Scatter/System",
+                            "Click 'Detailed Analysis' for Heatmap/Table/Bar/Scatter/System/3D Flight",
                         )
                         .small()
                         .weak(),
