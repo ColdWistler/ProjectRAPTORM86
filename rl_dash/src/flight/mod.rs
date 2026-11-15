@@ -6,4 +6,8 @@
 //! with egui's painter — no GPU pipeline, no extra dependencies.
 
 pub mod reader;
+pub mod tab;
+pub mod view;
 pub mod wire;
+
+pub use tab::FlightTab;

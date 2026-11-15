@@ -363,6 +363,7 @@ enum DetailTab {
     Bar,
     Scatter,
     System,
+    Flight,
 }
 
 /// How runs are grouped into the dashboard's tabs.
@@ -957,6 +958,8 @@ struct DashApp {
     /// Layout + chart switches (see the side panel).
     view: ViewMode,
     detail_tab: DetailTab,
+    /// 3D flight-path viewport and its run/source selection.
+    flight_tab: flight::FlightTab,
     /// Tab grouping mode and selected group (`None` = the All tab).
     group_mode: GroupMode,
     active_group: Option<String>,
@@ -1032,6 +1035,7 @@ impl DashApp {
             polls_since_rescan: 0,
             view: ViewMode::Main,
             detail_tab: DetailTab::Chart,
+            flight_tab: flight::FlightTab::new(),
             group_mode: GroupMode::Model,
             active_group: None,
             x_mode: XMode::Iteration,
@@ -1376,6 +1380,33 @@ impl DashApp {
     fn metric_label(&self) -> &'static str {
         METRICS[self.metric].1
     }
+
+    /// Runs available to the 3D view as `(id, directory, is_active)`.
+    ///
+    /// `is_active` means "the writer is probably still appending frames", used
+    /// only to label the run and pick a default. A run whose status says
+    /// running but whose telemetry has not moved in a while is stale, so it is
+    /// not offered as active.
+    fn flight_runs(&self) -> Vec<(String, PathBuf, bool)> {
+        let now = Instant::now();
+        self.runs
+            .iter()
+            .map(|(id, run)| {
+                let fresh = self
+                    .last_update
+                    .get(id)
+                    .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(5));
+                (id.clone(), run.dir.clone(), run.is_live() && fresh)
+            })
+            .collect()
+    }
+
+    /// The 3D flight-path tab. It owns its own run selector because a run with
+    /// a frame stream is not necessarily one of the checked telemetry runs.
+    fn flight_panel(&mut self, ui: &mut egui::Ui) {
+        let runs = self.flight_runs();
+        self.flight_tab.ui(ui, &runs);
+    }
 }
 
 impl eframe::App for DashApp {
@@ -1490,6 +1521,7 @@ impl eframe::App for DashApp {
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Bar, "Bar");
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Scatter, "Scatter");
                     ui.selectable_value(&mut self.detail_tab, DetailTab::System, "System");
+                    ui.selectable_value(&mut self.detail_tab, DetailTab::Flight, "3D Flight");
                 });
                 ui.separator();
                 match self.detail_tab {
@@ -1499,6 +1531,7 @@ impl eframe::App for DashApp {
                     DetailTab::Bar => self.bar_panel(ui),
                     DetailTab::Scatter => self.scatter_panel(ui),
                     DetailTab::System => self.system_panel(ui),
+                    DetailTab::Flight => self.flight_panel(ui),
                 }
             }
         });

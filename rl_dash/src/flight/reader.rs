@@ -186,7 +186,8 @@ pub fn load_episode(run_dir: &Path, episode: u32) -> Result<Vec<Sample>, String>
     let path = episode_path(run_dir, episode);
     let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut samples = Vec::with_capacity(bytes.len() / FRAME_BYTES);
-    for chunk in bytes.chunks_exact(FRAME_BYTES) {
+    let (chunks, _tail) = bytes.as_chunks::<FRAME_BYTES>();
+    for chunk in chunks {
         if let Some(sample) = decode(chunk) {
             samples.push(sample);
         }

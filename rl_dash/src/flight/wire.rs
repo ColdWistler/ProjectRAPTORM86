@@ -158,15 +158,17 @@ impl Sample {
 /// An episode reset teleports the aircraft back home, so drawing one polyline
 /// across the reset would show a phantom line from the crash site to the
 /// runway. The view draws each segment separately.
-pub fn split_by_episode(samples: &[Sample]) -> Vec<Vec<Sample>> {
-    let mut out: Vec<Vec<Sample>> = Vec::new();
-    for sample in samples {
-        match out.last_mut() {
-            Some(segment) if segment.last().is_some_and(|s| s.episode == sample.episode) => {
-                segment.push(sample.clone());
-            }
-            _ => out.push(vec![sample.clone()]),
+pub fn split_by_episode(samples: &[Sample]) -> Vec<&[Sample]> {
+    let mut out: Vec<&[Sample]> = Vec::new();
+    let mut start = 0;
+    for i in 1..samples.len() {
+        if samples[i].episode != samples[i - 1].episode {
+            out.push(&samples[start..i]);
+            start = i;
         }
+    }
+    if start < samples.len() {
+        out.push(&samples[start..]);
     }
     out
 }
