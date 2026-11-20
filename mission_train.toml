@@ -1,0 +1,13 @@
+# Mission PPO training reward. The evaluator always uses its own scorecard;
+# this profile only shapes learning.
+name = "mission_train"
+progress_outbound = 1.0
+progress_inbound = 1.0
+altitude_error = 3.0
+speed_error = 0.2
+capture_alignment = 2.0
+time_penalty = 0.02
+energy_penalty = 0.01
+crash_penalty = 300.0
+capture_bonus = 100.0
+return_bonus = 200.0

@@ -57,6 +57,7 @@ pub mod d3qn;
 pub mod eval;
 pub mod expert;
 pub mod gae;
+pub mod imitate;
 pub mod learned_gate;
 pub mod mission_env;
 pub mod net;

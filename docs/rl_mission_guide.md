@@ -116,6 +116,16 @@ Instead of a single scalar, the env returns parts; each training run supplies a 
 
 Profiles provided: `balanced`, `aggressive`, `cautious`, `capture_focus`. The evaluator always uses the same scorecard (not the training reward).
 
+Phase targets are now real, not fixed at the pickup geometry: Outbound and
+Capture align with pickup altitude (and ramp to capture speed inside
+`4 × pickup_radius`), while Return aligns with `cruise_altitude` and a
+physically achievable transit speed (`2.5 × capture_speed`). Transit speed is
+only penalised when the aircraft is **below** the target, so the agent is free
+to fly faster and finish the 1.5/2 km exam legs inside 150 s. Both terminal
+bonuses are one-shot transition events; `MissionContext.captured` stays
+latched for telemetry and phase gating. Outbound progress is zero during
+Return so the home leg is never punished for moving away from the pickup.
+
 ---
 
 ## 5. Commands — train / eval / eval-suite
@@ -128,23 +138,30 @@ cargo run -p rl_agent --release -- --mode train --mission mission --algo ppo \
   --backend cpu --iterations 3 --rollout 128 --env-max-steps 4500 --seed 42
 ```
 
-### Eval a checkpoint (deterministic episodes)
+### Eval a checkpoint (avionics probe only)
 ```bash
-cargo run -p rl_agent --release -- --mode eval --mission mission --checkpoint checkpoints \
+cargo run -p rl_agent --release -- --mode eval --checkpoint checkpoints \
   --eval-episodes 3 --backend auto
 ```
+> `--mode eval` always builds the 19-channel `AvionicsEnvironment`, even if
+> `--mission mission` is passed. It reports altitude/airspeed error, not
+> mission success. Use `eval-suite` for mission policies.
 
 ### Eval-suite (shared exam) — heuristic (no checkpoint needed)
 ```bash
 cargo run -p rl_agent --release -- --mode eval-suite --mission mission \
-  --model heuristic --backend cpu --scenarios mission_eval.toml --out eval_results/
+  --model heuristic --backend cpu --out eval_results/
 ```
 
-With a learned policy:
+With a learned policy (32-channel checkpoint):
 ```bash
 cargo run -p rl_agent --release -- --mode eval-suite --mission mission \
-  --checkpoint checkpoints --scenarios mission_eval.toml --out eval_results/
+  --checkpoint checkpoints/mission_ppo --backend cpu --out checkpoints/mission_ppo
 ```
+The exam scenarios are built in (`default_scenarios()`); there is no
+`mission_eval.toml` in this repository. `--scenarios FILE` accepts a JSON
+wrapper if you want to supply your own set. `eval-suite` rejects a 19-channel
+checkpoint with an explicit width error.
 
 The exam is **30 explicit scenarios** (10 bearings × 3 distances × 3 altitudes, calm air, same geometry pinned, not a random Cartesian product). It writes `eval.json` + `eval.csv`. Aggregate: success rate, capture rate, crash rate, time-to-capture/home, track errors, energy; ranked lexicographically (success → capture → crash → time → error).
 

@@ -25,8 +25,37 @@ first tagged build of the workspace.
 - **Mission runs stream frames** — `MissionEnvironment::frame()` delegates to
   the avionics environment instead of returning `None`.
 
+### Fixed
+
+- **Mission reward no longer opposes completion.** The capture and return
+  bonuses are one-shot transition events instead of being re-paid on every
+  remaining step; `progress_inbound` is derived from decreasing home distance;
+  outbound progress is gated off during Return; and altitude/speed setpoints
+  follow the active phase (pickup/capture vs cruise/transit). Dwell progress now
+  feeds `capture_alignment`. Transit speed is only penalised below target, so
+  the agent can outrun the 150 s exam clock.
+- **Mission config plumbing.** Mission training defaults to the mission's
+  4500-step budget instead of the avionics 2000-step default, `--env-dt` now
+  reaches mission physics, periodic eval uses the mission budget, `eval-suite`
+  rejects 19-channel avionics checkpoints with an explicit error, and
+  non-finite reward samples can no longer poison scorecards.
+- **Stale checkpoint metadata removed from the root directory** and replaced
+  with a fresh heuristic baseline scorecard. A short-run smoke `mission.json`
+  (`max_steps: 64`, `trained_steps: 0`) had been mistaken for a mission model.
+
 ### Changed
 
+- **Breaking: mission observation contract is now 35 channels** (was 32).
+  Added bearing-rate, climb-rate and phase-aware speed-error features so a
+  feedforward policy can observe the hand-tuned controller's damping memory
+  and the speed setpoint it must track. Mission checkpoints trained before
+  this change are incompatible with the exam.
+- **Known issue: the action mapping applies `tanh` twice.** `act()` and
+  `deterministic_action()` return tanh-space actions, but `action_to_avionics`
+  applies another `tanh`. This caps pitch at ±0.305 rad and puts a 0.12 floor
+  under throttle, so no cloned policy can reach capture speed. See
+  `docs/MISSION_PPO_HANDOFF.md` for the diagnosis and the minimal fix. Mission
+  PPO training is blocked on it; the avionics weights are untouched.
 - **Breaking: frame stream schema is now `rl_agent.stream.v2`.** Frames grew
   from 124 to 160 bytes (41 fields) with nine fields appended after `reward`:
   `g_load`, `agl`, `target_north`, `target_east`, `target_altitude`,

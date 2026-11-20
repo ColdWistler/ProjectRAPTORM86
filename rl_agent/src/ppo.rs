@@ -168,6 +168,90 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
         self.net.value(x).into_scalar()
     }
 
+    /// Supervised warm-start on expert demonstrations.
+    ///
+    /// The targets are **pre-tanh** Gaussian means in action space (see
+    /// [`crate::contracts::avionics_to_action`]); minimising their MSE pulls
+    /// the actor towards the heuristic before on-policy PPO takes over. Only
+    /// the actor head (and the shared trunk) receives gradient — the value
+    /// head is left to the PPO updates that follow. Returns the mean squared
+    /// error of the last minibatch for logging.
+    pub fn imitate(
+        &mut self,
+        obs_norm_flat: &[f32],
+        targets_flat: &[f32],
+        epochs: usize,
+        minibatch: usize,
+    ) -> f32 {
+        let obs_dim = self.net_cfg.obs_dim;
+        let action_dim = self.net_cfg.action_dim;
+        let n = targets_flat.len() / action_dim;
+        assert!(n > 0, "cannot imitate from an empty batch");
+        assert_eq!(obs_norm_flat.len(), n * obs_dim, "imitation obs count mismatch");
+
+        let mb_size = minibatch.min(n).max(1);
+        let mut indices: Vec<usize> = (0..n).collect();
+        let lr = (self.ppo_cfg.lr as f64) * 3.0;
+        let mut last_mse = 0.0f32;
+
+        for _ in 0..epochs.max(1) {
+            indices.shuffle(&mut self.rng);
+            for idx in indices.chunks(mb_size) {
+                let m = idx.len();
+                let mut mb_obs = Vec::with_capacity(m * obs_dim);
+                let mut mb_target = Vec::with_capacity(m * action_dim);
+                for &i in idx {
+                    mb_obs.extend_from_slice(&obs_norm_flat[i * obs_dim..(i + 1) * obs_dim]);
+                    mb_target.extend_from_slice(
+                        &targets_flat[i * action_dim..(i + 1) * action_dim],
+                    );
+                }
+                let obs_t = Tensor::<B, 1>::from_floats(mb_obs.as_slice(), &self.device)
+                    .reshape([m, obs_dim]);
+                let target_t = Tensor::<B, 1>::from_floats(mb_target.as_slice(), &self.device)
+                    .reshape([m, action_dim]);
+                let mse = (self.net.mean(obs_t) - target_t).powf_scalar(2.0).mean();
+                let reported = mse.clone();
+                let grads = mse.backward();
+                let grads = GradientsParams::from_grads(grads, &self.net);
+                self.net = self.optimizer.step(lr, self.net.clone(), grads);
+                last_mse = reported.into_scalar();
+            }
+        }
+        // Report the *full-dataset* MSE: the last minibatch can be an easy
+        // region and hide a policy that never learned the hard samples.
+        let step = n.div_ceil(4096).max(1);
+        let idx: Vec<usize> = (0..n).step_by(step).collect();
+        let cnt = idx.len();
+        let mut full_obs = Vec::with_capacity(cnt * obs_dim);
+        let mut full_target = Vec::with_capacity(cnt * action_dim);
+        for &i in &idx {
+            full_obs.extend_from_slice(&obs_norm_flat[i * obs_dim..(i + 1) * obs_dim]);
+            full_target.extend_from_slice(&targets_flat[i * action_dim..(i + 1) * action_dim]);
+        }
+        let preds = self.net.mean(
+            Tensor::<B, 1>::from_floats(full_obs.as_slice(), &self.device).reshape([cnt, obs_dim]),
+        );
+        let t = Tensor::<B, 1>::from_floats(full_target.as_slice(), &self.device)
+            .reshape([cnt, action_dim]);
+        let full_mse = (preds - t).powf_scalar(2.0).mean().into_scalar();
+        println!(
+            "[imitate] last-mb mse {:.5}  sampled-full mse {:.5}  n {}",
+            last_mse, full_mse, n
+        );
+
+        // Adam's first and second moments have just absorbed thousands of
+        // supervised steps. Leaving them in place would make the *first* PPO
+        // update take a momentum-driven leap that destroys the cloned policy,
+        // so rebuild a pristine optimizer around the fitted network.
+        self.optimizer = AdamWConfig::new()
+            .with_grad_clipping(Some(GradientClippingConfig::Norm(
+                self.ppo_cfg.max_grad_norm,
+            )))
+            .init::<B, ActorCritic<B>>();
+        full_mse
+    }
+
     /// Run `epochs` passes of clipped PPO over the rollout batch. Each
     /// minibatch whitens its advantages, computes the clipped surrogate +
     /// value + entropy losses, and takes one AdamW step.
@@ -309,6 +393,16 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for PpoAgent<B> {
         PpoAgent::update(self, batch)
     }
 
+    fn imitate(
+        &mut self,
+        obs_norm: &[f32],
+        targets: &[f32],
+        epochs: usize,
+        minibatch: usize,
+    ) -> Option<f32> {
+        Some(PpoAgent::imitate(self, obs_norm, targets, epochs, minibatch))
+    }
+
     fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
         self.net.clone().save_file(dir.join("net"), &recorder)?;
@@ -430,6 +524,52 @@ mod tests {
             before, after,
             "optimizer step must change the value function"
         );
+    }
+
+    #[test]
+    fn imitation_reduces_action_mean_squared_error() {
+        use crate::contracts::avionics_to_action;
+
+        let mut ag = agent();
+        let n = 64;
+        let mut obs = vec![0.0f32; n * 4];
+        let mut targets = vec![0.0f32; n * 2];
+        for i in 0..n {
+            for d in 0..4 {
+                obs[i * 4 + d] = ((i + 3 * d) as f32 * 0.17).sin();
+            }
+            // A fixed expert command, expressed as a tanh-space target.
+            let physical = flight_core::AvionicsAction {
+                roll_cmd: 0.18,
+                pitch_cmd: -0.09,
+                yaw_rate_cmd: 0.0,
+                throttle: 0.62,
+            };
+            let full = avionics_to_action(&physical);
+            targets[i * 2] = full[0];
+            targets[i * 2 + 1] = full[1];
+        }
+        let target_tanh: Vec<f32> = targets.iter().map(|t| t.tanh()).collect();
+        let mse = |ag: &PpoAgent<Cpu>| -> f32 {
+            let preds: Vec<f32> = obs
+                .chunks(4)
+                .flat_map(|o| ag.deterministic_action(o))
+                .collect();
+            preds
+                .iter()
+                .zip(&target_tanh)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                / preds.len() as f32
+        };
+        let before = mse(&ag);
+        let final_mse = ag.imitate(&obs, &targets, 8, 16);
+        let after = mse(&ag);
+        assert!(
+            after < before,
+            "imitation should lower action MSE: {before} -> {after}"
+        );
+        assert!(final_mse.is_finite() && final_mse >= 0.0);
     }
 
     #[test]

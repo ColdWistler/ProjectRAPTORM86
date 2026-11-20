@@ -15,6 +15,8 @@ pub struct MissionSummary {
     pub capture_speed: f64,
     pub capture_dwell_steps: usize,
     pub max_steps: usize,
+    /// Physics step actually used by the mission environment (s).
+    pub dt: f64,
 }
 
 impl MissionSummary {
@@ -35,6 +37,7 @@ impl MissionSummary {
             capture_speed,
             capture_dwell_steps: config.capture_dwell_steps,
             max_steps: config.max_steps,
+            dt: config.dt,
         }
     }
 }
@@ -57,6 +60,9 @@ pub const OBS_TIME_REMAINING: usize = 28;
 pub const OBS_CAPTURE_DWELL: usize = 29;
 pub const OBS_HORIZONTAL_OFFSET: usize = 30;
 pub const OBS_VERTICAL_OFFSET: usize = 31;
+pub const OBS_BEARING_RATE: usize = 32;
+pub const OBS_CLIMB_RATE: usize = 33;
+pub const OBS_SPEED_TARGET_ERROR: usize = 34;
 
 pub fn mission_observation(
     avionics: &[f64; AVIONICS_CHANNELS],
@@ -87,6 +93,24 @@ pub fn action_to_avionics(action: &[f32]) -> flight_core::AvionicsAction {
     }
 }
 
+/// Inverse of [`action_to_avionics`] for behaviour cloning: convert the
+/// heuristic's physical commands back into the tanh-space action a policy
+/// emits. Saturating physical commands map to `ACTION_CLAMP` before `atanh` so
+/// the target stays finite (and inside the policy's representable range).
+pub fn avionics_to_action(a: &flight_core::AvionicsAction) -> Vec<f32> {
+    let inv = |value: f64, scale: f64| -> f32 {
+        let limit = crate::net::ACTION_CLAMP as f64;
+        let x = (value / scale).clamp(-limit, limit);
+        x.atanh() as f32
+    };
+    vec![
+        inv(a.roll_cmd, 0.6),
+        inv(a.pitch_cmd, 0.4),
+        inv(a.yaw_rate_cmd, 0.8),
+        inv(2.0 * a.throttle - 1.0, 1.0),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,8 +120,8 @@ mod tests {
     fn contract_dimensions_add_up() {
         assert_eq!(AVIONICS_CHANNELS, 19);
         assert_eq!(MISSION_FEATURE_OFFSET, 19);
-        assert_eq!(MISSION_FEATURE_DIM, 13);
-        assert_eq!(MISSION_OBS_DIM, 32);
+        assert_eq!(MISSION_FEATURE_DIM, 16);
+        assert_eq!(MISSION_OBS_DIM, 35);
     }
 
     #[test]
@@ -125,12 +149,33 @@ mod tests {
             capture_dwell_fraction: 0.5,
             horizontal_offset_norm: 1.0,
             vertical_offset_norm: 0.0,
+            bearing_rate_norm: 0.25,
+            climb_rate_norm: -0.5,
+            speed_target_error_norm: 0.75,
         };
         let obs = mission_observation(&[0.0; AVIONICS_CHANNELS], &features);
         assert_eq!(obs[OBS_PICKUP_DISTANCE], 0.4);
         assert_eq!(obs[OBS_PICKUP_BEARING_SIN], 0.5);
         assert_eq!(obs[OBS_PHASE], 1.0);
         assert_eq!(obs[OBS_VERTICAL_OFFSET], 0.0);
+    }
+
+    #[test]
+    fn physical_action_inverts_the_tanh_mapping() {
+        use crate::net::ACTION_CLAMP;
+        let physical = flight_core::AvionicsAction {
+            roll_cmd: 0.21,
+            pitch_cmd: -0.13,
+            yaw_rate_cmd: 0.4,
+            throttle: 0.7,
+        };
+        let action = super::avionics_to_action(&physical);
+        let back = action_to_avionics(&action);
+        assert!((back.roll_cmd - physical.roll_cmd).abs() < 1e-5);
+        assert!((back.pitch_cmd - physical.pitch_cmd).abs() < 1e-5);
+        assert!((back.yaw_rate_cmd - physical.yaw_rate_cmd).abs() < 1e-5);
+        assert!((back.throttle - physical.throttle).abs() < 1e-5);
+        assert!(action.iter().all(|a| a.abs() <= ACTION_CLAMP + 1e-6));
     }
 
     #[test]

@@ -140,6 +140,15 @@ fn cross_track(ax: f64, ay: f64, (tx, ty): (f64, f64)) -> f64 {
     ((ax * ty - ay * tx) / tx.hypot(ty).max(1e-9)).abs()
 }
 
+/// Add a reward sample only when it is finite. A single NaN/Inf from a
+/// diverged episode must not poison the whole scorecard (the old evaluator
+/// wrote `null`/`NaN` rewards into `eval.json`/`eval.csv`).
+fn add_finite(total: &mut f64, value: f64) {
+    if value.is_finite() {
+        *total += value;
+    }
+}
+
 pub fn run_eval_suite(
     policy: &mut dyn Policy,
     env: &mut MissionEnvironment,
@@ -194,7 +203,7 @@ pub fn run_eval_suite(
             last_out = Some(out);
             obs_vec = crate::contracts::mission_observation(&out.avionics, &out.features).to_vec();
             features = out.features;
-            reward_total += reward.reward(&out.signals);
+            add_finite(&mut reward_total, reward.reward(&out.signals));
             energy += (action[3] as f64).clamp(0.0, 1.0);
             captured_event = captured_event || out.signals.captured;
             returned_event = returned_event || out.signals.returned;
@@ -440,6 +449,16 @@ mod tests {
         }
         assert_eq!(bearings.len(), 10);
         assert!(s.iter().all(|sc| sc.id.starts_with("exam_")));
+    }
+
+    #[test]
+    fn non_finite_reward_samples_do_not_poison_the_total() {
+        let mut total = 10.0;
+        add_finite(&mut total, f64::NAN);
+        add_finite(&mut total, f64::INFINITY);
+        add_finite(&mut total, f64::NEG_INFINITY);
+        add_finite(&mut total, 5.0);
+        assert_eq!(total, 15.0);
     }
 
     #[test]

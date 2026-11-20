@@ -24,6 +24,7 @@ use rl_agent::trainer::{
     evaluate, load_checkpoint, run_mission, run_with_observer, AvionicsEnv, TrainObserver,
     TrainerConfig,
 };
+use rl_agent::contracts::MISSION_OBS_DIM;
 use rl_agent::{ACTION_DIM, AVIONICS_OBS_DIM};
 
 const USAGE: &str = "\
@@ -75,6 +76,9 @@ TRAIN MODE (default):
   --print-every N       log stats every N iterations             (default 1)
   --eval-every N        deterministic eval every N iterations    (default 100)
   --eval-episodes N     episodes per eval run                    (default 3)
+  --imitate-episodes N  heuristic demos before mission PPO       (default 0)
+  --dagger-rounds N     DAgger rounds after imitation             (default 0)
+  --freeze-normalizer on|off  keep clone-era obs statistics       (default off)
   --config PATH         aircraft.toml / m_sweep_mini.toml (default avionics)
   --mission avionics|mission  training mode (default avionics)
   --specialization full|outbound|capture|return  phase focus (default full)
@@ -191,11 +195,14 @@ const KNOWN_FLAGS: &[&str] = &[
     "env-max-steps",
     "epochs",
     "eval-episodes",
+    "freeze-normalizer",
     "eval-every",
     "expert-map",
     "gamma",
     "hidden",
     "hysteresis",
+    "imitate-episodes",
+    "dagger-rounds",
     "iterations",
     "lambda",
     "learned-gate",
@@ -372,7 +379,13 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
             let telemetry = build_telemetry_config(args)?;
             let mut observer = build_observer(args, &telemetry)?;
             let outcome = if is_mission_mode(args) {
-                let mission_cfg = build_mission_config(args, tcfg.env_max_steps)?;
+                // Mission episodes use the mission's own step budget unless an
+                // explicit --env-max-steps overrides it. The avionics trainer
+                // default (2000 ≈ 67 s) cannot fit the 1.5/2 km exam legs.
+                let mission_cfg = build_mission_config(
+                    args,
+                    flight_core::MissionConfig::default().max_steps,
+                )?;
                 let reward = build_reward_profile(args)?;
                 let specialization = build_specialization(args)?;
                 run_mission::<B>(
@@ -436,14 +449,16 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                 build_hybrid_policy::<B>(args, &env, &mission_cfg, &device, tcfg.seed)?
             } else {
                 let cp = load_checkpoint::<B>(&tcfg.checkpoint_dir, &device, tcfg.seed)?;
-                if cp.normalizer.dim != ncfg.obs_dim {
+                // eval-suite always scores the 32-channel mission contract.
+                // Never let a 19-channel avionics checkpoint squeeze through
+                // just because the caller omitted `--mission mission`.
+                if cp.normalizer.dim != MISSION_OBS_DIM {
                     return Err(format!(
-                        "checkpoint `{}` has {}-channel observations but --mission {} needs {} \
+                        "checkpoint `{}` has {}-channel observations but the mission exam needs {} \
                          (train a mission checkpoint with --mode train --mission mission)",
                         tcfg.checkpoint_dir,
                         cp.normalizer.dim,
-                        mission_mode(args),
-                        ncfg.obs_dim
+                        MISSION_OBS_DIM
                     )
                     .into());
                 }
@@ -522,6 +537,16 @@ fn build_trainer_config(
     cfg.rollout_steps = get_num(args, "rollout", cfg.rollout_steps)?;
     cfg.env_max_steps = get_num(args, "env-max-steps", cfg.env_max_steps)?;
     cfg.env_dt = get_num(args, "env-dt", cfg.env_dt)?;
+    cfg.imitate_episodes = get_num(args, "imitate-episodes", cfg.imitate_episodes)?;
+    cfg.dagger_rounds = get_num(args, "dagger-rounds", cfg.dagger_rounds)?;
+    cfg.freeze_normalizer = match args.get("freeze-normalizer").map(String::as_str) {
+        Some("on") | Some("true") | Some("1") => true,
+        Some("off") | Some("false") | Some("0") => false,
+        Some(v) => {
+            return Err(format!("--freeze-normalizer expects on|off, got `{v}`").into());
+        }
+        None => cfg.freeze_normalizer,
+    };
     cfg.seed = get_num(args, "seed", cfg.seed)?;
     cfg.save_every = get_num(args, "save-every", cfg.save_every)?;
     cfg.print_every = get_num(args, "print-every", cfg.print_every)?;

@@ -692,7 +692,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("net.json"),
-            r#"{"obs_dim":32,"hidden":128,"action_dim":4,"log_std_init":-0.5}"#,
+            r#"{"obs_dim":35,"hidden":128,"action_dim":4,"log_std_init":-0.5}"#,
         )
         .unwrap();
         let card =

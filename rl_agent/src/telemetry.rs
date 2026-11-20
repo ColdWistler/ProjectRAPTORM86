@@ -833,6 +833,7 @@ mod tests {
             capture_speed: 11.5,
             capture_dwell_steps: 15,
             max_steps: 4500,
+            dt: 1.0 / 30.0,
         };
         let mut w = TelemetryWriter::start(
             &TelemetryConfig {

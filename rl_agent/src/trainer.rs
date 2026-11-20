@@ -191,6 +191,23 @@ pub struct TrainerConfig {
     pub env_max_steps: usize,
     /// Physics time step per env step (seconds).
     pub env_dt: f64,
+    /// Expert episodes to roll out before mission PPO (0 disables warm-start).
+    /// Only used by mission training with an algorithm that implements
+    /// [`Algorithm::imitate`](crate::algo::Algorithm::imitate).
+    pub imitate_episodes: usize,
+    /// Number of DAgger rounds after the initial cloning pass. Each round
+    /// rolls the current policy, labels the states it visits with the
+    /// heuristic, and retrains on the combined batch. 0 disables DAgger.
+    pub dagger_rounds: usize,
+    /// Freeze observation statistics after the supervised warm-start.
+    ///
+    /// PPO rollouts visit a different state distribution than the heuristic
+    /// demos (especially early on, when the cloned policy is still imperfect).
+    /// Letting the running normalizer follow that distribution shifts the
+    /// actor's inputs out of the coordinate system it was cloned in and can
+    /// destroy the warm start within a few iterations. Freezing keeps training
+    /// and evaluation in one frame. Off by default for from-scratch runs.
+    pub freeze_normalizer: bool,
     /// Seed for the agent RNG + deterministic net init.
     pub seed: u64,
     /// Save a checkpoint every N iterations (0 = never).
@@ -212,6 +229,9 @@ impl Default for TrainerConfig {
             rollout_steps: 2048,
             env_max_steps: 2000,
             env_dt: 1.0 / 30.0,
+            imitate_episodes: 0,
+            dagger_rounds: 0,
+            freeze_normalizer: false,
             seed: 42,
             save_every: 100,
             print_every: 1,
@@ -641,8 +661,30 @@ pub fn run_with_observer<B: AutodiffBackend<FloatElem = f32>>(
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
     let mut env = AvionicsEnv::new(config_path, tcfg.env_dt, tcfg.env_max_steps)?;
     run_with_env(
-        tcfg, telemetry, ncfg, spec, device, &mut env, None, None, None, None, obs,
+        tcfg, telemetry, ncfg, spec, device, None, &mut env, None, None, None, None, None, obs,
     )
+}
+
+/// Rebuild the normalizer over a (possibly DAgger-augmented) demonstration
+/// batch and run one supervised pass. Shared by the initial clone and each
+/// DAgger round so both use exactly the same coordinate system.
+fn train_clone<B: AutodiffBackend<FloatElem = f32>>(
+    batch: &crate::imitate::ImitationBatch,
+    agent: &mut Box<dyn Algorithm<B>>,
+    normalizer: &mut RunningNormalizer,
+    obs_dim: usize,
+) {
+    *normalizer = RunningNormalizer::new(obs_dim);
+    for o in batch.obs.chunks_exact(obs_dim) {
+        normalizer.observe_f32(o);
+    }
+    let obs_norm = normalizer.normalize_batch(&batch.obs);
+    agent.imitate(
+        &obs_norm,
+        &batch.actions,
+        crate::imitate::IMITATE_EPOCHS,
+        crate::imitate::IMITATE_MINIBATCH,
+    );
 }
 
 /// Train on the 32-channel mission adapter.
@@ -664,6 +706,11 @@ pub fn run_mission<B: AutodiffBackend<FloatElem = f32>>(
     specialization: Option<&str>,
     obs: &mut TrainObserver,
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
+    // `--env-dt` is a trainer flag, but mission physics reads the step size
+    // from MissionConfig. Carry it across so the CLI flag is not silently
+    // ignored (telemetry durations already assume tcfg.env_dt).
+    let mut mission_cfg = mission_cfg.clone();
+    mission_cfg.dt = tcfg.env_dt;
     let mut env = crate::mission_env::MissionEnv::new(
         config_path,
         mission_cfg.clone(),
@@ -677,19 +724,78 @@ pub fn run_mission<B: AutodiffBackend<FloatElem = f32>>(
         .unwrap_or("unknown");
     let mission = crate::contracts::MissionSummary::from_config(
         airframe,
-        mission_cfg,
+        &mission_cfg,
         capture_speed,
         &reward.name,
     );
+
+    // Optional supervised warm-start. Recording is done here because only the
+    // concrete MissionEnv exposes the physical-action step a hand-tuned policy
+    // needs; run_with_env stays agnostic of the environment implementation.
+    let mut imitation = if tcfg.imitate_episodes > 0 {
+        Some(crate::imitate::collect_heuristic_demos(
+            &mut env,
+            tcfg.imitate_episodes,
+            mission_cfg.max_steps,
+        ))
+    } else {
+        None
+    };
+
+    // DAgger: clone the expert, fly the student, then label the states the
+    // student actually visits. This repairs the distribution mismatch that
+    // makes expert-only behaviour cloning drift off the exam paths.
+    let mut pretrained: Option<Box<dyn Algorithm<B>>> = None;
+    if tcfg.dagger_rounds > 0 {
+        if let Some(batch) = imitation.as_mut() {
+            let mut agent = make_algorithm(spec, ncfg, tcfg.seed, device);
+            let mut norm = RunningNormalizer::new(ncfg.obs_dim);
+            train_clone(batch, &mut agent, &mut norm, ncfg.obs_dim);
+            for round in 0..tcfg.dagger_rounds {
+                let extra = {
+                    let snapshot = norm.clone();
+                    let a: &dyn Algorithm<B> = agent.as_ref();
+                    crate::imitate::collect_on_policy_demos(
+                        &mut env,
+                        |obs, _ctx| {
+                            let x = snapshot.normalize_f32(obs);
+                            let tanh = a.deterministic_action(&x);
+                            let physical = action_to_avionics(&tanh);
+                            vec![
+                                physical.roll_cmd as f32,
+                                physical.pitch_cmd as f32,
+                                physical.yaw_rate_cmd as f32,
+                                physical.throttle as f32,
+                            ]
+                        },
+                        tcfg.imitate_episodes,
+                        mission_cfg.max_steps,
+                    )
+                };
+                batch.absorb(extra);
+                train_clone(batch, &mut agent, &mut norm, ncfg.obs_dim);
+                println!(
+                    "[rl_agent] dagger   round {}/{}  {} samples",
+                    round + 1,
+                    tcfg.dagger_rounds,
+                    batch.samples()
+                );
+            }
+            pretrained = Some(agent);
+        }
+    }
+
     run_with_env(
         tcfg,
         telemetry,
         ncfg,
         spec,
         device,
+        pretrained,
         &mut env,
         Some(&mission),
         None,
+        imitation.as_ref(),
         Some(reward),
         specialization,
         obs,
@@ -703,18 +809,48 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
     ncfg: &NetConfig,
     spec: &AlgoSpec,
     device: &B::Device,
+    pretrained: Option<Box<dyn Algorithm<B>>>,
     env: &mut dyn EnvSpec,
     mission: Option<&crate::contracts::MissionSummary>,
     expert: Option<&crate::policy::ExpertCard>,
+    imitation: Option<&crate::imitate::ImitationBatch>,
     reward: Option<&crate::mission_env::RewardProfile>,
     specialization: Option<&str>,
     obs: &mut TrainObserver,
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
     assert!(tcfg.rollout_steps > 0, "rollout_steps must be > 0");
 
-    let mut agent: Box<dyn Algorithm<B>> = make_algorithm(spec, ncfg, tcfg.seed, device);
+    let mut agent: Box<dyn Algorithm<B>> =
+        pretrained.unwrap_or_else(|| make_algorithm(spec, ncfg, tcfg.seed, device));
     let mut normalizer = RunningNormalizer::new(ncfg.obs_dim);
     let (gamma, lambda) = agent.td_params();
+
+    // Optional supervised warm-start from the hand-tuned mission heuristic.
+    // Demonstration observations feed the *same* running normalizer the PPO
+    // rollouts use, so the expert's action targets and the policy's inputs are
+    // expressed in one coordinate system at evaluation time too.
+    let mut total_steps = 0usize;
+    if let Some(batch) = imitation {
+        for o in batch.obs.chunks_exact(ncfg.obs_dim) {
+            normalizer.observe_f32(o);
+        }
+        let obs_norm = normalizer.normalize_batch(&batch.obs);
+        if let Some(mse) = agent.imitate(
+            &obs_norm,
+            &batch.actions,
+            crate::imitate::IMITATE_EPOCHS,
+            crate::imitate::IMITATE_MINIBATCH,
+        ) {
+            total_steps += batch.samples();
+            println!(
+                "[rl_agent] imitation   {} samples from {} expert episodes ({} returned), final mse {:.4}",
+                batch.samples(),
+                batch.episodes,
+                batch.completed,
+                mse
+            );
+        }
+    }
 
     let contract = if mission.is_some() {
         crate::contracts::MISSION_CONTRACT
@@ -740,12 +876,9 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         }
         None => None,
     };
-    let checkpoint_meta = CheckpointMeta {
-        mission,
-        expert,
-        reward,
-        specialization,
-    };
+    // Owned so the step counter can be refreshed at every checkpoint without
+    // mutating the caller's card (avionics has none, so this is a no-op there).
+    let mut trained_card = expert.cloned();
 
     let meta = RunMeta {
         algo: agent.id(),
@@ -771,7 +904,9 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
     }
 
     let mut obs_vec = env.reset();
-    normalizer.observe(&obs_vec);
+    if !tcfg.freeze_normalizer {
+        normalizer.observe(&obs_vec);
+    }
 
     // The env block is the ground-truth record of how the aircraft flew, so it
     // is sampled whenever telemetry is on — not only when a live viewer also
@@ -830,6 +965,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
             println!("[rl_agent] stop requested via control channel");
             break;
         }
+        total_steps += tcfg.rollout_steps;
 
         let mut buffer = RolloutBuffer::new(ncfg.obs_dim, ncfg.action_dim);
         let mut final_obs: Option<Vec<f32>> = None;
@@ -1039,8 +1175,10 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         // Every step of the rollout — not just the episode resets — is folded
         // into the running statistics. Observing only the resets gave the
         // normalizer one sample per episode for 32 channels.
-        for chunk in buffer.obs_flat().chunks_exact(ncfg.obs_dim) {
-            normalizer.observe_f32(chunk);
+        if !tcfg.freeze_normalizer {
+            for chunk in buffer.obs_flat().chunks_exact(ncfg.obs_dim) {
+                normalizer.observe_f32(chunk);
+            }
         }
 
         // ---- 5. Eval + checkpoint + telemetry ----
@@ -1056,7 +1194,9 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                 env,
                 &frozen,
                 tcfg.eval_episodes,
-                tcfg.env_max_steps,
+                // Score with the mission's own episode budget. The trainer's
+                // 2000-step default is ~67 s and cannot fit the exam legs.
+                mission.map(|m| m.max_steps).unwrap_or(tcfg.env_max_steps),
             ));
             if let Some(ev) = last_eval.as_ref() {
                 println!(
@@ -1071,6 +1211,15 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         if force_save
             || (tcfg.save_every > 0 && (it % tcfg.save_every == 0 || it == tcfg.iterations - 1))
         {
+            if let Some(card) = trained_card.as_mut() {
+                card.trained_steps = total_steps;
+            }
+            let checkpoint_meta = CheckpointMeta {
+                mission,
+                expert: trained_card.as_ref(),
+                reward,
+                specialization,
+            };
             save_checkpoint(
                 agent.as_ref(),
                 &normalizer,
@@ -1355,6 +1504,9 @@ mod tests {
             rollout_steps: 64,
             env_max_steps: 300,
             env_dt: 0.05,
+            imitate_episodes: 0,
+            dagger_rounds: 0,
+            freeze_normalizer: false,
             seed: 1234,
             save_every: 0,
             print_every: 0,
@@ -1502,6 +1654,9 @@ mod tests {
             rollout_steps: 48,
             env_max_steps: 60,
             env_dt: 0.05,
+            imitate_episodes: 0,
+            dagger_rounds: 0,
+            freeze_normalizer: false,
             seed: 7,
             save_every: 0,
             print_every: 0,
@@ -1811,6 +1966,9 @@ mod tests {
             rollout_steps: 512,
             env_max_steps: 512,
             env_dt: 0.05,
+            imitate_episodes: 0,
+            dagger_rounds: 0,
+            freeze_normalizer: false,
             seed: 3,
             save_every: 0,
             print_every: 0,
@@ -1946,6 +2104,9 @@ mod tests {
             rollout_steps: 16,
             env_max_steps: 100,
             env_dt: 0.05,
+            imitate_episodes: 0,
+            dagger_rounds: 0,
+            freeze_normalizer: false,
             seed: 99,
             save_every: 1,
             print_every: 0,
@@ -2007,6 +2168,9 @@ mod tests {
             rollout_steps: 16,
             env_max_steps: 100,
             env_dt: 0.05,
+            imitate_episodes: 0,
+            dagger_rounds: 0,
+            freeze_normalizer: false,
             seed: 7,
             save_every: 1,
             print_every: 0,

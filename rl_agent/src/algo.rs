@@ -201,6 +201,21 @@ pub trait Algorithm<B: AutodiffBackend> {
     fn value_all(&self, obs_norm_flat: &[f32]) -> Vec<f32>;
     /// One update pass over the collected batch.
     fn update(&mut self, batch: &UpdateBatch) -> UpdateStats;
+    /// Optional supervised warm-start from expert demonstrations.
+    ///
+    /// Implemented by PPO for mission training; other algorithms keep the
+    /// default no-op so their behaviour (and checkpoints) are unchanged.
+    /// `obs` is already normalized with the trainer's running statistics.
+    /// Returns the final minibatch error when a warm-start was applied.
+    fn imitate(
+        &mut self,
+        _obs_norm: &[f32],
+        _targets: &[f32],
+        _epochs: usize,
+        _minibatch: usize,
+    ) -> Option<f32> {
+        None
+    }
     /// True when the algorithm learns from its **own** replay buffer rather
     /// than from the on-policy rollout batch handed to [`Algorithm::update`].
     ///

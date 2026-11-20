@@ -40,11 +40,15 @@ algorithm, backend and hyper-parameters and runs training with a live log
 |---|---|---|
 | `--mode train\|eval\|eval-suite` | `train` | Train, evaluate one checkpoint, or score a policy over the mission scenarios |
 | `--algo NAME` | `ppo` | Training algorithm: `ppo`, `a2c`, `d3qn`, `sac`, `td3`; `hybrid` is eval-suite only (see §5) |
+| `--mission mission\|avionics` | `avionics` | Training target. `mission` selects the 32-channel mission adapter and `m_sweep_mini.toml` unless `--config` overrides it; required when scoring a mission checkpoint |
+| `--model NAME` | `--algo` value | Eval-suite policy: `heuristic` (no checkpoint), `hybrid`, or a checkpointed algo id |
+| `--reward-profile NAME\|FILE` | `balanced` | Mission reward profile: `balanced`, `aggressive`, `cautious`, `capture_focus`, or a TOML path |
+| `--specialization full\|outbound\|capture\|return` | `full` | Expert-card phase focus recorded in mission checkpoints |
 | `--backend cpu\|gpu\|auto` | `auto` | Tensor backend at runtime (see §3) |
 | `--iterations N` | `300` | Iterations (one rollout + update each) |
 | `--rollout N` | `2048` | Env steps collected per iteration |
-| `--env-max-steps N` | `2000` | Per-episode step budget (truncation) |
-| `--env-dt SECONDS` | `0.0333` | Physics step size (1/30 s) |
+| `--env-max-steps N` | `2000` avionics / `4500` mission | Per-episode step budget (truncation). Mission training defaults to the mission's 4500 steps (150 s); an explicit flag overrides it |
+| `--env-dt SECONDS` | `0.0333` | Physics step size (1/30 s). Also applied to mission training physics |
 | `--hidden N` | `128` | Width of both shared hidden layers |
 | `--log-std-init F` | `-0.5` | Initial per-channel policy `log_std` |
 | `--epochs N` | `10` | PPO epochs per update (A2C: `1`) |
@@ -75,6 +79,25 @@ algorithm, backend and hyper-parameters and runs training with a live log
 | `--expert-map FILE` | none | Hybrid only: JSON object mapping `outbound\|capture\|return\|done` to checkpoint dirs |
 | `--scenarios FILE` | built-in 30 | Eval-suite scenario file (JSON); defaults to the mission exam |
 | `--out DIR` | checkpoint dir | Eval-suite output directory for `eval.json` / `eval.csv` |
+
+### Mission workflow (32 channels)
+
+```bash
+# Train into a dedicated directory; never overwrite the avionics weights.
+cargo run -p rl_agent --release -- --mode train --mission mission --algo ppo \
+  --config m_sweep_mini.toml --backend cpu --env-max-steps 4500 \
+  --iterations 300 --rollout 2048 --reward-profile balanced \
+  --checkpoint checkpoints/mission_ppo --run-dir runs
+
+# Score the learned policy on the unchanged 30-scenario exam.
+cargo run -p rl_agent --release -- --mode eval-suite --mission mission \
+  --checkpoint checkpoints/mission_ppo --backend cpu --out checkpoints/mission_ppo
+```
+
+`--mode eval` is the **avionics** altitude/airspeed probe even when
+`--mission mission` is passed. Only `--mode eval-suite` runs the mission exam.
+`eval-suite` always requires a 32-channel checkpoint and rejects a 19-channel
+avionics checkpoint with an explicit width error.
 
 ## 3. Backends (`--backend cpu | gpu | auto`)
 

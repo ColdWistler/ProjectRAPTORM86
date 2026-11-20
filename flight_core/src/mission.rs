@@ -10,7 +10,7 @@ use nalgebra::Vector3;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-pub const MISSION_FEATURE_DIM: usize = 13;
+pub const MISSION_FEATURE_DIM: usize = 16;
 
 /// Wrap an angle to `(-pi, pi]`.
 ///
@@ -79,6 +79,26 @@ pub struct MissionFeatures {
     pub capture_dwell_fraction: f64,
     pub horizontal_offset_norm: f64,
     pub vertical_offset_norm: f64,
+    /// Rate of change of the *active* bearing error (rad/s, scaled by 1/2).
+    ///
+    /// The hand-tuned heuristic damps its turn with `bank_damp × bearing_rate`.
+    /// Without this channel a feedforward clone cannot reproduce that term: it
+    /// is a function of the previous observation, not of the current one, and
+    /// a small trajectory divergence otherwise compounds into a spiral. Zero
+    /// on reset and on a phase change, matching the heuristic's memory reset.
+    pub bearing_rate_norm: f64,
+    /// Filtered climb rate (m/s, scaled by 1/2), matching the heuristic's
+    /// `climb_rate` low-pass filter. Exposed for the same observability reason.
+    pub climb_rate_norm: f64,
+    /// Signed airspeed error against the phase-appropriate target, scaled by
+    /// that target: `(v − v_target) / v_target`.
+    ///
+    /// Capture is speed-gated, so a feedforward policy has to know when the
+    /// target switches from the fast transit speed to the slow capture speed.
+    /// Raw airspeed plus phase is not enough — the switch also depends on the
+    /// distance to the pickup. Exposing the error directly makes the speed
+    /// control loop learnable from demonstrations.
+    pub speed_target_error_norm: f64,
 }
 
 impl MissionFeatures {
@@ -97,6 +117,9 @@ impl MissionFeatures {
             self.capture_dwell_fraction,
             self.horizontal_offset_norm,
             self.vertical_offset_norm,
+            self.bearing_rate_norm,
+            self.climb_rate_norm,
+            self.speed_target_error_norm,
         ]
     }
 }
@@ -309,6 +332,20 @@ mod tests {
     }
 
     #[test]
+    fn rate_features_are_observable_and_finite() {
+        let mut env = mission_env();
+        let r = env.reset();
+        assert_eq!(MISSION_FEATURE_DIM, 16);
+        assert_eq!(r.features.bearing_rate_norm, 0.0);
+        assert_eq!(r.features.climb_rate_norm, 0.0);
+        assert!(r.features.speed_target_error_norm.is_finite());
+        let out = env.step(AvionicsAction::level_cruise(0.5));
+        assert!(out.features.bearing_rate_norm.is_finite());
+        assert!(out.features.climb_rate_norm.is_finite());
+        assert!(out.features.speed_target_error_norm.is_finite());
+    }
+
+    #[test]
     fn context_reports_pickup_and_home_geometry() {
         let mut env = mission_env();
         let s = MissionScenario {
@@ -454,6 +491,127 @@ mod tests {
         }
         assert_eq!(features.pickup_distance_norm, 0.0);
     }
+
+    // ---- Reward-semantics regression tests (mission-ppo Phase 1) ----
+
+    #[test]
+    fn capture_bonus_is_paid_once() {
+        let mut env = mission_env();
+        let cfg = MissionConfig::default();
+        let start = env.capture_speed() - 0.5;
+        env.reset_with_scenario(&scenario_at_pickup(MissionPhase::Capture, start));
+        let mut capture_events = 0;
+        for _ in 0..cfg.capture_dwell_steps + 3 {
+            let out = env.step(AvionicsAction::level_cruise(0.0));
+            if out.signals.captured {
+                capture_events += 1;
+            }
+        }
+        assert_eq!(
+            capture_events, 1,
+            "capture bonus must fire exactly once, not once per Return step"
+        );
+        assert!(env.context().captured, "capture must still latch in context");
+    }
+
+    #[test]
+    fn return_bonus_is_paid_once() {
+        let mut env = mission_env();
+        let mut s = scenario_at_pickup(MissionPhase::Return, 20.0);
+        s.initial_north = Some(0.0);
+        s.initial_east = Some(0.0);
+        env.reset_with_scenario(&s);
+        let mut return_events = 0;
+        for _ in 0..3 {
+            let out = env.step(AvionicsAction::level_cruise(0.0));
+            if out.signals.returned {
+                return_events += 1;
+            }
+        }
+        assert_eq!(return_events, 1, "return bonus must fire exactly once");
+    }
+
+    #[test]
+    fn inbound_progress_rewards_homeward_flight() {
+        let mut env = mission_env();
+        let mut s = scenario_at_pickup(MissionPhase::Return, 20.0);
+        s.initial_north = Some(-800.0);
+        s.initial_east = Some(0.0);
+        env.reset_with_scenario(&s);
+        let out = env.step(AvionicsAction::level_cruise(0.5));
+        assert!(
+            out.signals.progress_inbound > 0.0,
+            "flying home must produce positive inbound progress, got {}",
+            out.signals.progress_inbound
+        );
+    }
+
+    #[test]
+    fn outbound_progress_is_zero_during_return() {
+        let mut env = mission_env();
+        let mut s = scenario_at_pickup(MissionPhase::Return, 20.0);
+        s.initial_north = Some(-800.0);
+        s.initial_east = Some(0.0);
+        env.reset_with_scenario(&s);
+        let out = env.step(AvionicsAction::level_cruise(0.5));
+        assert_eq!(
+            out.signals.progress_outbound, 0.0,
+            "outbound shaping must not punish the return leg"
+        );
+    }
+
+    #[test]
+    fn return_altitude_error_targets_cruise_altitude() {
+        let mut env = mission_env();
+        let cfg = MissionConfig::default();
+        let mut s = scenario_at_pickup(MissionPhase::Return, 20.0);
+        s.pickup_altitude = 1200.0;
+        s.initial_north = Some(-800.0);
+        s.initial_east = Some(0.0);
+        s.initial_altitude = Some(cfg.cruise_altitude);
+        env.reset_with_scenario(&s);
+        let out = env.step(AvionicsAction::level_cruise(0.5));
+        assert!(
+            out.signals.altitude_error < 0.05,
+            "return altitude error {} should target cruise altitude, not pickup altitude",
+            out.signals.altitude_error
+        );
+    }
+
+    #[test]
+    fn outbound_altitude_error_still_targets_pickup_altitude() {
+        let mut env = mission_env();
+        let mut s = scenario_at_pickup(MissionPhase::Outbound, 20.0);
+        s.pickup_altitude = 1200.0;
+        s.initial_north = Some(-800.0);
+        s.initial_east = Some(0.0);
+        env.reset_with_scenario(&s);
+        let out = env.step(AvionicsAction::level_cruise(0.5));
+        assert!(
+            out.signals.altitude_error > 0.3,
+            "outbound should still align with pickup altitude, got {}",
+            out.signals.altitude_error
+        );
+    }
+
+    #[test]
+    fn capture_alignment_improves_with_dwell_progress() {
+        let mut env = mission_env();
+        let start = env.capture_speed() - 0.5;
+        env.reset_with_scenario(&scenario_at_pickup(MissionPhase::Capture, start));
+        let a = env
+            .step(AvionicsAction::level_cruise(0.0))
+            .signals
+            .capture_alignment;
+        let b = env
+            .step(AvionicsAction::level_cruise(0.0))
+            .signals
+            .capture_alignment;
+        assert!(
+            b < a,
+            "capture alignment should improve as dwell accrues: {a} -> {b}"
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -499,6 +657,10 @@ pub struct MissionEnvironment {
     scenario: MissionScenario,
     phase: MissionPhase,
     captured: bool,
+    /// One-shot guards so the terminal bonuses are paid on the transition
+    /// step only, not on every remaining step of the phase.
+    capture_bonus_paid: bool,
+    return_bonus_paid: bool,
     dwell_steps: usize,
     step_count: usize,
     capture_attempts: u32,
@@ -510,6 +672,14 @@ pub struct MissionEnvironment {
     last_signals: MissionSignals,
     termination: MissionTermination,
     cached_features: MissionFeatures,
+    /// Previous active bearing and the phase it was measured in, used to
+    /// derive the observable bearing-rate feature.
+    prev_bearing: Option<f64>,
+    prev_bearing_phase: Option<MissionPhase>,
+    /// Filtered climb rate and the last baro altitude, used to derive the
+    /// observable climb-rate feature.
+    climb_rate: f64,
+    prev_altitude: Option<f64>,
     tension: f64,
     tension_stable_steps: usize,
     /// Episode home (reset position) north coordinate, captured at reset so the
@@ -566,6 +736,8 @@ impl MissionEnvironment {
             scenario,
             phase: MissionPhase::Outbound,
             captured: false,
+            capture_bonus_paid: false,
+            return_bonus_paid: false,
             dwell_steps: 0,
             step_count: 0,
             capture_attempts: 0,
@@ -577,6 +749,10 @@ impl MissionEnvironment {
             last_signals: MissionSignals::default(),
             termination: MissionTermination::None,
             cached_features: MissionFeatures::default(),
+            prev_bearing: None,
+            prev_bearing_phase: None,
+            climb_rate: 0.0,
+            prev_altitude: None,
             tension: 0.0,
             tension_stable_steps: 0,
             home_north: 0.0,
@@ -624,7 +800,12 @@ impl MissionEnvironment {
         self.home_north = start_north;
         self.home_east = start_east;
         self.phase = scenario.initial_phase;
-        self.captured = self.phase == MissionPhase::Return;
+        self.captured = self.phase == MissionPhase::Return
+            || self.phase == MissionPhase::Done;
+        // A scenario that starts in Return already earned its capture bonus
+        // before the episode; only pay the return bonus when it completes.
+        self.capture_bonus_paid = self.captured;
+        self.return_bonus_paid = self.phase == MissionPhase::Done;
         self.dwell_steps = 0;
         self.step_count = 0;
         self.capture_attempts = 0;
@@ -639,6 +820,10 @@ impl MissionEnvironment {
         }
         self.tension = 0.0;
         self.tension_stable_steps = 0;
+        self.prev_bearing = None;
+        self.prev_bearing_phase = None;
+        self.climb_rate = 0.0;
+        self.prev_altitude = None;
         self.cached_features = self.compute_features();
         MissionReset {
             avionics: self.inner.observation(),
@@ -653,7 +838,7 @@ impl MissionEnvironment {
     /// the agent it was already sitting on the pickup. The reset and every
     /// step now share this computation, so the features always describe the
     /// state the observation was taken in.
-    fn compute_features(&self) -> MissionFeatures {
+    fn compute_features(&mut self) -> MissionFeatures {
         let s = self.inner.aircraft_state();
         let heading = s.euler_angles().2;
         let pickup_bearing = f64::atan2(
@@ -666,6 +851,41 @@ impl MissionEnvironment {
         let pickup_distance = ((s.pos_x - self.scenario.pickup_north).powi(2)
             + (s.pos_y - self.scenario.pickup_east).powi(2))
         .sqrt();
+
+        // The two rate channels make the hand-tuned controller's memory
+        // observable to a feedforward policy. Both use the same constants as
+        // `HeuristicPolicy` (dt from MissionConfig, climb low-pass α=0.05) so
+        // behaviour cloning can reproduce its commands exactly.
+        let active_bearing = if matches!(self.phase, MissionPhase::Return | MissionPhase::Done) {
+            home_bearing
+        } else {
+            pickup_bearing
+        };
+        let bearing_rate = if self.prev_bearing_phase != Some(self.phase) {
+            self.prev_bearing_phase = Some(self.phase);
+            self.prev_bearing = None;
+            0.0
+        } else {
+            self.prev_bearing
+                .map(|prev| wrap_pi(active_bearing - prev) / self.config.dt)
+                .unwrap_or(0.0)
+        };
+        self.prev_bearing = Some(active_bearing);
+
+        let baro_altitude = self.inner.observation()[10];
+        let climb_rate = match self.prev_altitude {
+            Some(prev) => {
+                let raw = (baro_altitude - prev) / self.config.dt;
+                self.climb_rate += 0.05 * (raw - self.climb_rate);
+                self.climb_rate
+            }
+            None => {
+                self.climb_rate = 0.0;
+                0.0
+            }
+        };
+        self.prev_altitude = Some(baro_altitude);
+
         MissionFeatures {
             pickup_distance_norm: pickup_distance / 2500.0,
             pickup_bearing_sin: pickup_bearing.sin(),
@@ -690,6 +910,20 @@ impl MissionEnvironment {
             horizontal_offset_norm: pickup_distance / self.config.pickup_radius.max(1e-6),
             vertical_offset_norm: (s.altitude() - self.scenario.pickup_altitude).abs()
                 / self.config.pickup_vertical_tolerance.max(1e-6),
+            bearing_rate_norm: (bearing_rate / 2.0).clamp(-5.0, 5.0),
+            climb_rate_norm: (climb_rate / 2.0).clamp(-5.0, 5.0),
+            speed_target_error_norm: {
+                let target = if matches!(self.phase, MissionPhase::Capture)
+                    || (self.phase == MissionPhase::Outbound
+                        && pickup_distance <= 4.0 * self.config.pickup_radius)
+                {
+                    self.capture_speed
+                } else {
+                    self.travel_speed()
+                }
+                .max(1.0);
+                ((s.airspeed() - target) / target).clamp(-5.0, 5.0)
+            },
         }
     }
 
@@ -846,36 +1080,101 @@ impl MissionEnvironment {
             }
         }
 
+        let s = self.inner.aircraft_state();
+        let home_distance = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
+        let airspeed = s.airspeed();
+        let altitude = s.altitude();
+
+        // Outbound shaping applies only while the pickup is still the goal.
+        // Paying it during Return would subtract a metre for every metre flown
+        // away from the pickup — i.e. punish the entire home leg.
+        let travelling_to_pickup = matches!(
+            self.phase,
+            MissionPhase::Outbound | MissionPhase::Capture
+        );
+        let progress_outbound = if travelling_to_pickup {
+            self.previous_pickup_distance.max(0.0) - pickup_distance.max(0.0)
+        } else {
+            0.0
+        };
+
+        // Return is the mirror image: decreasing home distance is progress.
+        let heading_home = matches!(self.phase, MissionPhase::Return | MissionPhase::Done);
+        let progress_inbound = if heading_home {
+            self.previous_home_distance.max(0.0) - home_distance.max(0.0)
+        } else {
+            0.0
+        };
+
+        // The altitude setpoint follows the active gate: line up with the
+        // pickup on the way out, with the home gate on the way back.
+        let target_altitude = if heading_home {
+            self.config.cruise_altitude
+        } else {
+            pickup_altitude
+        };
+        let altitude_error = (target_altitude - altitude).abs() / 500.0;
+
+        // Capture is speed-sensitive; transit legs only punish being too slow
+        // (faster is never penalised, so the agent can outrun the exam clock).
+        // Close to the pickup on Outbound the target ramps to capture speed.
+        let travel_speed = self.travel_speed().max(1.0);
+        let (target_speed, two_sided) = if self.phase == MissionPhase::Capture
+            || (self.phase == MissionPhase::Outbound
+                && pickup_distance <= 4.0 * self.config.pickup_radius)
+        {
+            (capture_speed, true)
+        } else {
+            (travel_speed, false)
+        };
+        let speed_error = if two_sided {
+            (airspeed - target_speed).abs() / target_speed.max(1.0)
+        } else {
+            (target_speed - airspeed).max(0.0) / target_speed
+        };
+
+        let dwell_fraction = (self.dwell_steps as f64
+            / self.config.capture_dwell_steps.max(1) as f64)
+            .clamp(0.0, 1.0);
+        let misalignment = if pickup_distance > self.config.pickup_radius {
+            0.0
+        } else {
+            ((pickup_distance - self.config.pickup_radius).max(0.0) / self.config.pickup_radius)
+                + ((airspeed - capture_speed).max(0.0) / capture_speed)
+        };
+        let dwell_penalty = if self.phase == MissionPhase::Capture {
+            1.0 - dwell_fraction
+        } else {
+            0.0
+        };
+
+        // Terminal bonuses fire on the transition step only. `captured` stays
+        // latched in MissionContext for telemetry and gating.
+        let captured_event = self.captured && !self.capture_bonus_paid;
+        let returned_event = self.phase == MissionPhase::Done && !self.return_bonus_paid;
+        self.capture_bonus_paid |= captured_event;
+        self.return_bonus_paid |= returned_event;
+
         let signals = MissionSignals {
-            progress_outbound: self.previous_pickup_distance.max(0.0) - pickup_distance.max(0.0),
-            progress_inbound: 0.0,
-            altitude_error: (pickup_altitude - self.inner.aircraft_state().altitude()).abs()
-                / 500.0,
-            speed_error: (self.inner.aircraft_state().airspeed() - capture_speed).abs()
-                / capture_speed,
-            capture_alignment: if pickup_distance > self.config.pickup_radius {
-                0.0
-            } else {
-                ((pickup_distance - self.config.pickup_radius).max(0.0) / self.config.pickup_radius)
-                    + ((self.inner.aircraft_state().airspeed() - capture_speed).max(0.0)
-                        / capture_speed)
-            },
-            dwell_fraction: self.dwell_steps as f64 / self.config.capture_dwell_steps as f64,
+            progress_outbound,
+            progress_inbound,
+            altitude_error,
+            speed_error,
+            capture_alignment: misalignment + dwell_penalty,
+            dwell_fraction,
             time_penalty: 1.0,
             energy_penalty: action.throttle.clamp(0.0, 1.0),
             crash: matches!(
                 termination,
                 MissionTermination::GroundImpact | MissionTermination::OutOfBounds
             ),
-            captured: (self.phase == MissionPhase::Capture
-                && self.dwell_steps >= self.config.capture_dwell_steps)
-                || self.phase == MissionPhase::Return
-                || self.phase == MissionPhase::Done,
-            returned: self.phase == MissionPhase::Done,
+            captured: captured_event,
+            returned: returned_event,
         };
 
         let features = self.compute_features();
         self.previous_pickup_distance = pickup_distance;
+        self.previous_home_distance = home_distance;
         self.cached_features = features;
         self.last_signals = signals;
         MissionStep {
@@ -902,6 +1201,18 @@ impl MissionEnvironment {
     pub fn capture_speed(&self) -> f64 {
         self.capture_speed
     }
+
+    /// Practical fast-transit airspeed used for outbound/return shaping.
+    ///
+    /// The config's nominal `cruise_airspeed` (55 m/s) is a design target,
+    /// not something this airframe's controller sustains in the exam. Using a
+    /// multiple of the physically derived capture speed keeps the shaping
+    /// achievable while still giving the agent room to fly faster than the
+    /// heuristic's 18 m/s cruise and finish the 1.5/2 km legs in time.
+    fn travel_speed(&self) -> f64 {
+        2.5 * self.capture_speed
+    }
+
     pub fn aircraft_config(&self) -> &AircraftConfig {
         self.inner.aircraft_config()
     }
