@@ -1715,7 +1715,7 @@ impl DashApp {
                                 .iter()
                                 .map(|p| p[1])
                                 .fold(f64::NEG_INFINITY, f64::max)),
-                            fmt(series.last().unwrap()[1])
+                            fmt(series.last().map(|p| p[1]).unwrap_or(0.0))
                         ));
                     } else {
                         ui.label("No data");
