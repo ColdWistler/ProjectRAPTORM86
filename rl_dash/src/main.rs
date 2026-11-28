@@ -24,13 +24,10 @@ use std::time::{Duration, SystemTime};
 use eframe::egui;
 use sysinfo::{Disks, Networks, System};
 
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points, Polygon, VLine};
-use serde::Deserialize;
 
 mod flight;
 mod model;
 
-use model::*;
 
 /// Metric registry — keys mirror `metrics.jsonl` fields (and
 /// `godot/scripts/rl_chart.gd` / `rl_agent/dashboard.html`).
@@ -91,7 +88,6 @@ pub(crate) const PALETTE: [egui::Color32; 8] = [
 ];
 
 /// Cap per-run records so a pathological file can't grow memory forever.
-const MAX_RECORDS: usize = 300_000;
 
 /// How often the UI repaints and re-reads telemetry files. Polling on a
 /// wall-clock cadence (not a repaint count) keeps file/rescan traffic constant
@@ -231,10 +227,12 @@ pub(crate) fn fmt(v: f64) -> String {
 
 // ── The app ──────────────────────────────────────────────────────────
 
-use std::time::Instant;
 
 mod app;
 mod panels_system;
+
+#[cfg(test)]
+use model::{discover_runs, short_backend, DetailTab, GroupMode, MetricsRecord, RunManifest, RunModel, ViewMode, XMode};
 
 pub(crate) use app::*;
 
