@@ -16,18 +16,15 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::BTreeMap;
-use std::io::{Read, Seek, SeekFrom};
+#[cfg(test)]
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::time::{Duration, SystemTime};
 
 use eframe::egui;
-use sysinfo::{Disks, Networks, System};
-
 
 mod flight;
 mod model;
-
 
 /// Metric registry — keys mirror `metrics.jsonl` fields (and
 /// `godot/scripts/rl_chart.gd` / `rl_agent/dashboard.html`).
@@ -86,8 +83,6 @@ pub(crate) const PALETTE: [egui::Color32; 8] = [
     egui::Color32::from_rgb(77, 217, 217),
     egui::Color32::from_rgb(140, 217, 115),
 ];
-
-/// Cap per-run records so a pathological file can't grow memory forever.
 
 /// How often the UI repaints and re-reads telemetry files. Polling on a
 /// wall-clock cadence (not a repaint count) keeps file/rescan traffic constant
@@ -227,13 +222,15 @@ pub(crate) fn fmt(v: f64) -> String {
 
 // ── The app ──────────────────────────────────────────────────────────
 
-
 mod app;
 mod panels_charts;
 mod panels_system;
 
 #[cfg(test)]
-use model::{discover_runs, short_backend, DetailTab, GroupMode, MetricsRecord, RunManifest, RunModel, ViewMode, XMode};
+use model::{
+    discover_runs, short_backend, DetailTab, GroupMode, MetricsRecord, RunManifest, RunModel,
+    ViewMode, XMode,
+};
 
 pub(crate) use app::*;
 

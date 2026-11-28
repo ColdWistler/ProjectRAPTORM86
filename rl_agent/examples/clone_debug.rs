@@ -33,17 +33,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut err = [0.0f64; 4];
     let n = batch.samples();
     for (ob, target) in obs_norm
-        .chunks_exact(MISSION_OBS_DIM)
-        .zip(batch.actions.chunks_exact(4))
+        .as_chunks::<MISSION_OBS_DIM>().0.iter()
+        .zip(batch.actions.as_chunks::<4>().0.iter())
     {
-        let x = Tensor::<Cpu, 1>::from_floats(ob, &device).reshape([1, MISSION_OBS_DIM]);
+        let x = Tensor::<Cpu, 1>::from_floats(ob.as_slice(), &device).reshape([1, MISSION_OBS_DIM]);
         let mu: Vec<f32> = net.mean(x).into_data().to_vec::<f32>()?;
-        for d in 0..4 {
-            err[d] += (mu[d] as f64 - target[d] as f64).powi(2);
+        for (d, e) in err.iter_mut().enumerate() {
+            *e += (mu[d] as f64 - target[d] as f64).powi(2);
         }
     }
-    for d in 0..4 {
-        println!("channel {d} raw-mu rmse {:.4}", (err[d] / n as f64).sqrt());
+    for (d, e) in err.iter().enumerate() {
+        println!("channel {d} raw-mu rmse {:.4}", (*e / n as f64).sqrt());
     }
     Ok(())
 }

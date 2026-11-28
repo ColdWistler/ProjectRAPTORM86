@@ -3,15 +3,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points, Polygon, VLine};
 use sysinfo::{Disks, Networks, System};
 
 use crate::flight;
 use crate::model::*;
-use crate::{
-    best_so_far, fmt, fmt_duration, log10_pts, lower_is_better, short_run_label,
-    smooth, value_color, CKPT_MARKER, EVAL_MARKER, METRICS, PALETTE, POLL_MS, RESCAN_EVERY_POLLS,
-};
+use crate::{short_run_label, METRICS, POLL_MS, RESCAN_EVERY_POLLS};
 
 pub(crate) struct DashApp {
     pub(crate) runs_root: PathBuf,
@@ -915,7 +911,6 @@ impl DashApp {
             }
         });
     }
-
 }
 
 pub(crate) fn parse_args() -> (PathBuf, usize) {

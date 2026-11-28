@@ -2,6 +2,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+type SeriesCache = std::cell::RefCell<std::collections::HashMap<(String, XMode), Vec<[f64; 2]>>>;
+
 use serde::Deserialize;
 
 pub const MAX_RECORDS: usize = 300_000;
@@ -334,7 +336,7 @@ pub struct RunModel {
     pub(crate) file_mtime: Option<SystemTime>,
     pub(crate) error: Option<String>,
     x_cache: std::cell::RefCell<std::collections::HashMap<XMode, Vec<f64>>>,
-    series_cache: std::cell::RefCell<std::collections::HashMap<(String, XMode), Vec<[f64; 2]>>>,
+    series_cache: SeriesCache,
 }
 
 /// Inode for replacement detection, on Unix only.
@@ -477,7 +479,10 @@ impl RunModel {
                 continue;
             }
             match serde_json::from_str::<MetricsRecord>(line) {
-                Ok(rec) => { self.records.push(rec); added = true; }
+                Ok(rec) => {
+                    self.records.push(rec);
+                    added = true;
+                }
                 Err(e) => {
                     self.error = Some(format!("failed to parse metrics.jsonl line: {e}"));
                 }
@@ -488,7 +493,9 @@ impl RunModel {
             self.records.drain(..drop);
             added = true;
         }
-        if added { self.invalidate_cache(); }
+        if added {
+            self.invalidate_cache();
+        }
     }
 
     /// Quick sparkline (last n points) for a metric in iteration mode
@@ -555,7 +562,8 @@ impl RunModel {
         }
         let xs = self.x_values(mode);
         let mut cum_episodes = 0.0;
-        let v: Vec<[f64; 2]> = self.records
+        let v: Vec<[f64; 2]> = self
+            .records
             .iter()
             .zip(&xs)
             .filter_map(|(r, &x)| {

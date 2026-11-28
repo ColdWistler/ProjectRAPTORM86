@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 
 use eframe::egui;
-use egui_plot::{Bar, BarChart, Legend, Line, LineStyle, Plot, PlotPoints, Points, Polygon, VLine};
+use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points, Polygon, VLine};
 
 use crate::app::DashApp;
 use crate::model::*;
-use crate::{best_so_far, fmt, fmt_duration, log10_pts, lower_is_better, smooth, value_color, CKPT_MARKER, EVAL_MARKER, METRICS, PALETTE};
+use crate::{
+    best_so_far, fmt, fmt_duration, log10_pts, lower_is_better, smooth, value_color, CKPT_MARKER,
+    EVAL_MARKER, PALETTE,
+};
 
 impl DashApp {
     pub(crate) fn plot_panel(&mut self, ui: &mut egui::Ui) {
