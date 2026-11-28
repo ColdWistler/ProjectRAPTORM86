@@ -63,7 +63,7 @@ fn mission_training_run_completes_and_writes_a_32_channel_checkpoint() {
     assert!(stdout.contains("training complete"), "stdout:\n{stdout}");
     let net: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("net.json")).unwrap()).unwrap();
-    assert_eq!(net["obs_dim"], 32);
+    assert_eq!(net["obs_dim"], rl_agent::contracts::MISSION_OBS_DIM as u64);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
