@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points, Polygon, VLine};
@@ -9,9 +9,8 @@ use sysinfo::{Disks, Networks, System};
 use crate::flight;
 use crate::model::*;
 use crate::{
-    best_so_far, fmt, fmt_duration, history_points, log10_pts, lower_is_better, short_run_label,
+    best_so_far, fmt, fmt_duration, log10_pts, lower_is_better, short_run_label,
     smooth, value_color, CKPT_MARKER, EVAL_MARKER, METRICS, PALETTE, POLL_MS, RESCAN_EVERY_POLLS,
-    SYS_SAMPLE_SECS,
 };
 
 pub(crate) struct DashApp {
@@ -1889,8 +1888,6 @@ impl DashApp {
             );
         }
     }
-
-
 }
 
 // ── Entry point ──────────────────────────────────────────────────────

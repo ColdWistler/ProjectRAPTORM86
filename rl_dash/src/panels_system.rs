@@ -1,5 +1,5 @@
 use eframe::egui;
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
+use egui_plot::{Legend, Line, LineStyle, Plot};
 
 use crate::app::DashApp;
 use crate::{history_points, PALETTE, SYS_SAMPLE_SECS};
