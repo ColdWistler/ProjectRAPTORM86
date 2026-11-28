@@ -99,7 +99,10 @@ fn mission_training_writes_expert_mission_and_reward_json() {
     assert_eq!(expert["model"], "ppo");
     assert_eq!(expert["reward_profile"], "balanced");
     assert_eq!(expert["specialization"], "full");
-    assert_eq!(expert["obs_mask"].as_array().unwrap().len(), MISSION_OBS_DIM);
+    assert_eq!(
+        expert["obs_mask"].as_array().unwrap().len(),
+        MISSION_OBS_DIM
+    );
 
     let mission = read_json(&dir, "mission.json");
     assert_eq!(mission["contract"], "mission.v1");

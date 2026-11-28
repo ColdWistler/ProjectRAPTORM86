@@ -511,7 +511,10 @@ mod tests {
             capture_events, 1,
             "capture bonus must fire exactly once, not once per Return step"
         );
-        assert!(env.context().captured, "capture must still latch in context");
+        assert!(
+            env.context().captured,
+            "capture must still latch in context"
+        );
     }
 
     #[test]
@@ -800,8 +803,7 @@ impl MissionEnvironment {
         self.home_north = start_north;
         self.home_east = start_east;
         self.phase = scenario.initial_phase;
-        self.captured = self.phase == MissionPhase::Return
-            || self.phase == MissionPhase::Done;
+        self.captured = self.phase == MissionPhase::Return || self.phase == MissionPhase::Done;
         // A scenario that starts in Return already earned its capture bonus
         // before the episode; only pay the return bonus when it completes.
         self.capture_bonus_paid = self.captured;
@@ -1088,10 +1090,8 @@ impl MissionEnvironment {
         // Outbound shaping applies only while the pickup is still the goal.
         // Paying it during Return would subtract a metre for every metre flown
         // away from the pickup — i.e. punish the entire home leg.
-        let travelling_to_pickup = matches!(
-            self.phase,
-            MissionPhase::Outbound | MissionPhase::Capture
-        );
+        let travelling_to_pickup =
+            matches!(self.phase, MissionPhase::Outbound | MissionPhase::Capture);
         let progress_outbound = if travelling_to_pickup {
             self.previous_pickup_distance.max(0.0) - pickup_distance.max(0.0)
         } else {

@@ -271,6 +271,24 @@ impl Environment {
         -self.config.w_crash
     }
 
+    /// Weather-termination bonus a caller adds when `EnvStep::terminated`
+    /// fired from extreme weather.
+    pub fn weather_crash_penalty(&self) -> f64 {
+        self.weather
+            .as_ref()
+            .map(|wx| wx.weather_crash_penalty())
+            .unwrap_or(0.0)
+    }
+
+    /// Canonical terminal penalty for a terminated episode step.
+    ///
+    /// This bundles ground-impact crash penalty and any weather-triggered
+    /// termination penalty. Callers should apply this once when
+    /// `EnvStep.terminated` is true to avoid inconsistent reward accounting.
+    pub fn terminal_penalty(&self) -> f64 {
+        self.crash_penalty() + self.weather_crash_penalty()
+    }
+
     /// Current step index within the episode (0-based).
     pub fn step_count(&self) -> usize {
         self.step_count
@@ -296,15 +314,6 @@ impl Environment {
         self.weather
             .as_ref()
             .map(|wx| wx.reward_penalty_total())
-            .unwrap_or(0.0)
-    }
-
-    /// Weather-termination bonus a caller adds when `EnvStep::terminated`
-    /// fired from extreme weather.
-    pub fn weather_crash_penalty(&self) -> f64 {
-        self.weather
-            .as_ref()
-            .map(|wx| wx.weather_crash_penalty())
             .unwrap_or(0.0)
     }
 
@@ -611,6 +620,11 @@ impl AvionicsEnvironment {
         -self.config.w_crash
     }
 
+    /// Canonical terminal penalty for a terminated episode step.
+    pub fn terminal_penalty(&self) -> f64 {
+        self.crash_penalty()
+    }
+
     /// Current step index within the episode (0-based).
     pub fn step_count(&self) -> usize {
         self.step_count
@@ -815,7 +829,7 @@ mod tests {
             let r = env.step(action);
             total += r.reward;
             if r.terminated {
-                total += env.crash_penalty();
+                total += env.terminal_penalty();
                 crashed = true;
                 break;
             }
@@ -824,6 +838,42 @@ mod tests {
         assert!(
             total < 0.0,
             "expected negative cumulative reward, got {total}"
+        );
+    }
+
+    #[test]
+    fn terminal_penalty_includes_weather_penalty_when_weather_terminates() {
+        let mut env = Environment::with_config(
+            if std::path::Path::new("../aircraft.toml").exists() {
+                "../aircraft.toml"
+            } else {
+                "aircraft.toml"
+            },
+            EnvConfig {
+                dt: 0.05,
+                max_steps: 10_000,
+                weather_config: Some({
+                    let mut cfg =
+                        WeatherConfig::from_preset(crate::weather::WeatherPreset::Storm, 7);
+                    cfg.deterministic = true;
+                    cfg.extreme_weather_termination = true;
+                    cfg.severe_exposure_limit = 0.0;
+                    cfg.gust_termination_limit = 1_000.0;
+                    cfg.visibility_timeout = 1_000.0;
+                    cfg
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("aircraft.toml should load");
+        env.reset();
+        let r = env.step(ControlAction::neutral());
+        assert!(r.terminated, "extreme weather should terminate");
+        assert!(
+            env.terminal_penalty() < env.crash_penalty(),
+            "weather termination should add extra penalty: crash {}, terminal {}",
+            env.crash_penalty(),
+            env.terminal_penalty()
         );
     }
 

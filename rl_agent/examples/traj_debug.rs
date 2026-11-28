@@ -23,14 +23,22 @@ fn scenario() -> MissionScenario {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cp = load_checkpoint::<Cpu>("/tmp/mission_dagger2", &cpu_device(), 42)?;
     let cfg = MissionConfig::default();
-    let mut learned = RlPolicy::new(cp.algorithm, cp.normalizer, rl_agent::policy::ExpertCard {
-        id: "bc".into(), model: rl_agent::policy::ModelKind::Ppo,
-        specialization: rl_agent::policy::Specialization::Full,
-        contract: rl_agent::contracts::MISSION_CONTRACT.into(),
-        reward_profile: "balanced".into(),
-        obs_mask: (0..rl_agent::contracts::MISSION_OBS_DIM).collect(), trained_steps: 0, seed: 42,
-        git_commit: "x".into(), notes: "x".into(),
-    });
+    let mut learned = RlPolicy::new(
+        cp.algorithm,
+        cp.normalizer,
+        rl_agent::policy::ExpertCard {
+            id: "bc".into(),
+            model: rl_agent::policy::ModelKind::Ppo,
+            specialization: rl_agent::policy::Specialization::Full,
+            contract: rl_agent::contracts::MISSION_CONTRACT.into(),
+            reward_profile: "balanced".into(),
+            obs_mask: (0..rl_agent::contracts::MISSION_OBS_DIM).collect(),
+            trained_steps: 0,
+            seed: 42,
+            git_commit: "x".into(),
+            notes: "x".into(),
+        },
+    );
 
     let mut env = flight_core::MissionEnvironment::new("m_sweep_mini.toml", cfg.clone(), 7)?;
     let capture_speed = cfg.resolve_capture_speed(env.aircraft_config());
@@ -44,8 +52,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("step | alt   spd  | clone roll pitch thr   | heur roll pitch thr    | brate crate");
     for step in 0..1200 {
         let ctx = PolicyContext {
-            phase: env.phase(), step,
-            captured: matches!(env.phase(), flight_core::MissionPhase::Return | flight_core::MissionPhase::Done),
+            phase: env.phase(),
+            step,
+            captured: matches!(
+                env.phase(),
+                flight_core::MissionPhase::Return | flight_core::MissionPhase::Done
+            ),
             features: Some(features),
         };
         let obsf: Vec<f32> = obs.iter().map(|&v| v as f32).collect();
@@ -58,13 +70,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let av = flight_core::AvionicsAction {
-            roll_cmd: a[0] as f64, pitch_cmd: a[1] as f64,
-            yaw_rate_cmd: a[2] as f64, throttle: (a[3] as f64).clamp(0.0, 1.0),
+            roll_cmd: a[0] as f64,
+            pitch_cmd: a[1] as f64,
+            yaw_rate_cmd: a[2] as f64,
+            throttle: (a[3] as f64).clamp(0.0, 1.0),
         };
         let out = env.step(av);
         obs = mission_observation(&out.avionics, &out.features).to_vec();
         features = out.features;
-        if out.terminated || out.truncated { println!("ended at {step}: {:?}", out.termination); break; }
+        if out.terminated || out.truncated {
+            println!("ended at {step}: {:?}", out.termination);
+            break;
+        }
     }
     Ok(())
 }

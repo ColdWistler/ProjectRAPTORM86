@@ -470,21 +470,28 @@ impl RunModel {
         let path = self.dir.join("metrics.jsonl");
         let mut f = match std::fs::File::open(&path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && self.records.is_empty() => {
-                // Brand-new run whose metrics.jsonl hasn't been created yet —
-                // benign (discovery already treats run.json-only dirs as runs).
-                return;
-            }
-            Err(_) => {
-                // If we have records already, don't clear them on transient errors
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Brand-new run whose metrics.jsonl hasn't been created yet is
+                // benign. If a previously-read file disappeared, keep existing
+                // records but surface the state.
                 if self.records.is_empty() {
-                    self.error = Some("metrics.jsonl not found or unreadable".into());
+                    self.error = None;
+                } else {
+                    self.error = Some("metrics.jsonl missing; keeping last loaded records".into());
                 }
                 return;
             }
+            Err(e) => {
+                self.error = Some(format!("metrics.jsonl unreadable: {e}"));
+                return;
+            }
         };
-        let Ok(meta) = f.metadata() else {
-            return;
+        let meta = match f.metadata() {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(format!("metrics.jsonl metadata unreadable: {e}"));
+                return;
+            }
         };
         let len = meta.len();
         let ino = inode_of(&meta);
@@ -501,20 +508,29 @@ impl RunModel {
         if replaced || truncated || rewritten {
             self.file_len = 0;
             self.records.clear();
+            self.error = None;
         }
         self.file_ino = ino;
         self.file_mtime = mtime;
         if len == self.file_len {
+            // Successful stat/open path with no new bytes: clear stale
+            // transient read errors.
+            if self
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("unreadable") || e.contains("failed to read"))
+            {
+                self.error = None;
+            }
             return;
         }
-        if f.seek(SeekFrom::Start(self.file_len)).is_err() {
+        if let Err(e) = f.seek(SeekFrom::Start(self.file_len)) {
+            self.error = Some(format!("failed to seek metrics.jsonl: {e}"));
             return;
         }
         let mut buf = String::new();
-        if f.read_to_string(&mut buf).is_err() {
-            if self.records.is_empty() {
-                self.error = Some("failed to read metrics.jsonl".into());
-            }
+        if let Err(e) = f.read_to_string(&mut buf) {
+            self.error = Some(format!("failed to read metrics.jsonl: {e}"));
             return;
         }
         // Only consume *complete* lines: a read can race a partially-flushed
@@ -536,8 +552,13 @@ impl RunModel {
             if line.is_empty() {
                 continue;
             }
-            if let Ok(rec) = serde_json::from_str::<MetricsRecord>(line) {
-                self.records.push(rec);
+            match serde_json::from_str::<MetricsRecord>(line) {
+                Ok(rec) => self.records.push(rec),
+                Err(e) => {
+                    // Keep previously parsed data; report parse issue so UI can
+                    // surface it instead of silently dropping lines.
+                    self.error = Some(format!("failed to parse metrics.jsonl line: {e}"));
+                }
             }
         }
         if self.records.len() > MAX_RECORDS {

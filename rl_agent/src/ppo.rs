@@ -187,7 +187,11 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
         let action_dim = self.net_cfg.action_dim;
         let n = targets_flat.len() / action_dim;
         assert!(n > 0, "cannot imitate from an empty batch");
-        assert_eq!(obs_norm_flat.len(), n * obs_dim, "imitation obs count mismatch");
+        assert_eq!(
+            obs_norm_flat.len(),
+            n * obs_dim,
+            "imitation obs count mismatch"
+        );
 
         let mb_size = minibatch.min(n).max(1);
         let mut indices: Vec<usize> = (0..n).collect();
@@ -202,9 +206,8 @@ impl<B: AutodiffBackend<FloatElem = f32>> PpoAgent<B> {
                 let mut mb_target = Vec::with_capacity(m * action_dim);
                 for &i in idx {
                     mb_obs.extend_from_slice(&obs_norm_flat[i * obs_dim..(i + 1) * obs_dim]);
-                    mb_target.extend_from_slice(
-                        &targets_flat[i * action_dim..(i + 1) * action_dim],
-                    );
+                    mb_target
+                        .extend_from_slice(&targets_flat[i * action_dim..(i + 1) * action_dim]);
                 }
                 let obs_t = Tensor::<B, 1>::from_floats(mb_obs.as_slice(), &self.device)
                     .reshape([m, obs_dim]);
@@ -400,7 +403,9 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for PpoAgent<B> {
         epochs: usize,
         minibatch: usize,
     ) -> Option<f32> {
-        Some(PpoAgent::imitate(self, obs_norm, targets, epochs, minibatch))
+        Some(PpoAgent::imitate(
+            self, obs_norm, targets, epochs, minibatch,
+        ))
     }
 
     fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {

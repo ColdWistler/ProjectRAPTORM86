@@ -147,8 +147,7 @@ where
         let mut obs = env.reset_with_scenario_pub(scenario);
         expert.reset();
         for _ in 0..max_steps {
-            let context =
-                EnvSpec::mission_context(env).expect("mission environment has a context");
+            let context = EnvSpec::mission_context(env).expect("mission environment has a context");
             let ctx = PolicyContext {
                 phase: context.phase,
                 step: context.step,
@@ -190,7 +189,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{OBS_BEARING_RATE, OBS_CLIMB_RATE, OBS_PHASE, MISSION_OBS_DIM};
+    use crate::contracts::{MISSION_OBS_DIM, OBS_BEARING_RATE, OBS_CLIMB_RATE, OBS_PHASE};
     use flight_core::MissionConfig;
 
     fn env() -> MissionEnv {
@@ -228,7 +227,11 @@ mod tests {
         assert!(batch.samples() > 0);
         assert_eq!(batch.obs.len(), batch.samples() * MISSION_OBS_DIM);
         assert_eq!(batch.actions.len(), batch.samples() * crate::ACTION_DIM);
-        assert!(batch.obs.iter().chain(&batch.actions).all(|v| v.is_finite()));
+        assert!(batch
+            .obs
+            .iter()
+            .chain(&batch.actions)
+            .all(|v| v.is_finite()));
     }
 
     #[test]
@@ -236,10 +239,17 @@ mod tests {
         let mut e = env();
         let batch = collect_heuristic_demos(&mut e, 1, 4500);
         assert_eq!(batch.episodes, 1);
-        assert!(batch.samples() > 0, "the heuristic must produce demonstrations");
+        assert!(
+            batch.samples() > 0,
+            "the heuristic must produce demonstrations"
+        );
         assert_eq!(batch.obs.len(), batch.samples() * MISSION_OBS_DIM);
         assert_eq!(batch.actions.len(), batch.samples() * crate::ACTION_DIM);
-        assert!(batch.obs.iter().chain(&batch.actions).all(|v| v.is_finite()));
+        assert!(batch
+            .obs
+            .iter()
+            .chain(&batch.actions)
+            .all(|v| v.is_finite()));
         let phases: std::collections::BTreeSet<i32> = batch
             .obs
             .chunks(MISSION_OBS_DIM)

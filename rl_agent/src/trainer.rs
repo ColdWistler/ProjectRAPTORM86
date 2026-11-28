@@ -55,7 +55,10 @@ pub trait EnvSpec {
     /// Apply a continuous action (tanh-space), advancing the sim one `dt`.
     fn step(&mut self, action: &[f32]) -> StepOutcome;
     /// Penalty added when a step ends in termination (≤ 0).
-    fn crash_penalty(&self) -> f64;
+    fn terminal_penalty(&self) -> f64;
+    fn crash_penalty(&self) -> f64 {
+        self.terminal_penalty()
+    }
     /// Target cruise altitude (m) — used by the evaluator.
     fn target_altitude(&self) -> f64;
     /// Target cruise airspeed (m/s) — used by the evaluator.
@@ -151,8 +154,8 @@ impl EnvSpec for AvionicsEnv {
         }
     }
 
-    fn crash_penalty(&self) -> f64 {
-        self.inner.crash_penalty()
+    fn terminal_penalty(&self) -> f64 {
+        self.inner.terminal_penalty()
     }
 
     fn target_altitude(&self) -> f64 {
@@ -1022,7 +1025,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
 
             let mut reward = outcome.reward;
             if outcome.terminated {
-                reward += env.crash_penalty();
+                reward += env.terminal_penalty();
             }
             // Sample the true state once per step when either consumer needs
             // it. `env.step` has already run, so the frame reports the state
@@ -1347,7 +1350,7 @@ pub fn evaluate<B: AutodiffBackend<FloatElem = f32>>(
             let out = env.step(&action);
             total_reward += out.reward;
             if out.terminated {
-                total_reward += env.crash_penalty();
+                total_reward += env.terminal_penalty();
                 crashed = true;
             }
             alt_err += (out.obs[10] - target_alt).abs();

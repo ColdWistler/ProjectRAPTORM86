@@ -15,8 +15,8 @@
 
 use nalgebra::{UnitQuaternion, Vector3};
 
+use crate::aero::aero_flow;
 use crate::aero::ControlInputs;
-use crate::aero::{compute_forces_with_terrain, compute_moments_with_terrain};
 use crate::config::AircraftConfig;
 use crate::shape::compute_shape_wind;
 use crate::state::AircraftState;
@@ -114,7 +114,8 @@ fn derivatives(
 ) -> (DynState, Vector3<f64>) {
     // --- Reconstruct an AircraftState to reuse aero/observer logic ------
     let aircraft = s.clone().into_state();
-    let mut forces = compute_forces_with_terrain(&aircraft, config, controls, wind_earth, terrain);
+    let flow = aero_flow(&aircraft, config, controls, wind_earth, terrain);
+    let mut forces = flow.forces(&aircraft, config, controls);
 
     // Shape-based wind interaction: the imposed wind pushes on the aircraft's
     // flat-plate collision-shape panels, adding a geometry-dependent force.
@@ -157,8 +158,7 @@ fn derivatives(
     let alpha_dot = (s.u * accel.z - s.w * accel.x) / v_t_sq.max(ALPHA_DOT_SQ_MIN);
 
     // --- Rotational dynamics (Euler's equations) ------------------------
-    let mut moments =
-        compute_moments_with_terrain(&aircraft, config, controls, alpha_dot, wind_earth, terrain);
+    let mut moments = flow.moments(&aircraft, config, controls, alpha_dot);
     moments += shape_moment;
     let ixx = config.ixx.max(1e-6);
     let iyy = config.iyy.max(1e-6);

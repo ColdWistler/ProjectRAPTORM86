@@ -391,6 +391,284 @@ pub fn ground_effect_force_delta(
     Vector3::new(dlift * alpha.sin(), 0.0, -dlift * alpha.cos())
 }
 
+/// Precomputed aerodynamic/propulsive flow state shared by force and moment
+/// evaluation. Computing this once avoids repeating atmosphere, wind, Mach,
+/// ground-effect, and coefficient work when both forces and moments are needed
+/// (e.g. RK4 substeps and `compute_forces_moments`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AeroFlow {
+    alpha: f64,
+    beta: f64,
+    q_dyn: f64,
+    mach: f64,
+    v_tas: f64,
+    flap: f64,
+    alpha_stall_pos: f64,
+    alpha_stall_neg: f64,
+    cl: f64,
+    cd: f64,
+    throttle: f64,
+    density_factor: f64,
+    pitch_sense: f64,
+    ground_effect_sigma: f64,
+}
+
+impl AeroFlow {
+    pub(crate) fn from_state(
+        state: &AircraftState,
+        config: &AircraftConfig,
+        controls: ControlInputs,
+        wind_earth: &Vector3<f64>,
+        terrain: Option<&Terrain>,
+    ) -> Self {
+        // --- Air-relative velocity: the aero acts on the relative wind, not the
+        //     ground-referenced velocity.
+        let v_air = state.air_velocity(wind_earth);
+        let v_tas = v_air.norm();
+        let alpha = v_air.z.atan2(v_air.x);
+        let beta = sideslip_angle_rad(v_air.y, v_air.x);
+
+        // --- Atmospheric conditions at current aircraft altitude ---
+        let atm = Atmosphere::at_altitude(state.altitude());
+        let q_dyn = atm.dynamic_pressure(v_tas);
+        let mach = atm.mach_number(v_tas);
+
+        // --- Compressibility correction (Prandtl-Glauert rule) ---
+        let pg_factor = compressibility_factor(mach);
+        let cla_effective = config.cla / pg_factor;
+
+        // --- Flap (trailing-edge) increments: lift, induced-drag factor, drag ---
+        let flap = controls.flap.clamp(0.0, FLAP_MAX_RAD); // ~40 deg max
+        let dcl_flap = config.cl_flap * flap;
+        let dcd_flap = config.cd_flap * flap;
+        // Flaps lower the positive stall angle.
+        let alpha_stall_pos = config.alpha_stall_pos - config.flap_stall_shift * flap;
+        let alpha_stall_neg = config.alpha_stall_neg;
+
+        // --- Nonlinear Lift Coefficient CL(alpha) via Viterna blend ---
+        let cl_linear = config.cl0 + cla_effective * alpha + dcl_flap;
+        // Stall-peak anchor: value of the linear branch at the stall angle so the
+        // blend starts continuous (includes PG slope + flap increment).
+        let cl_stall_peak_pos = config.cl0 + cla_effective * alpha_stall_pos + dcl_flap;
+        let cl_stall_peak_neg = config.cl0 + cla_effective * alpha_stall_neg + dcl_flap;
+        let cl_clean = compute_viterna_lift(
+            alpha,
+            cl_linear,
+            config,
+            alpha_stall_pos,
+            alpha_stall_neg,
+            cl_stall_peak_pos,
+            cl_stall_peak_neg,
+        );
+
+        // --- Ground effect (when flying close above the terrain) ---
+        // Raises the lift-curve slope (more effective CL) and suppresses induced
+        // drag as the wing approaches the surface. Computed from the altitude
+        // above the terrain surface at the aircraft's NED position.
+        let (cl_mult, cd_ind_mult, ground_effect_sigma) = match terrain {
+            Some(t) => {
+                let agl = t.altitude_above_ground(state.pos_x, state.pos_y, state.altitude());
+                let ge = ground_effect_factor(agl, config.wing_span);
+                let (cl_m, cd_m) = ground_effect_factors(agl, config.wing_span);
+                (cl_m, cd_m, ge)
+            }
+            None => (1.0, 1.0, 0.0),
+        };
+        let cl = cl_clean * cl_mult;
+
+        // --- Nonlinear Drag Coefficient CD(alpha, Mach) ---
+        // Induced drag is built from the *unge* CL and then scaled by the ground
+        // effect's induced-drag suppression, so the two corrections stay decoupled.
+        let k_induced = config.induced_drag_k();
+        let cd_induced = k_induced * cl_clean * cl_clean * cd_ind_mult;
+        let cd_base = compute_viterna_drag(
+            alpha,
+            config.cd0 + cd_induced,
+            config,
+            alpha_stall_pos,
+            alpha_stall_neg,
+        );
+
+        // Mach wave drag divergence (drag rise above Mach_crit)
+        let cd_mach = if mach > config.mach_crit {
+            let dm = mach - config.mach_crit;
+            MACH_DRAG_GAIN_K4 * dm.powi(4)
+        } else {
+            0.0
+        };
+        let cd = cd_base + cd_mach + dcd_flap;
+
+        let throttle = controls.throttle.clamp(0.0, 1.0);
+        let density_factor =
+            (atm.density_ratio).clamp(DENSITY_RATIO_CLAMP.0, DENSITY_RATIO_CLAMP.1);
+
+        // Body down-axis projection onto Earth +Z (NED): +1 upright, -1 inverted.
+        let (_, _, body_down) = state.body_axes_in_earth();
+        let pitch_sense = (PITCH_SENSE_BLEND * body_down.z).tanh();
+
+        Self {
+            alpha,
+            beta,
+            q_dyn,
+            mach,
+            v_tas,
+            flap,
+            alpha_stall_pos,
+            alpha_stall_neg,
+            cl,
+            cd,
+            throttle,
+            density_factor,
+            pitch_sense,
+            ground_effect_sigma,
+        }
+    }
+
+    pub(crate) fn forces(
+        &self,
+        state: &AircraftState,
+        config: &AircraftConfig,
+        controls: ControlInputs,
+    ) -> Vector3<f64> {
+        // Lift and drag magnitudes (Newtons)
+        let lift = self.q_dyn * config.wing_area * self.cl;
+        let drag = self.q_dyn * config.wing_area * self.cd;
+
+        // Convert lift & drag from wind frame into body axes. Lift acts in the
+        // body X-Z plane; drag is directed along the (possibly sideslipped) body
+        // velocity, so its component along the body X axis is reduced by cos(beta).
+        let cb = self.beta.cos();
+        let force_x = -drag * self.alpha.cos() * cb + lift * self.alpha.sin();
+        let force_z = -lift * self.alpha.cos() - drag * self.alpha.sin() * cb;
+
+        // --- Lateral Sideforce CY ---
+        let cy = config.cy_beta * self.beta + config.cy_dr * controls.rudder;
+        let force_y = self.q_dyn * config.wing_area * cy;
+
+        let mut forces = Vector3::new(force_x, force_y, force_z);
+
+        // --- Engine Thrust along body +X ---
+        let (engine_force, _engine_moment) = engine_forces_moments(
+            &EngineFlowInputs {
+                throttle: self.throttle,
+                v_tas: self.v_tas,
+                density_factor: self.density_factor,
+                alpha: self.alpha,
+                q: state.q,
+                r: state.r,
+                // force only; the thrust-line pitch moment is applied in moments
+                pitch_sense: 1.0,
+            },
+            config,
+        );
+        forces += engine_force;
+
+        // --- Gravity rotated from Earth NED [0, 0, m*g] to body axes ---
+        let gravity_earth = Vector3::new(0.0, 0.0, config.mass * G);
+        let rot: UnitQuaternion<f64> = state.rotation_earth_to_body();
+        let gravity_body = rot.transform_vector(&gravity_earth);
+        forces += gravity_body;
+
+        forces
+    }
+
+    pub(crate) fn moments(
+        &self,
+        state: &AircraftState,
+        config: &AircraftConfig,
+        controls: ControlInputs,
+        alpha_dot: f64,
+    ) -> Vector3<f64> {
+        // --- Compressibility correction (Prandtl-Glauert rule) ---
+        let pg_factor = compressibility_factor(self.mach);
+        let cma_effective = config.cma / pg_factor;
+        let cmq_effective = config.cmq / pg_factor;
+
+        // --- Dimensionless body angular rates ---
+        let v_tas = self.v_tas;
+        let p_hat = if v_tas > V_TAS_EPS {
+            state.p * config.wing_span / (2.0 * v_tas)
+        } else {
+            0.0
+        };
+        let q_hat = if v_tas > V_TAS_EPS {
+            state.q * config.chord / (2.0 * v_tas)
+        } else {
+            0.0
+        };
+        let r_hat = if v_tas > V_TAS_EPS {
+            state.r * config.wing_span / (2.0 * v_tas)
+        } else {
+            0.0
+        };
+        let alpha_dot_hat = if v_tas > V_TAS_EPS {
+            alpha_dot * config.chord / (2.0 * v_tas)
+        } else {
+            0.0
+        };
+
+        // --- Pitching Moment Cm with downwash-lag damping & stall break ---
+        let stall_pitch_break = if self.alpha > self.alpha_stall_pos {
+            -STALL_BREAK_GAIN * (self.alpha - self.alpha_stall_pos).min(STALL_BREAK_MAX_ARM)
+        } else if self.alpha < self.alpha_stall_neg {
+            STALL_BREAK_GAIN * (self.alpha_stall_neg - self.alpha).min(STALL_BREAK_MAX_ARM)
+        } else {
+            0.0
+        };
+
+        // --- Steep-bank spiral nose-drop ---
+        let (bank, _, _) = state.euler_angles();
+        let sin_bank = bank.sin().abs();
+        let engage = ((sin_bank - SPIRAL_ENGAGE_SIN) / (1.0 - SPIRAL_ENGAGE_SIN)).clamp(0.0, 1.0);
+        let spiral_nose_drop = -config.spiral_nose_drop_cm * engage * engage;
+        let (_, _, body_down) = state.body_axes_in_earth();
+        let spiral_sense = if body_down.z >= 0.0 { 1.0 } else { -1.0 };
+
+        let cm_core = config.cm0
+            + cma_effective * self.alpha
+            + cmq_effective * q_hat
+            + config.cm_adot * alpha_dot_hat
+            + config.cme * controls.elevator
+            + config.cm_flap * self.flap
+            + stall_pitch_break
+            + GE_PITCH_CM * self.ground_effect_sigma;
+        let cm = cm_core * self.pitch_sense + spiral_nose_drop * spiral_sense;
+        let pitch_moment = self.q_dyn * config.wing_area * config.chord * cm;
+
+        // --- Rolling Moment Cl (around body X) ---
+        let cl_roll = config.cl_beta * self.beta
+            + config.cl_p * p_hat
+            + config.cl_r * r_hat
+            + config.cl_da * controls.aileron
+            + config.cl_dr * controls.rudder;
+        let roll_moment = self.q_dyn * config.wing_area * config.wing_span * cl_roll;
+
+        // --- Yawing Moment Cn (around body Z) ---
+        let cn = config.cn_beta * self.beta
+            + config.cn_p * p_hat
+            + config.cn_r * r_hat
+            + config.cn_da * controls.aileron
+            + config.cn_dr * controls.rudder;
+        let yaw_moment = self.q_dyn * config.wing_area * config.wing_span * cn;
+
+        let mut moments = Vector3::new(roll_moment, pitch_moment, yaw_moment);
+        let (_, engine_moment) = engine_forces_moments(
+            &EngineFlowInputs {
+                throttle: self.throttle,
+                v_tas: self.v_tas,
+                density_factor: self.density_factor,
+                alpha: self.alpha,
+                q: state.q,
+                r: state.r,
+                pitch_sense: self.pitch_sense,
+            },
+            config,
+        );
+        moments += engine_moment;
+        moments
+    }
+}
+
 /// Compute the net aerodynamic + propulsive + gravitational force acting on
 /// the aircraft in full 6-DOF with atmospheric lapse and nonlinear stall
 /// aerodynamics, optionally including terrain ground effect.
@@ -428,135 +706,8 @@ fn compute_forces_impl(
     wind_earth: &Vector3<f64>,
     terrain: Option<&Terrain>,
 ) -> Vector3<f64> {
-    // --- Air-relative velocity: the aero acts on the relative wind, not the
-    //     ground-referenced velocity.
-    let v_air = state.air_velocity(wind_earth);
-    let v_tas = v_air.norm();
-    let alpha = v_air.z.atan2(v_air.x);
-    let beta = sideslip_angle_rad(v_air.y, v_air.x);
-
-    // --- Atmospheric conditions at current aircraft altitude ---
-    let altitude = state.altitude();
-    let atm = Atmosphere::at_altitude(altitude);
-    let q_dyn = atm.dynamic_pressure(v_tas);
-    let mach = atm.mach_number(v_tas);
-
-    // --- Compressibility correction (Prandtl-Glauert rule) ---
-    let pg_factor = compressibility_factor(mach);
-    let cla_effective = config.cla / pg_factor;
-
-    // --- Flap (trailing-edge) increments: lift, induced-drag factor, drag ---
-    let flap = controls.flap.clamp(0.0, FLAP_MAX_RAD); // ~40 deg max
-    let dcl_flap = config.cl_flap * flap;
-    let dcd_flap = config.cd_flap * flap;
-    // Flaps lower the positive stall angle.
-    let alpha_stall_pos = config.alpha_stall_pos - config.flap_stall_shift * flap;
-    let alpha_stall_neg = config.alpha_stall_neg;
-
-    // --- Nonlinear Lift Coefficient CL(alpha) via Viterna blend ---
-    let cl_linear = config.cl0 + cla_effective * alpha + dcl_flap;
-    // Stall-peak anchor: value of the linear branch at the stall angle so the
-    // blend starts continuous (includes PG slope + flap increment).
-    let cl_stall_peak_pos = config.cl0 + cla_effective * alpha_stall_pos + dcl_flap;
-    let cl_stall_peak_neg = config.cl0 + cla_effective * alpha_stall_neg + dcl_flap;
-    let cl_clean = compute_viterna_lift(
-        alpha,
-        cl_linear,
-        config,
-        alpha_stall_pos,
-        alpha_stall_neg,
-        cl_stall_peak_pos,
-        cl_stall_peak_neg,
-    );
-
-    // --- Ground effect (when flying close above the terrain) ---
-    // Raises the lift-curve slope (more effective CL) and suppresses induced
-    // drag as the wing approaches the surface. Computed from the altitude
-    // above the terrain surface at the aircraft's NED position.
-    let (cl_mult, cd_ind_mult) = match terrain {
-        Some(t) => {
-            let agl = t.altitude_above_ground(state.pos_x, state.pos_y, altitude);
-            ground_effect_factors(agl, config.wing_span)
-        }
-        None => (1.0, 1.0),
-    };
-    let cl = cl_clean * cl_mult;
-
-    // --- Nonlinear Drag Coefficient CD(alpha, Mach) ---
-    // Induced drag is built from the *unge* CL and then scaled by the ground
-    // effect's induced-drag suppression, so the two corrections stay decoupled.
-    let k_induced = config.induced_drag_k();
-    let cd_induced = k_induced * cl_clean * cl_clean * cd_ind_mult;
-    let cd_base = compute_viterna_drag(
-        alpha,
-        config.cd0 + cd_induced,
-        config,
-        alpha_stall_pos,
-        alpha_stall_neg,
-    );
-
-    // Mach wave drag divergence (drag rise above Mach_crit)
-    let cd_mach = if mach > config.mach_crit {
-        let dm = mach - config.mach_crit;
-        MACH_DRAG_GAIN_K4 * dm.powi(4)
-    } else {
-        0.0
-    };
-    let cd = cd_base + cd_mach + dcd_flap;
-
-    // Lift and drag magnitudes (Newtons)
-    let lift = q_dyn * config.wing_area * cl;
-    let drag = q_dyn * config.wing_area * cd;
-
-    // Convert lift & drag from wind frame into body axes. Lift acts in the
-    // body X-Z plane; drag is directed along the (possibly sideslipped) body
-    // velocity, so its component along the body X axis is reduced by cos(beta).
-    // This is the standard sideslip-aware wind-to-body transformation, and
-    // correctly reduces to the beta==0 special case at wings-level.
-    let cb = beta.cos();
-    let force_x = -drag * alpha.cos() * cb + lift * alpha.sin();
-    let force_z = -lift * alpha.cos() - drag * alpha.sin() * cb;
-
-    // --- Lateral Sideforce CY ---
-    let cy = config.cy_beta * beta + config.cy_dr * controls.rudder;
-    let force_y = q_dyn * config.wing_area * cy;
-
-    let mut forces = Vector3::new(force_x, force_y, force_z);
-
-    // --- Engine Thrust along body +X ---
-    // Propeller thrust is limited by both the static (low-speed) thrust ceiling
-    // and the constant shaft power delivered by the propeller:
-    //   T(V) = min(thrust_max * δ, P_max * δ / V)
-    // so somewhere above the corner speed the available thrust falls off with
-    // airspeed. A jet's thrust does not fall off with speed — only the air
-    // density (forced / core flow) scales it — so a jet keeps accelerating
-    // where a propeller runs out. Both scale with the atmospheric density
-    // ratio, clamped to a sensible range. Multi-engine layouts (twin) split
-    // and skew the total across left/right engines.
-    let throttle = controls.throttle.clamp(0.0, 1.0);
-    let density_factor = (atm.density_ratio).clamp(DENSITY_RATIO_CLAMP.0, DENSITY_RATIO_CLAMP.1);
-    let (engine_force, _engine_moment) = engine_forces_moments(
-        &EngineFlowInputs {
-            throttle,
-            v_tas,
-            density_factor,
-            alpha,
-            q: state.q,
-            r: state.r,
-            // force only; the thrust-line pitch moment is applied in compute_moments
-            pitch_sense: 1.0,
-        },
-        config,
-    );
-    forces += engine_force;
-
-    // --- Gravity rotated from Earth NED [0, 0, m*g] to body axes ---
-    let gravity_earth = Vector3::new(0.0, 0.0, config.mass * G);
-    let rot: UnitQuaternion<f64> = state.rotation_earth_to_body();
-    let gravity_body = rot.transform_vector(&gravity_earth);
-    forces += gravity_body;
-
-    forces
+    AeroFlow::from_state(state, config, controls, wind_earth, terrain)
+        .forces(state, config, controls)
 }
 
 /// Compute the net aerodynamic + propulsive moment acting on the aircraft.
@@ -599,173 +750,8 @@ fn compute_moments_impl(
     wind_earth: &Vector3<f64>,
     terrain: Option<&Terrain>,
 ) -> Vector3<f64> {
-    // --- Air-relative velocity: the aero acts on the relative wind. ---
-    let v_air = state.air_velocity(wind_earth);
-    let v_tas = v_air.norm();
-    let alpha = v_air.z.atan2(v_air.x);
-    let beta = sideslip_angle_rad(v_air.y, v_air.x);
-
-    // --- Atmospheric conditions at current aircraft altitude ---
-    let altitude = state.altitude();
-    let atm = Atmosphere::at_altitude(altitude);
-    let q_dyn = atm.dynamic_pressure(v_tas);
-    let mach = atm.mach_number(v_tas);
-
-    // --- Compressibility correction (Prandtl-Glauert rule) ---
-    // Applied to lift slope and pitch derivatives so static margin
-    // keeps its Mach dependence.
-    let pg_factor = compressibility_factor(mach);
-    let cma_effective = config.cma / pg_factor;
-    let cmq_effective = config.cmq / pg_factor;
-
-    // --- Engine thrust (used for the thrust-line pitching moment) ---
-    let throttle = controls.throttle.clamp(0.0, 1.0);
-    let density_factor = (atm.density_ratio).clamp(DENSITY_RATIO_CLAMP.0, DENSITY_RATIO_CLAMP.1);
-
-    // --- Dimensionless body angular rates ---
-    let (p_hat, q_hat, r_hat, alpha_dot_hat) = dimensionless_rates(state, config, v_tas, alpha_dot);
-
-    // --- Pitching Moment Cm with downwash-lag damping & stall break ---
-    // At post-stall, center-of-pressure shifts aft, adding a stabilizing nose-down pitch break.
-    // Flaps lower the positive stall angle (incremental lift to the rear drops the break AoA).
-    let flap = controls.flap.clamp(0.0, FLAP_MAX_RAD);
-    let alpha_stall_pos = config.alpha_stall_pos - config.flap_stall_shift * flap;
-    let stall_pitch_break = pitch_break_moment(config, alpha, alpha_stall_pos);
-
-    // --- Steep-bank spiral nose-drop ---
-    // A fixed-wing banked past ~45 deg has little/no vertical lift, so gravity
-    // must pull the nose down into a dive. In a real aircraft the resulting
-    // sideslip drives spiral divergence (nose drops); here we inject that
-    // tendency directly with a bank-coupled nose-down moment, engaged only at
-    // steep bank so normal turns are unaffected.
-    let (bank, _, _) = state.euler_angles();
-    let sin_bank = bank.sin().abs();
-    // Engage between ~35 deg (sin=0.574) and ~90 deg (sin=1.0).
-    let engage = ((sin_bank - SPIRAL_ENGAGE_SIN) / (1.0 - SPIRAL_ENGAGE_SIN)).clamp(0.0, 1.0);
-    let spiral_nose_drop = -config.spiral_nose_drop_cm * engage * engage;
-
-    // --- Inversion sign (proper 6-DOF pitch sense) ---
-    // The body down-axis projects onto Earth +Z (NED) as +1 when upright and
-    // -1 when inverted. A real elevator acts nose-toward-the-belly, so both
-    // the elevator authority and the pitch static/dynamic stability reverse
-    // sense when the aircraft is upside down: pulling "up" on a stick when
-    // inverted pushes the nose toward the belly, i.e. down relative to the
-    // world. Applying this sign to the pitch aerodynamic terms makes inverted
-    // pull dive (and inverted attitude be trimmed/stabilised correctly)
-    // instead of climbing. A tanh blend (rather than a hard sign) fades the
-    // pitch authority smoothly to zero at knife-edge (~90 deg bank) and back,
-    // so banking through 90 deg doesn't jerk the nose around. The bank-keyed
-    // spiral nose-drop is left out: it is already a world-space nose-down term
-    // rather than a body-flow term.
-    let (_, _, body_down) = state.body_axes_in_earth();
-    let pitch_sense = (PITCH_SENSE_BLEND * body_down.z).tanh();
-    // The spiral nose-drop is a *world-space* gravity nose-down tendency. Its
-    // body-frame pitch component reverses when inverted, but it must stay full
-    // strength exactly at knife-edge (where pitch_sense ~ 0). Use a hard sign
-    // here (not the smooth pitch_sense blend) so inverted bank keeps diving
-    // instead of pushing the nose the wrong way and tumbling.
-    let spiral_sense = if body_down.z >= 0.0 { 1.0 } else { -1.0 };
-
-    let cm_core = config.cm0
-        + cma_effective * alpha
-        + cmq_effective * q_hat
-        + config.cm_adot * alpha_dot_hat
-        + config.cme * controls.elevator
-        + config.cm_flap * flap
-        + stall_pitch_break
-        // Ground-effect pitch: the reduced downwash near the ground shifts
-        // trim nose-down, giving the flare a faint nose-drop to hold against.
-        + GE_PITCH_CM * terrain.map_or(0.0, |t| {
-            let agl = t.altitude_above_ground(state.pos_x, state.pos_y, altitude);
-            ground_effect_factor(agl, config.wing_span)
-        });
-    let cm = cm_core * pitch_sense + spiral_nose_drop * spiral_sense;
-    // Thrust line offset from CG produces a pitching moment proportional to
-    // thrust; its body-Z arm also reverses when inverted. This (plus the twin
-    // asymmetric couplings) is supplied by `engine_forces_moments` below.
-    let pitch_moment = q_dyn * config.wing_area * config.chord * cm;
-
-    // --- Rolling Moment Cl (around body X) ---
-    let cl_roll = config.cl_beta * beta
-        + config.cl_p * p_hat
-        + config.cl_r * r_hat
-        + config.cl_da * controls.aileron
-        + config.cl_dr * controls.rudder;
-    let roll_moment = q_dyn * config.wing_area * config.wing_span * cl_roll;
-
-    // --- Yawing Moment Cn (around body Z) ---
-    let cn = config.cn_beta * beta
-        + config.cn_p * p_hat
-        + config.cn_r * r_hat
-        + config.cn_da * controls.aileron
-        + config.cn_dr * controls.rudder;
-    let yaw_moment = q_dyn * config.wing_area * config.wing_span * cn;
-
-    let mut moments = Vector3::new(roll_moment, pitch_moment, yaw_moment);
-
-    // --- Engine (twin) thrust-line and asymmetric couplings ---
-    // Adds the thrust-Line pitching moment plus, for a twin, the asymmetric
-    // thrust yaw (Vmc), P-factor, prop torque and gyroscopic precession.
-    let (_, engine_moment) = engine_forces_moments(
-        &EngineFlowInputs {
-            throttle,
-            v_tas,
-            density_factor,
-            alpha,
-            q: state.q,
-            r: state.r,
-            pitch_sense,
-        },
-        config,
-    );
-    moments += engine_moment;
-
-    moments
-}
-
-/// Dimensionless body angular rates and alpha_dot, each divided by the
-/// appropriate reference length and double true airspeed. Degenerate to zero
-/// when the airspeed is negligible (no meaningful dynamic rotation).
-fn dimensionless_rates(
-    state: &AircraftState,
-    config: &AircraftConfig,
-    v_tas: f64,
-    alpha_dot: f64,
-) -> (f64, f64, f64, f64) {
-    let p_hat = if v_tas > V_TAS_EPS {
-        state.p * config.wing_span / (2.0 * v_tas)
-    } else {
-        0.0
-    };
-    let q_hat = if v_tas > V_TAS_EPS {
-        state.q * config.chord / (2.0 * v_tas)
-    } else {
-        0.0
-    };
-    let r_hat = if v_tas > V_TAS_EPS {
-        state.r * config.wing_span / (2.0 * v_tas)
-    } else {
-        0.0
-    };
-    let alpha_dot_hat = if v_tas > V_TAS_EPS {
-        alpha_dot * config.chord / (2.0 * v_tas)
-    } else {
-        0.0
-    };
-    (p_hat, q_hat, r_hat, alpha_dot_hat)
-}
-
-/// Post-stall pitching break: a stabilizing nose-down moment when the (flap-
-/// shifted) angle of attack exceeds either the positive or negative stall
-/// angle, capping the break arm so it never diverges.
-fn pitch_break_moment(config: &AircraftConfig, alpha: f64, alpha_stall_pos: f64) -> f64 {
-    if alpha > alpha_stall_pos {
-        -STALL_BREAK_GAIN * (alpha - alpha_stall_pos).min(STALL_BREAK_MAX_ARM)
-    } else if alpha < config.alpha_stall_neg {
-        STALL_BREAK_GAIN * (config.alpha_stall_neg - alpha).min(STALL_BREAK_MAX_ARM)
-    } else {
-        0.0
-    }
+    AeroFlow::from_state(state, config, controls, wind_earth, terrain)
+        .moments(state, config, controls, alpha_dot)
 }
 
 /// Compute the total body-frame force and moment.
@@ -778,9 +764,36 @@ pub fn compute_forces_moments(
     alpha_dot: f64,
     wind_earth: &Vector3<f64>,
 ) -> (Vector3<f64>, Vector3<f64>) {
-    let forces = compute_forces(state, config, controls, wind_earth);
-    let moments = compute_moments(state, config, controls, alpha_dot, wind_earth);
-    (forces, moments)
+    compute_forces_moments_with_terrain(state, config, controls, alpha_dot, wind_earth, None)
+}
+
+/// `compute_forces_moments` with the optional terrain ground effect.
+///
+/// Reuses one shared aero precomputation for both force and moment evaluation.
+pub fn compute_forces_moments_with_terrain(
+    state: &AircraftState,
+    config: &AircraftConfig,
+    controls: ControlInputs,
+    alpha_dot: f64,
+    wind_earth: &Vector3<f64>,
+    terrain: Option<&Terrain>,
+) -> (Vector3<f64>, Vector3<f64>) {
+    let flow = AeroFlow::from_state(state, config, controls, wind_earth, terrain);
+    (
+        flow.forces(state, config, controls),
+        flow.moments(state, config, controls, alpha_dot),
+    )
+}
+
+/// Crate-internal helper to precompute shared aerodynamic flow state.
+pub(crate) fn aero_flow(
+    state: &AircraftState,
+    config: &AircraftConfig,
+    controls: ControlInputs,
+    wind_earth: &Vector3<f64>,
+    terrain: Option<&Terrain>,
+) -> AeroFlow {
+    AeroFlow::from_state(state, config, controls, wind_earth, terrain)
 }
 
 /// Prandtl-Glauert compressibility correction factor.

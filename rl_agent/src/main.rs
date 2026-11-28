@@ -15,6 +15,7 @@ use burn::tensor::backend::AutodiffBackend;
 use flight_core::{MissionConfig, MissionEnvironment};
 use rl_agent::algo::{AlgoSpec, ALGO_HYBRID, ALGO_PPO};
 use rl_agent::backend::{cpu_device, probe_gpu_train, try_gpu_device, Cpu, Gpu};
+use rl_agent::contracts::MISSION_OBS_DIM;
 use rl_agent::expert::ExpertRegistry;
 use rl_agent::net::NetConfig;
 use rl_agent::policy::{ExpertCard, HeuristicPolicy, Policy, RlPolicy};
@@ -24,7 +25,6 @@ use rl_agent::trainer::{
     evaluate, load_checkpoint, run_mission, run_with_observer, AvionicsEnv, TrainObserver,
     TrainerConfig,
 };
-use rl_agent::contracts::MISSION_OBS_DIM;
 use rl_agent::{ACTION_DIM, AVIONICS_OBS_DIM};
 
 const USAGE: &str = "\
@@ -382,10 +382,8 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                 // Mission episodes use the mission's own step budget unless an
                 // explicit --env-max-steps overrides it. The avionics trainer
                 // default (2000 ≈ 67 s) cannot fit the 1.5/2 km exam legs.
-                let mission_cfg = build_mission_config(
-                    args,
-                    flight_core::MissionConfig::default().max_steps,
-                )?;
+                let mission_cfg =
+                    build_mission_config(args, flight_core::MissionConfig::default().max_steps)?;
                 let reward = build_reward_profile(args)?;
                 let specialization = build_specialization(args)?;
                 run_mission::<B>(

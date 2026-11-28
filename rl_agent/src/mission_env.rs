@@ -239,7 +239,7 @@ impl EnvSpec for MissionEnv {
         }
     }
 
-    fn crash_penalty(&self) -> f64 {
+    fn terminal_penalty(&self) -> f64 {
         0.0
     }
 
