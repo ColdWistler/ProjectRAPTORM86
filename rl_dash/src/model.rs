@@ -734,4 +734,3 @@ pub fn discover_runs(root: &Path) -> Vec<PathBuf> {
     });
     dirs
 }
-
