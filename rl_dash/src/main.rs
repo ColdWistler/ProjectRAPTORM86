@@ -181,7 +181,6 @@ pub(crate) fn value_color(t: f64) -> egui::Color32 {
     }
 }
 
-
 /// Compact tab label for a run id:
 /// `20260923_104623_870_ppo_seed42_smoke` → `10:46:23 · ppo_seed42_smoke`.
 pub(crate) fn short_run_label(id: &str) -> String {
@@ -235,6 +234,7 @@ pub(crate) fn fmt(v: f64) -> String {
 use std::time::Instant;
 
 mod app;
+mod panels_system;
 
 pub(crate) use app::*;
 
