@@ -241,7 +241,7 @@ impl MetricsRecord {
 // ── Run model ────────────────────────────────────────────────────────
 
 /// Horizontal axis of the chart: what each record's x-coordinate means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum XMode {
     /// PPO iteration number (the index each telemetry row is stamped with).
     Iteration,
@@ -333,6 +333,8 @@ pub struct RunModel {
     /// in-place rewrite that keeps both the path and the length.
     pub(crate) file_mtime: Option<SystemTime>,
     pub(crate) error: Option<String>,
+    x_cache: std::cell::RefCell<std::collections::HashMap<XMode, Vec<f64>>>,
+    series_cache: std::cell::RefCell<std::collections::HashMap<(String, XMode), Vec<[f64; 2]>>>,
 }
 
 /// Inode for replacement detection, on Unix only.
@@ -366,11 +368,18 @@ impl RunModel {
             file_ino: None,
             file_mtime: None,
             error: None,
+            x_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            series_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
     /// Re-read `run.json` (status may have flipped to `completed` since we
     /// last looked) without touching the metrics we've already loaded.
+    fn invalidate_cache(&self) {
+        self.x_cache.borrow_mut().clear();
+        self.series_cache.borrow_mut().clear();
+    }
+
     pub fn reload_manifest(&mut self) {
         if let Some(m) = read_manifest(&self.dir) {
             self.manifest = Some(m);
@@ -422,6 +431,7 @@ impl RunModel {
             self.file_len = 0;
             self.records.clear();
             self.error = None;
+            self.invalidate_cache();
         }
         self.file_ino = ino;
         self.file_mtime = mtime;
@@ -460,16 +470,15 @@ impl RunModel {
             self.file_len += consumed as u64;
         }
         self.error = None;
+        let mut added = false;
         for line in complete.lines() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
             }
             match serde_json::from_str::<MetricsRecord>(line) {
-                Ok(rec) => self.records.push(rec),
+                Ok(rec) => { self.records.push(rec); added = true; }
                 Err(e) => {
-                    // Keep previously parsed data; report parse issue so UI can
-                    // surface it instead of silently dropping lines.
                     self.error = Some(format!("failed to parse metrics.jsonl line: {e}"));
                 }
             }
@@ -477,7 +486,9 @@ impl RunModel {
         if self.records.len() > MAX_RECORDS {
             let drop = self.records.len() - MAX_RECORDS / 2;
             self.records.drain(..drop);
+            added = true;
         }
+        if added { self.invalidate_cache(); }
     }
 
     /// Quick sparkline (last n points) for a metric in iteration mode
@@ -538,9 +549,13 @@ impl RunModel {
     /// Value series for one metric in the given axis mode. `episodes_completed`
     /// is cumulative across the run (the writer logs per-iteration counts).
     pub fn series_for(&self, key: &str, mode: XMode) -> Vec<[f64; 2]> {
+        let cache_key = (key.to_string(), mode);
+        if let Some(v) = self.series_cache.borrow().get(&cache_key) {
+            return v.clone();
+        }
         let xs = self.x_values(mode);
         let mut cum_episodes = 0.0;
-        self.records
+        let v: Vec<[f64; 2]> = self.records
             .iter()
             .zip(&xs)
             .filter_map(|(r, &x)| {
@@ -552,7 +567,9 @@ impl RunModel {
                     r.metric(key).map(|v| [x, v])
                 }
             })
-            .collect()
+            .collect();
+        self.series_cache.borrow_mut().insert(cache_key, v.clone());
+        v
     }
 
     /// X positions (current mode) of every eval iteration (vertical guides).
