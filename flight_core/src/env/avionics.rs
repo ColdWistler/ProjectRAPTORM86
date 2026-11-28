@@ -44,6 +44,7 @@ pub struct AvionicsEnvStep {
     pub terminated: bool,
     /// `true` if the episode ended because the step budget was exhausted.
     pub truncated: bool,
+    pub reward_breakdown: RewardBreakdown,
 }
 
 /// A GPS-style continuous-control environment that flies through the simulated
@@ -201,7 +202,8 @@ impl AvionicsEnvironment {
             .as_ref()
             .map(|wx| wx.reward_penalty_total())
             .unwrap_or(0.0);
-        let reward = shaped_reward(&self.sim.state, &self.config) + weather_penalty;
+        let flight_reward = shaped_reward(&self.sim.state, &self.config);
+        let reward = flight_reward + weather_penalty;
         let terminated = self.sim.state.altitude() <= self.config.ground_altitude
             || self
                 .weather
@@ -215,6 +217,12 @@ impl AvionicsEnvironment {
             reward,
             terminated,
             truncated,
+            reward_breakdown: RewardBreakdown {
+                flight: flight_reward,
+                weather: weather_penalty,
+                terminal: 0.0,
+                total: reward,
+            },
         }
     }
 

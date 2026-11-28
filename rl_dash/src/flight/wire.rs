@@ -224,9 +224,27 @@ pub fn decode(bytes: &[u8]) -> Option<Sample> {
     if bytes.len() != FRAME_BYTES {
         return None;
     }
-    let u16_at = |off: usize| u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap());
-    let u32_at = |off: usize| u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
-    let f32_at = |off: usize| f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as f64;
+    let u16_at = |off: usize| -> u16 {
+        bytes
+            .get(off..off + 2)
+            .and_then(|b| b.try_into().ok())
+            .map(u16::from_le_bytes)
+            .unwrap_or(0)
+    };
+    let u32_at = |off: usize| -> u32 {
+        bytes
+            .get(off..off + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes)
+            .unwrap_or(0)
+    };
+    let f32_at = |off: usize| -> f64 {
+        bytes
+            .get(off..off + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(f32::from_le_bytes)
+            .unwrap_or(0.0) as f64
+    };
 
     Some(Sample {
         iteration: u32_at(0),

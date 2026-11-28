@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy flight_core default
+        run: cargo clippy -p flight_core --all-targets -- -D warnings
+      - name: Clippy flight_core full-avionics
+        run: cargo clippy -p flight_core --all-targets --features full-avionics -- -D warnings
+      - name: Clippy rl_dash
+        run: cargo clippy -p rl_dash --all-targets -- -D warnings
+      - name: Clippy rl_agent
+        run: cargo clippy -p rl_agent --all-targets -- -D warnings
+      - name: Test flight_core
+        run: cargo test -p flight_core -q
+      - name: Test rl_dash
+        run: cargo test -p rl_dash -q
+      - name: Test rl_agent
+        run: cargo test -p rl_agent -q

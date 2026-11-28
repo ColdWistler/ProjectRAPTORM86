@@ -267,8 +267,9 @@ impl WeatherSystem {
     /// override both the stochastic auto-change and deterministic recipes.
     pub fn with_curriculum(mut self, curriculum: WeatherCurriculum, seed: u64) -> Self {
         self.curriculum_seed = seed;
+        let preset = curriculum.phase().preset();
         self.curriculum = Some(curriculum);
-        self.apply_preset(self.curriculum.as_ref().unwrap().phase().preset());
+        self.apply_preset(preset);
         self
     }
 
