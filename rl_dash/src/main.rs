@@ -229,6 +229,7 @@ pub(crate) fn fmt(v: f64) -> String {
 
 
 mod app;
+mod panels_charts;
 mod panels_system;
 
 #[cfg(test)]
