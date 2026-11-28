@@ -53,6 +53,15 @@ impl ControlAction {
     }
 }
 
+/// Reward components for a single step.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RewardBreakdown {
+    pub flight: f64,
+    pub weather: f64,
+    pub terminal: f64,
+    pub total: f64,
+}
+
 /// Outcome of a single [`Environment::step`].
 #[derive(Debug, Clone, Copy)]
 pub struct EnvStep {
@@ -62,6 +71,7 @@ pub struct EnvStep {
     pub terminated: bool,
     /// `true` if the episode ended because the step budget was exhausted.
     pub truncated: bool,
+    pub reward_breakdown: RewardBreakdown,
 }
 
 /// Tuning parameters for the reward function and episode termination.
@@ -240,7 +250,8 @@ impl Environment {
         // The shaped flight reward plus the weather penalties (≤ 0). Crash /
         // extreme-weather termination penalties are applied by the caller via
         // `crash_penalty()` / `weather_crash_penalty()`, as before.
-        let reward = self.compute_reward(alt_before) + weather_penalty;
+        let flight_reward = self.compute_reward(alt_before);
+        let reward = flight_reward + weather_penalty;
 
         // Termination: ground impact, plus extreme-weather termination.
         let terminated = self.sim.state.altitude() <= self.config.ground_altitude
@@ -257,6 +268,12 @@ impl Environment {
             reward,
             terminated,
             truncated,
+            reward_breakdown: RewardBreakdown {
+                flight: flight_reward,
+                weather: weather_penalty,
+                terminal: 0.0,
+                total: reward,
+            },
         }
     }
 
@@ -408,6 +425,7 @@ pub struct AvionicsEnvStep {
     pub terminated: bool,
     /// `true` if the episode ended because the step budget was exhausted.
     pub truncated: bool,
+    pub reward_breakdown: RewardBreakdown,
 }
 
 /// A GPS-style continuous-control environment that flies through the simulated
@@ -565,7 +583,8 @@ impl AvionicsEnvironment {
             .as_ref()
             .map(|wx| wx.reward_penalty_total())
             .unwrap_or(0.0);
-        let reward = shaped_reward(&self.sim.state, &self.config) + weather_penalty;
+        let flight_reward = shaped_reward(&self.sim.state, &self.config);
+        let reward = flight_reward + weather_penalty;
         let terminated = self.sim.state.altitude() <= self.config.ground_altitude
             || self
                 .weather
@@ -579,6 +598,12 @@ impl AvionicsEnvironment {
             reward,
             terminated,
             truncated,
+            reward_breakdown: RewardBreakdown {
+                flight: flight_reward,
+                weather: weather_penalty,
+                terminal: 0.0,
+                total: reward,
+            },
         }
     }
 
