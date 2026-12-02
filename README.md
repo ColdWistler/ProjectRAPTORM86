@@ -32,142 +32,34 @@ If you're building a **learned autopilot**, testing **variable-sweep wing design
 
 ## Architecture at a Glance
 
-### Interactive Flight Test Rig (Anatomy)
+### Flight Test Rig (Anatomy)
 
-_A minimalist isometric figure built with the [Anatomy](https://github.com/wheresryan22/anatomy) skill — each layer is a physical component on a flight test rig. The base plate is the Godot visualization layer, the vertical post is the GDExtension bridge (flight_gd), the horizontal arm carries the flight_gd nodes, the version dial reads v0.2.0, the CL gauge reads the lift coefficient from flight_core, and the base panel names the physics engine._
+_A minimalist isometric figure built with the [Anatomy](https://github.com/wheresryan22/anatomy) skill. Each layer is a physical component: base plate = Godot visualization, vertical post = GDExtension bridge (flight_gd), horizontal arm = flight_gd nodes, version dial = v0.2.0, CL gauge = lift coefficient from flight_core, base panel = physics engine._
 
-<details>
-<summary><strong>🔬 Open interactive figure (dark theme)</strong> — hover to inspect, subtle needle motion</summary>
+<p align="center">
+  <img src="docs/anatomy/flight-test-rig/flight-test-rig.svg" alt="ProjectRAPTORM86 Flight Test Rig" width="700" />
+</p>
 
-![ProjectRAPTORM86 Flight Test Rig](docs/anatomy/flight-test-rig/flight-test-rig.html)
+*Generated from `docs/anatomy/flight-test-rig/build.mjs` — standalone SVG, no external deps. [Light theme](docs/anatomy/flight-test-rig/flight-test-rig-light.png) | [Dark theme](docs/anatomy/flight-test-rig/flight-test-rig.png)*
 
-</details>
-
-<details>
-<summary><strong>☀️ Open interactive figure (light theme)</strong></summary>
-
-![ProjectRAPTORM86 Flight Test Rig Light](docs/anatomy/flight-test-rig/flight-test-rig-light.html)
-
-</details>
-
-*Built with [Anatomy](https://github.com/wheresryan22/anatomy) — `docs/anatomy/flight-test-rig/build.mjs` generates standalone HTML with embedded SVG, CSS, and calm JavaScript motion. No external dependencies.*
-
-### Layered System View (Block Diagram)
-
-_ProjectRAPTORM86 is a four-layer system: pure-Rust physics at the bottom, a GDExtension bridge, an optional RL stack running in parallel, and Godot handling all visualization._
+### System Context (C4)
 
 ```mermaid
-block-beta
-    columns 4
-
-    block:physics:4
-        columns 4
-        core["⚙️ flight_core\nPure Rust 6-DOF Physics"]
-        aero["🌪️ Aerodynamics\nPost-stall, flaps, wind"]
-        weather["🌧️ RL Weather Layer\nSeeded storms, curriculum"]
-        trim["🎯 Trim & Autopilot\nLevel-flight, altitude hold"]
-    end
-
-    space:4
-
-    block:bridge:4
-        columns 3
-        gdext["🔌 flight_gd\nGDExtension (godot-rust)"]
-        simnode["🕹️ FlightSimNode\n6-DOF step, NED↔Godot"]
-        tunnel["💨 WindTunnelNode\nSmoke field + aero HUD"]
-        wnode["🌤️ WeatherSystem\nObs/reward/termination"]
-    end
-
-    space:4
-
-    block:rlstack:4
-        columns 4
-        agent["🧠 rl_agent\nPPO/A2C/D3QN/SAC/TD3"]
-        dash["📊 rl_dash\nLive dashboard (egui)"]
-        mission["🎯 Mission Env\n35-ch skyhook contract"]
-        avionics["📡 Avionics Env\n19-ch attitude control"]
-    end
-
-    space:4
-
-    block:godot:4
-        columns 4
-        scenes["🎮 Godot Scenes\nflight_sim, wind_tunnel"]
-        models["✈️ Procedural Aircraft\n4 airframes, live sweep"]
-        camera["🎥 Camera & HUD\nChase/orbit, telemetry"]
-        terrain["🌍 Terrain & Sky\nProcedural, runway, fog"]
-    end
-
-    core --> gdext
-    aero --> simnode
-    weather --> wnode
-    trim --> simnode
-    simnode --> scenes
-    tunnel --> scenes
-    wnode --> scenes
-    agent -.-> core
-    dash -.-> agent
-    mission -.-> core
-    avionics -.-> core
-```
-
-### Runtime Container View (C4)
-
-_The system at runtime: user interacts with Godot, which loads the Rust GDExtension; the RL agent runs as a separate process communicating via files/CLI._
-
-```mermaid
-C4Container
-    accTitle: ProjectRAPTORM86 Runtime Architecture
-    accDescr: C4 container diagram showing the Godot editor/player, the Rust GDExtension bridge, the physics core, and the optional RL training stack
+C4Context
+    accTitle: ProjectRAPTORM86 System Context
+    accDescr: High-level context showing user, Godot visualization, Rust physics core, and RL training stack
 
     Person(user, "User", "Flies, trains, analyzes")
-    
-    Container_Boundary(godot_runtime, "Godot 4.7 Runtime") {
-        Container(editor, "Godot Editor", "GDScript", "Scene authoring, debugging")
-        Container(player, "Game Player", "GDScript + GDExtension", "Runs flight_sim.tscn / wind_tunnel.tscn")
-        Container(visuals, "Visuals", "GDScript + Shaders", "Camera, HUD, terrain, smoke, particles")
-    }
+    System(godot, "Godot 4.7", "Visualization, input, scenes")
+    System_Ext(gdext, "flight_gd (GDExtension)", "Rust→Godot bridge")
+    System(core, "flight_core", "Pure Rust 6-DOF physics, weather, trim")
+    System(rl, "rl_agent", "Burn RL trainer (PPO/A2C/D3QN/SAC/TD3)")
 
-    Container_Boundary(rust_bridge, "Rust GDExtension (flight_gd)") {
-        Container(sim_node, "FlightSimNode", "Rust", "6-DOF step, controls, transform")
-        Container(tunnel_node, "WindTunnelNode", "Rust", "Flow field smoke, aero forces")
-        Container(weather_node, "WeatherSystem", "Rust", "RL weather obs/reward/curriculum")
-    }
-
-    Container_Boundary(physics_core, "flight_core (Pure Rust)") {
-        Container(physics, "Physics Engine", "Rust", "Quaternion 6-DOF, RK4, atmosphere")
-        Container(aero, "Aerodynamics", "Rust", "Nonlinear post-stall, flaps, wind")
-        Container(weather_mod, "Weather Module", "Rust", "Dryden turbulence, precip, curriculum")
-    }
-
-    Container_Boundary(rl_stack, "RL Stack (Separate Process)") {
-        Container(rl_agent, "rl_agent", "Rust + Burn", "PPO/A2C/D3QN/SAC/TD3 trainer")
-        Container(rl_dash, "rl_dash", "Rust + egui", "Live telemetry dashboard")
-        ContainerDb(checkpoints, "Checkpoints", "JSON + Burn tensors", "Model weights, normalizer, metrics")
-    }
-
-    System_Ext(godot_engine, "Godot Engine", "C++", "Rendering, input, scene tree")
-
-    Rel(user, editor, "Authors scenes", "UI")
-    Rel(user, player, "Flies aircraft", "Keyboard/Gamepad")
-    Rel(user, rl_dash, "Monitors training", "Desktop app")
-    Rel(player, sim_node, "Calls step_6dof", "GDExtension FFI")
-    Rel(player, tunnel_node, "Requests smoke field", "GDExtension FFI")
-    Rel(player, weather_node, "Queries weather obs", "GDExtension FFI")
-    Rel(sim_node, physics, "Delegates physics", "Rust fn call")
-    Rel(tunnel_node, aero, "Queries CL/CD", "Rust fn call")
-    Rel(weather_node, weather_mod, "Delegates weather", "Rust fn call")
-    Rel(rl_agent, physics, "Steps environment", "CLI subprocess + files")
-    Rel(rl_agent, checkpoints, "Reads/writes weights", "File I/O")
-    Rel(rl_dash, checkpoints, "Reads metrics", "File I/O")
-    Rel(player, godot_engine, "Renders via", "Engine API")
-    Rel(visuals, godot_engine, "Uses", "RenderingServer")
-
-    UpdateRelStyle(user, editor, $offsetY="-30", $offsetX="-20")
-    UpdateRelStyle(user, player, $offsetY="-30", $offsetX="20")
-    UpdateRelStyle(player, sim_node, $offsetY="-20")
-    UpdateRelStyle(rl_agent, physics, $offsetY="-40", $offsetX="-50")
-    UpdateRelStyle(rl_dash, checkpoints, $offsetY="-20")
+    Rel(user, godot, "Flies / configures", "Keyboard, UI")
+    Rel(godot, gdext, "Calls step_6dof", "GDExtension FFI")
+    Rel(gdext, core, "Delegates physics", "Rust fn")
+    Rel(rl, core, "Steps env / trains", "CLI + files")
+    Rel(rl, godot, "Optional: launches via RL tab", "Subprocess")
 ```
 
 ---
@@ -302,6 +194,20 @@ cargo run -p rl_dash --release
 ```
 
 See [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) for full CLI reference, hyper-parameters, and the mission contract.
+
+---
+
+## Training Results (Recent Runs)
+
+| Run ID | Algo | Backend | Contract | Iters | Final Reward/Step | Alt Err (m) | Speed Err (m/s) | Crashes | Status |
+|--------|------|---------|----------|-------|-------------------|-------------|-----------------|---------|--------|
+| `20261202_095221_296_ppo_seed42` | PPO | CPU (ndarray) | avionics (19-ch) | 2 | 0.85 | 91.8 | 4.3 | 0 | ✅ Completed |
+| `20261202_095017_364_ppo_seed42` | PPO | CPU (ndarray) | avionics (19-ch) | 2 | 0.84 | 92.1 | 4.4 | 0 | ✅ Completed |
+| `20261201_100008_605_ppo_seed42` | PPO | CPU (ndarray) | avionics (19-ch) | 2 | 0.88 | 91.5 | 4.3 | 0 | ✅ Completed |
+| `20261129_083325_963_d3qn_seed42` | D3QN | CPU (ndarray) | avionics (19-ch) | — | — | — | — | — | 📁 Archived |
+| `20261129_081702_829_a2c_seed42` | A2C | CPU (ndarray) | avionics (19-ch) | — | — | — | — | — | 📁 Archived |
+
+> **Notes:** Recent runs use the validation smoke-test config (2 iterations, rollout 64). For full training, increase `--iterations` (50–200+). The avionics contract (19-ch) trains attitude/altitude hold; the mission contract (35-ch) trains the out-and-back skyhook task. Heuristic baseline completes the mission in calm air at step ~4304.
 
 ---
 
