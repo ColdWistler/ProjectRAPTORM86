@@ -32,6 +32,26 @@ If you're building a **learned autopilot**, testing **variable-sweep wing design
 
 ## Architecture at a Glance
 
+### Interactive Flight Test Rig (Anatomy)
+
+_A minimalist isometric figure built with the [Anatomy](https://github.com/wheresryan22/anatomy) skill — each layer is a physical component on a flight test rig. The base plate is the Godot visualization layer, the vertical post is the GDExtension bridge (flight_gd), the horizontal arm carries the flight_gd nodes, the version dial reads v0.2.0, the CL gauge reads the lift coefficient from flight_core, and the base panel names the physics engine._
+
+<details>
+<summary><strong>🔬 Open interactive figure (dark theme)</strong> — hover to inspect, subtle needle motion</summary>
+
+![ProjectRAPTORM86 Flight Test Rig](docs/anatomy/flight-test-rig/flight-test-rig.html)
+
+</details>
+
+<details>
+<summary><strong>☀️ Open interactive figure (light theme)</strong></summary>
+
+![ProjectRAPTORM86 Flight Test Rig Light](docs/anatomy/flight-test-rig/flight-test-rig-light.html)
+
+</details>
+
+*Built with [Anatomy](https://github.com/wheresryan22/anatomy) — `docs/anatomy/flight-test-rig/build.mjs` generates standalone HTML with embedded SVG, CSS, and calm JavaScript motion. No external dependencies.*
+
 ### Layered System View (Block Diagram)
 
 _ProjectRAPTORM86 is a four-layer system: pure-Rust physics at the bottom, a GDExtension bridge, an optional RL stack running in parallel, and Godot handling all visualization._
