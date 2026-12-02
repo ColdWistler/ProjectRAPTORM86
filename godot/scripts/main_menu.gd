@@ -1884,6 +1884,23 @@ func _build_about_page() -> Control:
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(vbox)
 
+	# ── Version banner ──────────────────────────────────────────────
+	var version_banner := Label.new()
+	version_banner.text = "ProjectRAPTORM86  v0.2.0"
+	version_banner.add_theme_font_size_override("font_size", 28)
+	version_banner.add_theme_color_override("font_color", TEXT_LIGHT)
+	version_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(version_banner)
+
+	var subtitle := Label.new()
+	subtitle.text = "Full-pass aircraft design correction — variable sweep, engine-out, mission contract"
+	subtitle.add_theme_font_size_override("font_size", 14)
+	subtitle.add_theme_color_override("font_color", TEXT_MID)
+	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(subtitle)
+
+	vbox.add_child(HSeparator.new())
+
 	# ── Section: Architecture ──────────────────────────────────────
 	var arch_heading := Label.new()
 	arch_heading.text = "Architecture"
