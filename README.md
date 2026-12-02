@@ -1,218 +1,198 @@
 # ProjectRAPTORM86
 
-A Rust workspace implementing a **6-DOF fixed-wing aircraft flight dynamics
-engine**, exposed to **Godot 4** through a GDExtension (`godot-rust`) so the
-physics run in Rust while Godot handles all assets and visualization.
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="ProjectRAPTORM86" width="160" />
+</p>
 
-## Architecture
+<p align="center">
+  <strong>A pure-Rust 6-DOF fixed-wing flight dynamics engine, exposed to Godot 4 via GDExtension, with a full RL stack for autonomy research.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/ColdWistler/ProjectRAPTORM86/ci.yml?branch=main&label=build"></a>
+  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ColdWistler/ProjectRAPTORM86"></a>
+  <a href="https://rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2021%20edition-orange?logo=rust"></a>
+  <a href="https://godotengine.org"><img alt="Godot" src="https://img.shields.io/badge/Godot-4.7-blue?logo=godotengine"></a>
+  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.2.0"></a>
+</p>
+
+---
+
+## Why This Exists
+
+Most flight simulators are either **game-first** (physics approximated for fun) or **tool-first** (heavy, closed, hard to embed). ProjectRAPTORM86 sits in the middle:
+
+- **Physics runs in Rust** — zero engine dependencies, deterministic, fast, testable.
+- **Godot only does visuals** — camera, HUD, terrain, procedural models, GPU particles.
+- **RL is a first-class citizen** — not bolted on. The observation/action contracts are versioned, the trainer is algorithm-agnostic, and telemetry is structured from day one.
+
+If you're building a **learned autopilot**, testing **variable-sweep wing designs**, or need a **reproducible headless flight dynamics backend**, this is for you.
+
+---
+
+## Architecture at a Glance
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│  flight_core  (pure Rust physics, no engine deps)          │
-│   • quaternion 6-DOF rigid-body dynamics + RK4 integrator  │
-│   • 1976 US Standard Atmosphere                            │
-│   • nonlinear post-stall aerodynamics                      │
-│   • steady wind / wind shear / Dryden turbulence           │
-│   • RL weather layer: seeded scene re-rolls, precipitation,│
-│     visibility, updrafts, shear, turbulence envelope,      │
-│     curriculum learning, observation + reward shaping      │
-│   • level-flight trimming + autopilot assist               │
-└──────────────────────────┬─────────────────────────────────┘
-                           │ GDExtension (flight_gd, godot-rust)
-┌──────────────────────────┴─────────────────────────────────┐
-│  flight_gd  (Rust GDExtension dylib)                       │
-│   • FlightSimNode  — 6-DOF simulation node (step, trims,   │
-│     controls, NED→Godot transform, full HUD telemetry)     │
-│   • WindTunnelNode — fixed-aircraft flow-field smoke       │
-│     (solid-body deflection, wing circulation driven by the │
-│     physics CL, tip vortices, turbulent wake, top rake,    │
-│     pusher-prop slipstream) + aero forces for the HUD      │
-│   • WeatherSystem — RL weather plugin node (observation,   │
-│     reward penalties, termination, curriculum, actions,    │
-│     weather_changed signal, external-wind pass-through)    │
-└──────────────────────────┬─────────────────────────────────┘
-                           │ godot project (godot/)
-┌──────────────────────────┴─────────────────────────────────┐
-│  Godot 4.7  (assets & visualization only)                  │
-│   • scenes: flight_sim.tscn, wind_tunnel.tscn              │
-│   • procedural drone model (DroneFactory)                  │
-│   • chase camera / orbit camera, sky, terrain, runway, HUD │
-│   • single-MultiMesh smoke renderer (one draw call)        │
-└────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────┐
+│  flight_core  (pure Rust — no engine deps)                          │
+│   • quaternion 6-DOF rigid-body + RK4 @ 60 Hz                      │
+│   • 1976 US Standard Atmosphere (Mach, CAS, dynamic pressure)      │
+│   • nonlinear post-stall aero + trailing-edge flap increments       │
+│   • wind: steady / shear / Dryden turbulence (air-relative forces) │
+│   • RL weather layer: seeded storms, precip, visibility, curriculum│
+│   • level-flight trim + altitude/flight-path autopilot             │
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │ GDExtension (flight_gd, godot-rust 0.5)
+┌──────────────────────────────┴──────────────────────────────────────┐
+│  flight_gd  (Rust dylib loaded by Godot)                            │
+│   • FlightSimNode  — 6-DOF step, controls, NED↔Godot transform     │
+│   • WindTunnelNode — fixed-body flow-field smoke + aero HUD        │
+│   • WeatherSystem  — RL weather node (obs/reward/termination/curric)│
+└──────────────────────────────┬──────────────────────────────────────┘
+                               │ Godot 4.7 project (godot/)
+┌──────────────────────────────┴──────────────────────────────────────┐
+│  Assets & Visualization                                             │
+│   • scenes: flight_sim.tscn, wind_tunnel.tscn                      │
+│   • procedural aircraft (MQI, TwinEngine, Engine, M-SWEEP Mini)    │
+│   • chase/orbit camera, sky, procedural terrain, runway, HUD       │
+│   • single-MultiMesh smoke renderer (1 draw call, physics-driven)  │
+└─────────────────────────────────────────────────────────────────────┘
 ```
 
-## Workspace Layout
+---
 
-| Path            | Description                                                                                                            |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `flight_core/`  | Pure-Rust physics engine: quaternion 6-DOF dynamics, 1976 US Standard Atmosphere, nonlinear post-stall aerodynamics, RK4 integrator, trim/autopilot logic. Also home of the RL weather layer (`weather.rs`: seeded turbulence/precipitation/visibility/updraft, curriculum, observation + reward helpers). |
-| `flight_gd/`    | `godot-rust` GDExtension crate exposing the physics as native Godot nodes (`FlightSimNode`, `WindTunnelNode`, `WeatherSystem`).        |
-| `rl_agent/`     | Pure-Rust burn RL agent (CPU ndarray + GPU wgpu backends, runtime-selected) with five pluggable training algorithms (PPO, A2C, D3QN, SAC, TD3) plus an eval-only heuristic/hybrid selector. |
-| `rl_dash/`      | Pure-Rust native desktop dashboard (`egui`/`eframe`) for training telemetry — live-follows the newest run and overlays any runs for comparison (`cargo run -p rl_dash`). |
-| `godot/`        | Godot 4.7 project — scenes, the procedural drone model, camera, HUD, sky/terrain, and the smoke MultiMesh renderer.     |
-| `aircraft.toml` | Aircraft geometry / mass / aero coefficients consumed by `flight_core`.                                                |
-| `docs/`         | Manuals for RL weather integration, the `rl_agent` trainer, wind tunnel, and platform setup.                           |
+## Workspace
 
-## Features
+| Crate | Role |
+|-------|------|
+| `flight_core/` | Physics engine + RL weather layer. Zero deps on Godot. |
+| `flight_gd/` | `godot-rust` GDExtension — `FlightSimNode`, `WindTunnelNode`, `WeatherSystem`. |
+| `rl_agent/` | Burn-based RL trainer (PPO, A2C, D3QN, SAC, TD3 + `heuristic`/`hybrid` eval). CPU ndarray / GPU wgpu, auto backend. |
+| `rl_dash/` | Native egui desktop dashboard — live-follows runs, comparison charts, heatmaps, summary tables. |
+| `godot/` | Godot 4.7 project — scenes, procedural models, camera, HUD, terrain, smoke. |
 
-- Full 6-DOF rigid-body simulation (elevator, aileron, rudder, throttle, flaps)
-- Trailing-edge flap aerodynamics: lift, drag, and nose-down pitching-moment increments with stall-angle reduction
-- Atmospheric wind simulation: steady wind, altitude wind shear, and Dryden-style turbulence — aerodynamics act on the true airspeed (air-relative velocity), while the trajectory integrates ground speed
-- Quaternion-based attitude representation
-- 1976 US Standard Atmosphere (Mach, calibrated airspeed, dynamic pressure)
-- Nonlinear post-stall aerodynamics with configurable stall angles
-- RK4 numerical integration at 60 Hz
-- Level-flight trimming and altitude/flight-path autopilot assist
-- Programmable aircraft geometry exposed via `aircraft.toml`
-- Wind-tunnel smoke visualization whose flow field is driven by the *same*
-  lift coefficient the physics computes (upwash/downwash & tip vortices react
-  to actual AoA)
-- Interactive wind-tunnel: pitch/roll/yaw the fixed aircraft, tune wind,
-  orbit camera, read the computed forces
-- **RL-ready weather system**: seed-reproducible Dryden turbulence (gust RMS
-  driven by an Ornstein–Uhlenbeck envelope at `gust_frequency`), rainfall &
-  precipitation types (rain/snow/hail), degraded visibility, updrafts/downdrafts
-  and power-law wind shear — observed as a flat 12-channel vector, shaped into
-  reward penalties, paced through a 4-phase curriculum
-  (clear → turbulence → rain → storm), with deterministic/stochastic recipes
-  and extreme-weather termination, all exposed to Godot as the `WeatherSystem`
-  node (see [docs/rl_weather_guide.md](docs/rl_weather_guide.md))
-- **In-flight "Weather & Features" menu** (`F1`, or the button under the
-  aircraft-swap): toggle the weather layer on/off, pick preset / severity /
-  seed / deterministic vs stochastic re-roll cadence, trigger evasive
-  maneuvers, and flip sim features — avionics path, auto-level, aircraft,
-  flaps, engine-out, procedural terrain — with a live weather readout
-- **Visible weather**: a `WeatherVisualizer` node renders the weather you fly
-  through — rain/snow/hail GPU particles, visibility fog, a wind arrow +
-  readout, updraft/downdraft arrow, and storm dimming + cloud darkening (all
-  active while "Weather enabled" is on)
-- **GPU-accelerated RL agent** (`rl_agent/`, burn v0.21): pure-Rust training
-  for the `AvionicsEnvironment` attitude-control task (noisy 19-channel sensor
-  bus) and the 35-channel `mission.v1` out-and-back exam. PPO is the reference
-  learner (clipped surrogate, GAE-λ, Welford observation normalization, AdamW
-  with gradient-norm clipping); A2C, D3QN, SAC, and TD3 are selectable through
-  the same registry, while `heuristic` and `hybrid` are eval-only policies.
-  CPU (ndarray) and GPU
-  (wgpu/Vulkan) backends are compiled into one binary and selected at runtime
-  with `--backend cpu|gpu|auto` — `auto` probes the GPU (discrete first) and
-  only trains on it when it is genuinely fast enough for this workload, else
-  falls back to the CPU. The algorithm is **pluggable**: `--algo` selects a registered model
-  (`rl_agent::algo::AlgoSpec`), and the main menu's **RL** tab launches
-  training from Godot with a **live metrics chart**. Every run streams
-  **structured telemetry** into `runs/<run_id>/` (`metrics.jsonl` +
-  `run.json` manifest) which the Godot panel charts live, the browser-report
-  `rl_agent/dashboard.html` renders any run as a full post-run report, and
-  the native `rl_dash` desktop app (egui) live-follows training — overlay
-  any set of runs on a comparison chart (iteration / env-steps / wall-clock
-  axes, best-so-far and log-scale toggles, eval/checkpoint guides, seed
-  mean±std bands), a run×iteration heatmap, and a per-run summary table; the
-  RL tab can pop it open automatically
-  (see [docs/rl_agent_guide.md](docs/rl_agent_guide.md))
+**Configuration:** All aircraft mass/aero/geometry lives in TOML (`aircraft.toml`, `m_sweep_mini.toml`, `TwinEngine.toml`, `Engine.toml`, `MQI.toml`).
 
-## Requirements
+---
 
-- Rust (edition 2021) — install via [rustup](https://rustup.rs)
-- A matching Rust toolchain supports `godot` 0.5.x (MSRV 1.94)
-- [Godot 4.7](https://godotengine.org/download/linux/) (4.2+ minimum)
-- A Vulkan-capable GPU
+## Key Features
 
-## Building the Extension
+### Flight Physics
+- ✅ Full 6-DOF quaternion rigid-body dynamics (elevator, aileron, rudder, throttle, flaps)
+- ✅ Trailing-edge flap aero: lift, drag, nose-down pitching moment, stall-angle reduction
+- ✅ Air-relative aerodynamics — wind acts on true airspeed; trajectory integrates ground speed
+- ✅ 1976 US Standard Atmosphere (Mach, calibrated airspeed, dynamic pressure)
+- ✅ Nonlinear post-stall aero with configurable stall angles
+- ✅ RK4 integration at 60 Hz
+- ✅ Level-flight trimming + altitude/flight-path autopilot assist
+- ✅ **Variable-sweep wing** (M-SWEEP Mini): live sweep angle, aero + collision panel updates
+
+### Wind & Weather (RL-Ready)
+- Steady wind, altitude shear, Dryden turbulence — **seed-reproducible**
+- Precipitation (rain/snow/hail GPU particles), visibility fog, updrafts/downdrafts
+- 12-channel weather observation vector → shaped reward penalties
+- 4-phase curriculum: Clear → Turbulence → Rain → Storm
+- Deterministic or stochastic scene re-rolls
+- Extreme-weather termination
+
+### RL Stack
+| Component | Details |
+|-----------|---------|
+| **Algorithms** | PPO (reference), A2C, D3QN, SAC, TD3 — all behind `Algorithm<B>` trait |
+| **Eval-only** | `heuristic` (deterministic pursuit+energy), `hybrid` (rule-based phase selector) |
+| **Environments** | `AvionicsEnvironment` (19-ch attitude/altitude) • `MissionEnvironment` (35-ch out-and-back skyhook) |
+| **Backends** | CPU (ndarray) / GPU (wgpu/Vulkan) — `--backend auto` probes & picks |
+| **Telemetry** | `runs/<run_id>/` → `metrics.jsonl` + `run.json` manifest |
+| **Dashboards** | Godot live chart • `rl_dash` native egui app • browser HTML report |
+
+### Visualization
+- **Wind Tunnel** — fixed aircraft, volumetric smoke driven by *actual* `CL` (upwash/downwash, tip vortices react to AoA)
+- **Flight Sim** — chase camera, HUD, terrain, runway, procedural sky
+- **Weather Visualizer** — rain/snow/hail particles, fog, wind arrow, updraft arrows, storm dimming
+
+---
+
+## Quick Start
 
 ```bash
+# 1. Build the GDExtension (release for speed, debug for editor)
 cargo build -p flight_gd --release
 mkdir -p godot/bin
 cp target/release/libflight_gd.so godot/bin/libflight_gd.release.so
-```
 
-For a debug extension (used by the official editor build):
-
-```bash
-cargo build -p flight_gd
-mkdir -p godot/bin
-cp target/debug/libflight_gd.so godot/bin/libflight_gd.debug.so
-```
-
-## Running the Simulator
-
-1. Build and copy the extension as above.
-2. Open the project in Godot (import `godot/project.godot`), or run directly:
-
-```bash
+# 2. Launch
 godot --path godot
 ```
 
-The project boots into a main menu (`main_menu.tscn`) offering the Flight
-Simulator and Wind Tunnel modes. Flight Sim starts a trimmed cruise flight at
-1000 m / 60 m/s. The `aircraft.toml` is located automatically relative to the
-project directory. `Esc` in either mode returns to the main menu.
+The main menu opens. Pick **Flight Sim** (trimmed cruise at 1000 m / 60 m/s) or **Wind Tunnel**.
 
-## Controls — Flight Sim
+---
 
-| Action      | Control                        |
-| ----------- | ------------------------------ |
-| Pitch       | `W` nose down / `S` nose up (or `↑` / `↓`) |
-| Roll        | `A` left / `D` right (or `←` / `→`)       |
-| Rudder      | `Q` left / `E` right (or `Z` / `C`)        |
-| Flaps       | `F` cycle 0° → 15° → 30°                   |
-| Trim        | `[` nose down / `]` nose up                |
-| Throttle    | `Shift` up / `Ctrl` down                   |
-| Autopilot   | `H` or `T` toggle level-flight hold        |
-| Reset       | `R` reset to trimmed cruise flight         |
-| Wind tunnel | `Esc`                                      |
+## Controls
 
-## Controls — Wind Tunnel
+### Flight Simulator
+| Action | Keys |
+|--------|------|
+| Pitch | `W` / `S` (or `↑` / `↓`) |
+| Roll | `A` / `D` (or `←` / `→`) |
+| Rudder | `Q` / `E` (or `Z` / `C`) |
+| Flaps | `F` (0° → 15° → 30°) |
+| Trim | `[` / `]` |
+| Throttle | `Shift` / `Ctrl` |
+| Autopilot (level hold) | `H` or `T` |
+| Reset | `R` |
+| Menu / Quit mode | `Esc` |
 
-Pick **Wind Tunnel** from the main menu, or open `scenes/wind_tunnel.tscn`
-directly. It drops into an empty test chamber. The aircraft is held fixed at
-the origin while a field of volumetric smoke puffs flows over/around the airframe;
-the streamlines react to the actual `flight_core` lift coefficient (pitch up →
-stronger upwash/downwash and wing-tip vortices). The HUD reports computed
-lift, drag, side force, moments and CL.
+### Wind Tunnel
+| Action | Keys |
+|--------|------|
+| Orbit camera | Click + drag |
+| Zoom | Scroll wheel |
+| Pitch | `W` / `S` |
+| Yaw (sideslip) | `A` / `D` |
+| Roll | `↑` / `↓` |
+| Aileron | `Q` / `E` |
+| Rudder | `Z` / `C` |
+| Flaps | `F` |
+| Wind speed | `Shift` / `Ctrl` |
+| Wind direction | `R` / `T` |
+| Reset | `Space` |
+| Menu | `Esc` |
 
-| Action         | Control               |
-| -------------- | --------------------- |
-| Orbit camera   | Click + drag mouse    |
-| Zoom camera    | Mouse scroll wheel    |
-| Pitch          | `W` up / `S` down     |
-| Yaw (sideslip) | `A` / `D`             |
-| Roll           | `↑` / `↓`             |
-| Aileron        | `Q` left / `E` right  |
-| Rudder         | `Z` left / `C` right  |
-| Flaps          | `F` cycle             |
-| Wind speed     | `Shift` up / `Ctrl` down |
-| Wind direction | `R` / `T`             |
-| Reset          | `Space`               |
-| Menu           | `Esc`                 |
+---
 
-## Flight Tests
+## Aircraft Fleet (v0.2.0)
+
+| Aircraft | Type | Span | Area | Mass | Thrust | T/W | Notes |
+|----------|------|------|------|------|--------|-----|-------|
+| **MQI** | Prop UAV | 11.5 m | 16.2 m² | 1100 kg | 1800 N | 0.17 | High-AR, trimmed cruise |
+| **TwinEngine** | Twin-prop UAV | 26.0 m | 34.0 m² | 1700 kg | 2×2000 N | 0.24 | Asymmetric thrust, engine-out logic |
+| **Engine** | Turbofan jet | 16.5 m | 26.0 m² | 4400 kg | 2×18000 N | 0.83 | Swept wing, rudder-in-ailerons |
+| **M-SWEEP Mini** | Variable-sweep delivery | 2.7 m | 1.22 m² | 11 kg | 90 N | 0.83 | Skyhook capture, live sweep (0–24°) |
+
+All configs are TOML — edit and hot-reload from the main menu **Aircraft** tab.
+
+---
+
+## RL Training (CLI)
 
 ```bash
-cargo test -p flight_core
+# Avionics attitude-control (19-ch) — PPO, CPU, 3 iters
+cargo run -p rl_agent --release -- --mode train --algo ppo --backend cpu --iterations 3 --rollout 128
+
+# Mission out-and-back (35-ch) — PPO, GPU auto
+cargo run -p rl_agent --release -- --mode train --algo ppo --backend auto --mission mission --iterations 50
+
+# Evaluate heuristic baseline on mission (no checkpoint needed)
+cargo run -p rl_agent --release -- --mode eval-suite --mission mission --model heuristic
+
+# Launch native dashboard (live-follows newest run, or compare any runs)
+cargo run -p rl_dash --release
 ```
 
-The suite verifies trimmed level flight, flap aerodynamics, control-derivative
-sign conventions, autopilot/trim math, and roll/yaw coupling behaviour.
+See [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) for full CLI reference, hyper-parameters, and the mission contract.
 
-## Aircraft Configuration
-
-Mass properties, moments of inertia, and aerodynamic coefficients live in
-`aircraft.toml`:
-
-```toml
-mass = 1100.0       # kg
-wing_area = 16.2    # m^2
-cla = 5.5           # lift curve slope (per radian)
-cmq = -20.0         # pitch damping derivative
-thrust_max = 1800.0 # static (low-speed) thrust, N
-power_max = 119000  # engine shaft power, W (thrust ~ P/V above corner speed)
-cl_flap = 1.10      # flap lift increment (per radian of deflection)
-cd_flap = 0.14      # flap drag increment (per radian of deflection)
-cm_flap = -0.20     # flap pitching moment (per radian, nose-down)
-```
-
-Throttle is modeled as a constant-power propeller: above the corner speed the
-available thrust falls off as `P_max / V`, which caps the airspeed and gives
-the phugoid its characteristic damped, energy-exchanging climb.
+---
 
 ## Using `flight_core` as a Library
 
@@ -222,32 +202,86 @@ use flight_core::Simulator;
 let mut sim = Simulator::new("aircraft.toml");
 let (elev_trim, throttle_trim) = sim.trim_level_flight(1000.0, 60.0);
 
-// One 60 Hz physics step at current trim (still air: wind = None)
+// One 60 Hz physics step at trim (still air)
 let obs = sim.step_6dof(elev_trim, 0.0, 0.0, throttle_trim, 0.0, None, 1.0 / 60.0);
+// obs: [pos(3), vel(3), quat(4), ang_vel(3), ...] — ready for RL loops
 ```
 
-The returned observation array contains position, velocity, attitude,
-angular rates, and more — suitable for reinforcement-learning training loops.
-`step_6dof` takes `(elevator, aileron, rudder, throttle, flaps, wind, dt)` where
-`flaps` is the trailing-edge flap deflection in radians and `wind` is an
-optional `&Vector3<f64>` giving the wind in the Earth NED frame (m/s);
-pass `None` for still air. Aerodynamics act on the air-relative velocity.
+`step_6dof(elevator, aileron, rudder, throttle, flaps, wind, dt)` — `flaps` in radians, `wind` is Earth-frame NED `Vector3<f64>` (m/s), `None` = still air.
 
-## Wind simulation
+---
 
-The RL `Environment` (`env.rs`) exposes wind through
-[`EnvConfig::wind_config`](flight_core/src/env.rs). The Godot simulator reads
-wind from environment variables so it can be tuned without recompiling:
-
-| Variable               | Meaning                                        | Default    |
-|------------------------|------------------------------------------------|------------|
-| `RAPTOR_WIND_SPEED`    | Steady wind speed (m/s)                        | `0` (still)|
-| `RAPTOR_WIND_DIR_DEG`  | True bearing the wind blows **toward** (deg)   | `0`        |
-| `RAPTOR_WIND_SHEAR`    | `1` enables altitude (boundary-layer) shear    | off        |
-| `RAPTOR_TURBULENCE`    | `light` / `moderate` / `severe`                | `light`    |
-
-Example — a 12 m/s crosswind with moderate turbulence:
+## Wind via Environment Variables (no recompile)
 
 ```bash
+# 12 m/s crosswind from East, moderate turbulence
 RAPTOR_WIND_SPEED=12 RAPTOR_WIND_DIR_DEG=90 RAPTOR_TURBULENCE=moderate godot --path godot
 ```
+
+| Variable | Meaning | Default |
+|----------|---------|---------|
+| `RAPTOR_WIND_SPEED` | Steady wind speed (m/s) | `0` |
+| `RAPTOR_WIND_DIR_DEG` | True bearing wind blows **toward** (°) | `0` |
+| `RAPTOR_WIND_SHEAR` | Enable boundary-layer shear (`1`/`0`) | `0` |
+| `RAPTOR_TURBULENCE` | `light` / `moderate` / `severe` | `light` |
+
+---
+
+## Testing
+
+```bash
+# Flight physics (164 tests)
+cargo test -p flight_core
+
+# RL agent (146 lib + integration tests)
+cargo test -p rl_agent
+
+# GDExtension
+cargo test -p flight_gd
+
+# Dashboard
+cargo test -p rl_dash
+
+# All workspace
+cargo test --workspace --no-fail-fast
+```
+
+Godot validation scripts (headless):
+
+```bash
+godot --headless --path godot --script res://tests/validate_aircraft_models.gd
+godot --headless --path godot --script res://tests/validate_sweep.gd
+# ...validate_chart_streams, validate_import, validate_particles, validate_rl_layout, validate_rl_menu_e2e, validate_terrain
+```
+
+---
+
+## Documentation
+
+| Guide | Scope |
+|-------|-------|
+| [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) | Trainer CLI, algorithms, hyper-parameters, telemetry, dashboard |
+| [`docs/rl_mission_guide.md`](docs/rl_mission_guide.md) | 35-ch mission contract, scenarios, heuristic, evaluation |
+| [`docs/rl_weather_guide.md`](docs/rl_weather_guide.md) | Weather observation/reward/curriculum integration |
+| [`docs/superpowers/specs/2026-12-01-aircraft-design-full-pass.md`](docs/superpowers/specs/2026-12-01-aircraft-design-full-pass.md) | Full-pass design spec (Tasks 1–10) |
+
+---
+
+## Version History
+
+| Version | Date | Highlights |
+|---------|------|------------|
+| **v0.2.0** | 2026-12-02 | Variable sweep (M-SWEEP Mini), engine-out thrust logic, 35-ch mission contract, 5 training algos, native dashboard, full validation suite |
+| v0.1.x | 2026-10 | Initial physics, GDExtension, PPO avionics training, wind tunnel |
+
+---
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
+
+---
+
+<p align="center">
+  <sub>Built with <a href="https://www.rust-lang.org">Rust</a> • <a href="https://godotengine.org">Godot 4</a> • <a href="https://github.com/burn-rs/burn">Burn</a> • <a href="https://github.com/godot-rust/godot-rust">godot-rust</a></sub>
+</p>
