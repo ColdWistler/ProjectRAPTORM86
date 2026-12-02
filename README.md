@@ -32,16 +32,6 @@ If you're building a **learned autopilot**, testing **variable-sweep wing design
 
 ## Architecture at a Glance
 
-### Flight Test Rig (Anatomy)
-
-_A minimalist isometric figure built with the [Anatomy](https://github.com/wheresryan22/anatomy) skill. Each layer is a physical component: base plate = Godot visualization, vertical post = GDExtension bridge (flight_gd), horizontal arm = flight_gd nodes, version dial = v0.2.0, CL gauge = lift coefficient from flight_core, base panel = physics engine._
-
-<p align="center">
-  <img src="docs/anatomy/flight-test-rig/flight-test-rig.png" alt="ProjectRAPTORM86 Flight Test Rig" width="700" />
-</p>
-
-*Generated from `docs/anatomy/flight-test-rig/build.mjs` — standalone HTML with embedded SVG/CSS/JS. [Light theme](docs/anatomy/flight-test-rig/flight-test-rig-light.png) | [Interactive dark](docs/anatomy/flight-test-rig/flight-test-rig.html)*
-
 ### System Context (C4)
 
 ```mermaid
@@ -61,6 +51,62 @@ C4Context
     Rel(rl, core, "Steps env / trains", "CLI + files")
     Rel(rl, godot, "Optional: launches via RL tab", "Subprocess")
 ```
+
+### RL Training Pipeline
+
+```mermaid
+flowchart LR
+    subgraph Rust["Rust (flight_core)"]
+        Physics["⚙️ 6-DOF Physics\nRK4 @ 60 Hz"]
+        Aero["🌪️ Aerodynamics\nPost-stall, flaps, wind"]
+        Weather["🌧️ Weather Layer\nDryden turbulence, curriculum"]
+    end
+
+    subgraph Bridge["Rust GDExtension (flight_gd)"]
+        SimNode["🕹️ FlightSimNode\nstep_6dof, NED↔Godot"]
+        TunnelNode["💨 WindTunnelNode\nSmoke field + CL/CD"]
+        WeatherNode["🌤️ WeatherSystem\nObs, reward, termination"]
+    end
+
+    subgraph Godot["Godot 4.7"]
+        Scenes["🎮 flight_sim.tscn\nwind_tunnel.tscn"]
+        Visuals["🎥 Camera, HUD, Terrain\nSmoke MultiMesh, Particles"]
+        Menu["📋 Main Menu\nAircraft, RL, Weather tabs"]
+    end
+
+    subgraph RL["RL Stack (rl_agent)"]
+        Trainer["🧠 Trainer\nPPO/A2C/D3QN/SAC/TD3"]
+        Env["🎯 Environments\nAvionics (19-ch) / Mission (35-ch)"]
+        Metrics["📊 Telemetry\nmetrics.jsonl + run.json"]
+    end
+
+    Physics --> SimNode
+    Aero --> SimNode
+    Aero --> TunnelNode
+    Weather --> WeatherNode
+    SimNode --> Scenes
+    TunnelNode --> Scenes
+    WeatherNode --> Scenes
+    Scenes --> Visuals
+    Visuals --> Menu
+    Trainer -.-> Env
+    Env -.-> Physics
+    Env -.-> Aero
+    Env -.-> Weather
+    Trainer --> Metrics
+    Metrics -.-> Dashboard["📈 rl_dash (egui)\nLive follow, compare, heatmap"]
+```
+
+---
+
+## Visual Preview
+
+| Flight Simulator | Wind Tunnel | Main Menu (RL Tab) |
+|:---:|:---:|:---:|
+| <img src="docs/assets/flight-sim-preview.svg" alt="Flight Simulator" width="300" /> | <img src="docs/assets/wind-tunnel-preview.svg" alt="Wind Tunnel" width="300" /> | <img src="docs/assets/main-menu-rl.svg" alt="RL Tab" width="300" /> |
+| Chase camera, HUD, terrain, procedural sky | Smoke field driven by actual CL, orbit camera | Live metrics chart, algorithm selector, hyper-params |
+
+> **Tip:** Run `godot --path godot` and press `1` for Flight Sim, `2` for Wind Tunnel. The RL tab launches training with live charting.
 
 ---
 
@@ -99,6 +145,17 @@ C4Context
 - Extreme-weather termination
 
 ### RL Stack
+
+<p align="center">
+  <img src="https://img.shields.io/badge/PPO-available-brightgreen?logo=python" alt="PPO"/>
+  <img src="https://img.shields.io/badge/A2C-available-blue?logo=python" alt="A2C"/>
+  <img src="https://img.shields.io/badge/D3QN-available-purple?logo=python" alt="D3QN"/>
+  <img src="https://img.shields.io/badge/SAC-available-orange?logo=python" alt="SAC"/>
+  <img src="https://img.shields.io/badge/TD3-available-red?logo=python" alt="TD3"/>
+  <img src="https://img.shields.io/badge/heuristic-eval--only-lightgrey?logo=checkmarx" alt="heuristic"/>
+  <img src="https://img.shields.io/badge/hybrid-eval--only-lightgrey?logo=checkmarx" alt="hybrid"/>
+</p>
+
 | Component | Details |
 |-----------|---------|
 | **Algorithms** | PPO (reference), A2C, D3QN, SAC, TD3 — all behind `Algorithm<B>` trait |
@@ -107,6 +164,37 @@ C4Context
 | **Backends** | CPU (ndarray) / GPU (wgpu/Vulkan) — `--backend auto` probes & picks |
 | **Telemetry** | `runs/<run_id>/` → `metrics.jsonl` + `run.json` manifest |
 | **Dashboards** | Godot live chart • `rl_dash` native egui app • browser HTML report |
+
+### Mission Contract (`mission.v1`)
+
+```mermaid
+stateDiagram-v2
+    [*] --> Outbound: Reset (home, trimmed cruise)
+    Outbound --> Capture: Inside pickup zone
+    Capture --> Return: Captured (dwell latched)
+    Capture --> Outbound: Drift out / timeout
+    Return --> [*]: Home gate reached
+    Outbound --> [*]: Crash / Timeout
+    Return --> [*]: Crash / Timeout
+
+    state Outbound {
+        [*] --> NavigateToPickup
+        NavigateToPickup --> [*]: Zone entered
+    }
+    state Capture {
+        [*] --> SlowApproach
+        SlowApproach --> Dwell: Zone held
+        Dwell --> [*]: 15-step dwell complete
+    }
+    state Return {
+        [*] --> NavigateHome
+        NavigateHome --> [*]: Gate crossed
+    }
+```
+
+**Observation:** 35 channels (19 avionics + 16 mission features)  
+**Action:** 4-D continuous (roll, pitch, yaw-rate, throttle) → tanh-squashed  
+**Reward:** Phase-weighted (outbound progress + capture precision + return efficiency)
 
 ### Visualization
 - **Wind Tunnel** — fixed aircraft, volumetric smoke driven by *actual* `CL` (upwash/downwash, tip vortices react to AoA)
