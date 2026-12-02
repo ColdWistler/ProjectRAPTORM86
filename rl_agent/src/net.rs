@@ -119,7 +119,7 @@ impl Default for NetConfig {
             obs_dim: crate::AVIONICS_OBS_DIM,
             hidden: 128,
             action_dim: crate::ACTION_DIM,
-            log_std_init: -0.5,
+            log_std_init: -0.2,
         }
     }
 }

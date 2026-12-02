@@ -17,10 +17,6 @@ use crate::{
 use nalgebra::Vector3;
 
 #[cfg(feature = "full-avionics")]
-use crate::atmosphere::Atmosphere;
-#[cfg(feature = "full-avionics")]
-use crate::avionics::{AvionicsSystem, FaultFlag, FaultFlags};
-
 /// A 12-component observation vector (same layout as
 /// [`crate::AircraftState::to_observation_array`]).
 pub type Observation = [f64; 12];
@@ -384,7 +380,6 @@ pub const AVIONICS_OBS_DIM: usize = crate::avionics::bus::SENSOR_OBSERVATION_DIM
 /// ```
 #[cfg(feature = "full-avionics")]
 pub type AvionicsObservation = [f64; AVIONICS_OBS_DIM];
-
 
 #[cfg(feature = "full-avionics")]
 mod avionics;

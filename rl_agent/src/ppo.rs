@@ -63,7 +63,7 @@ impl Default for PpoConfig {
             lambda: 0.95,
             clip_epsilon: 0.2,
             value_coef: 0.5,
-            entropy_coef: 0.0,
+            entropy_coef: 0.01,
             max_grad_norm: 0.5,
             epochs: 10,
             minibatch_size: 64,

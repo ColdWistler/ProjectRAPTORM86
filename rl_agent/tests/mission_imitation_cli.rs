@@ -1,6 +1,6 @@
 //! Heuristic imitation warm-start for mission PPO.
 //!
-//! From-scratch PPO on the 32-channel mission adapter spends its first many
+//! From-scratch PPO on the 35-channel mission adapter spends its first many
 //! thousands of steps learning not to crash, and never reaches the pickup.
 //! A short supervised warm-start on heuristic demonstrations must be visible
 //! in the CLI output and must be reflected in the saved expert card's step

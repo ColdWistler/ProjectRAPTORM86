@@ -23,6 +23,25 @@ const BACKENDS := [
 	{ "name": "gpu (wgpu / Vulkan)", "id": "gpu" },
 ]
 
+const MISSION_MODES := [
+	{ "name": "avionics (altitude/airspeed hold)", "id": "avionics" },
+	{ "name": "mission (sky-hook out-and-back)", "id": "mission" },
+]
+
+const REWARD_PROFILES := [
+	{ "name": "balanced", "id": "balanced" },
+	{ "name": "aggressive", "id": "aggressive" },
+	{ "name": "cautious", "id": "cautious" },
+	{ "name": "capture_focus", "id": "capture_focus" },
+]
+
+const SPECIALIZATIONS := [
+	{ "name": "full", "id": "full" },
+	{ "name": "outbound", "id": "outbound" },
+	{ "name": "capture", "id": "capture" },
+	{ "name": "return", "id": "return" },
+]
+
 ## Per-algorithm hyper-parameters: each entry becomes a `--<key> <value>`
 ## flag passed to the binary. "int" and "float" map to SpinBoxes.
 const ALGO_FIELDS := {
@@ -37,6 +56,10 @@ const ALGO_FIELDS := {
 		{ "label": "Gamma",            "key": "gamma",         "value": 0.99,    "min": 0.0,   "max": 1.0,    "step": 0.01,  "format": "%.2f",  "kind": "float" },
 		{ "label": "Lambda (GAE)",     "key": "lambda",        "value": 0.95,    "min": 0.0,   "max": 1.0,    "step": 0.01,  "format": "%.2f",  "kind": "float" },
 		{ "label": "Clip",             "key": "clip",          "value": 0.2,     "min": 0.01,  "max": 1.0,    "step": 0.01,  "format": "%.2f",  "kind": "float" },
+		{ "label": "Entropy coef",     "key": "entropy-coef",  "value": 0.01,    "min": 0.0,   "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Log std init",     "key": "log-std-init",  "value": -0.2,    "min": -5.0,  "max": 2.0,    "step": 0.1,   "format": "%.2f", "kind": "float" },
+		{ "label": "Imitate episodes", "key": "imitate-episodes", "value": 0,    "min": 0,     "max": 10000,  "step": 1,     "format": "%d",     "kind": "int" },
+		{ "label": "DAgger rounds",    "key": "dagger-rounds", "value": 0,       "min": 0,     "max": 1000,   "step": 1,     "format": "%d",     "kind": "int" },
 		{ "label": "Seed",             "key": "seed",          "value": 42,      "min": 0,     "max": 999999, "step": 1,     "format": "%d",     "kind": "int" },
 		{ "label": "Save every",       "key": "save-every",    "value": 100,     "min": 0,     "max": 100000, "step": 1,     "format": "%d",     "kind": "int" },
 		{ "label": "Eval every",       "key": "eval-every",    "value": 100,     "min": 0,     "max": 100000, "step": 1,     "format": "%d",     "kind": "int" },
@@ -48,6 +71,11 @@ const ALGO_FIELDS := {
 		{ "label": "Hidden width",     "key": "hidden",        "value": 128,     "min": 16,    "max": 4096,   "step": 16,    "format": "%d",     "kind": "int" },
 		{ "label": "Learning rate",    "key": "lr",            "value": 0.0003,  "min": 0.0,   "max": 1.0,    "step": 0.0001, "format": "%.5f", "kind": "float" },
 		{ "label": "Gamma",            "key": "gamma",         "value": 0.99,    "min": 0.0,   "max": 1.0,    "step": 0.01,  "format": "%.2f",  "kind": "float" },
+		{ "label": "Episode budget",   "key": "env-max-steps", "value": 2000,    "min": 10,    "max": 50000,  "step": 10,    "format": "%d",     "kind": "int" },
+		{ "label": "Entropy coef",     "key": "entropy-coef",  "value": 0.01,    "min": 0.0,   "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Log std init",     "key": "log-std-init",  "value": -0.2,    "min": -5.0,  "max": 2.0,    "step": 0.1,   "format": "%.2f", "kind": "float" },
+		{ "label": "Imitate episodes", "key": "imitate-episodes", "value": 0,    "min": 0,     "max": 10000,  "step": 1,     "format": "%d",     "kind": "int" },
+		{ "label": "DAgger rounds",    "key": "dagger-rounds", "value": 0,       "min": 0,     "max": 1000,   "step": 1,     "format": "%d",     "kind": "int" },
 	],
 	"sac": [
 		{ "label": "Iterations",       "key": "iterations",    "value": 300,     "min": 1,     "max": 100000, "step": 1,     "format": "%d",     "kind": "int" },
@@ -56,6 +84,11 @@ const ALGO_FIELDS := {
 		{ "label": "Learning rate",    "key": "lr",            "value": 0.0003,  "min": 0.0,   "max": 1.0,    "step": 0.0001, "format": "%.5f", "kind": "float" },
 		{ "label": "Gamma",            "key": "gamma",         "value": 0.99,    "min": 0.0,   "max": 1.0,    "step": 0.01,  "format": "%.2f",  "kind": "float" },
 		{ "label": "Tau (soft update)", "key": "polyak-tau",  "value": 0.005,   "min": 0.001, "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Episode budget",   "key": "env-max-steps", "value": 2000,    "min": 10,    "max": 50000,  "step": 10,    "format": "%d",     "kind": "int" },
+		{ "label": "Entropy coef",     "key": "entropy-coef",  "value": 0.01,    "min": 0.0,   "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Log std init",     "key": "log-std-init",  "value": -0.2,    "min": -5.0,  "max": 2.0,    "step": 0.1,   "format": "%.2f", "kind": "float" },
+		{ "label": "Imitate episodes", "key": "imitate-episodes", "value": 0,    "min": 0,     "max": 10000,  "step": 1,     "format": "%d",     "kind": "int" },
+		{ "label": "DAgger rounds",    "key": "dagger-rounds", "value": 0,       "min": 0,     "max": 1000,   "step": 1,     "format": "%d",     "kind": "int" },
 	],
 	"td3": [
 		{ "label": "Iterations",       "key": "iterations",    "value": 300,     "min": 1,     "max": 100000, "step": 1,     "format": "%d",     "kind": "int" },
@@ -64,6 +97,11 @@ const ALGO_FIELDS := {
 		{ "label": "Learning rate",    "key": "lr",            "value": 0.0003,  "min": 0.0,   "max": 1.0,    "step": 0.0001, "format": "%.5f", "kind": "float" },
 		{ "label": "Gamma",            "key": "gamma",         "value": 0.99,    "min": 0.0,   "max": 1.0,    "step": 0.01,  "format": "%.2f",  "kind": "float" },
 		{ "label": "Tau (soft update)", "key": "polyak-tau",  "value": 0.005,   "min": 0.001, "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Episode budget",   "key": "env-max-steps", "value": 2000,    "min": 10,    "max": 50000,  "step": 10,    "format": "%d",     "kind": "int" },
+		{ "label": "Entropy coef",     "key": "entropy-coef",  "value": 0.01,    "min": 0.0,   "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Log std init",     "key": "log-std-init",  "value": -0.2,    "min": -5.0,  "max": 2.0,    "step": 0.1,   "format": "%.2f", "kind": "float" },
+		{ "label": "Imitate episodes", "key": "imitate-episodes", "value": 0,    "min": 0,     "max": 10000,  "step": 1,     "format": "%d",     "kind": "int" },
+		{ "label": "DAgger rounds",    "key": "dagger-rounds", "value": 0,       "min": 0,     "max": 1000,   "step": 1,     "format": "%d",     "kind": "int" },
 	],
 	"d3qn": [
 		{ "label": "Iterations",       "key": "iterations",    "value": 300,     "min": 1,     "max": 100000, "step": 1,     "format": "%d",     "kind": "int" },
@@ -74,6 +112,11 @@ const ALGO_FIELDS := {
 		{ "label": "Learning rate",    "key": "lr",            "value": 0.0003,  "min": 0.0,   "max": 1.0,    "step": 0.0001, "format": "%.5f", "kind": "float" },
 		{ "label": "Gamma",            "key": "gamma",         "value": 0.99,    "min": 0.0,   "max": 1.0,    "step": 0.01,  "format": "%.2f",  "kind": "float" },
 		{ "label": "Tau (soft update)", "key": "polyak-tau",  "value": 0.005,   "min": 0.001, "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Episode budget",   "key": "env-max-steps", "value": 2000,    "min": 10,    "max": 50000,  "step": 10,    "format": "%d",     "kind": "int" },
+		{ "label": "Entropy coef",     "key": "entropy-coef",  "value": 0.01,    "min": 0.0,   "max": 1.0,    "step": 0.001, "format": "%.4f", "kind": "float" },
+		{ "label": "Log std init",     "key": "log-std-init",  "value": -0.2,    "min": -5.0,  "max": 2.0,    "step": 0.1,   "format": "%.2f", "kind": "float" },
+		{ "label": "Imitate episodes", "key": "imitate-episodes", "value": 0,    "min": 0,     "max": 10000,  "step": 1,     "format": "%d",     "kind": "int" },
+		{ "label": "DAgger rounds",    "key": "dagger-rounds", "value": 0,       "min": 0,     "max": 1000,   "step": 1,     "format": "%d",     "kind": "int" },
 	],
 }
 
@@ -99,7 +142,11 @@ const ERR_COLOR := Color(0.95, 0.45, 0.40)
 
 var _algo_option: OptionButton
 var _backend_option: OptionButton
+var _mission_option: OptionButton
+var _reward_profile_option: OptionButton
+var _specialization_option: OptionButton
 var _fields_container: GridContainer
+var _config_edit: LineEdit
 var _checkpoint_edit: LineEdit
 var _run_name_edit: LineEdit
 var _status: Label
@@ -215,6 +262,47 @@ func _build_ui() -> void:
 	_backend_option.custom_minimum_size.x = 300
 	backend_row.add_child(_backend_option)
 
+	var mission_row := HBoxContainer.new()
+	mission_row.add_theme_constant_override("separation", 12)
+	select_inner.add_child(mission_row)
+	mission_row.add_child(_make_label("Training target"))
+	_mission_option = OptionButton.new()
+	for i in MISSION_MODES.size():
+		_mission_option.add_item(str(MISSION_MODES[i]["name"]))
+		_mission_option.set_item_metadata(i, MISSION_MODES[i]["id"])
+	_mission_option.custom_minimum_size.x = 300
+	_mission_option.item_selected.connect(_on_mission_changed)
+	mission_row.add_child(_mission_option)
+
+	var reward_row := HBoxContainer.new()
+	reward_row.add_theme_constant_override("separation", 12)
+	select_inner.add_child(reward_row)
+	reward_row.add_child(_make_label("Reward profile"))
+	_reward_profile_option = OptionButton.new()
+	for i in REWARD_PROFILES.size():
+		_reward_profile_option.add_item(str(REWARD_PROFILES[i]["name"]))
+		_reward_profile_option.set_item_metadata(i, REWARD_PROFILES[i]["id"])
+	_reward_profile_option.custom_minimum_size.x = 300
+	reward_row.add_child(_reward_profile_option)
+
+	var spec_row := HBoxContainer.new()
+	spec_row.add_theme_constant_override("separation", 12)
+	select_inner.add_child(spec_row)
+	spec_row.add_child(_make_label("Specialization"))
+	_specialization_option = OptionButton.new()
+	for i in SPECIALIZATIONS.size():
+		_specialization_option.add_item(str(SPECIALIZATIONS[i]["name"]))
+		_specialization_option.set_item_metadata(i, SPECIALIZATIONS[i]["id"])
+	_specialization_option.custom_minimum_size.x = 300
+	spec_row.add_child(_specialization_option)
+
+	var mission_note := Label.new()
+	mission_note.text = "Mission mode trains/evaluates the 35-channel sky-hook out-and-back contract and defaults to m_sweep_mini.toml unless Config path overrides it."
+	mission_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	mission_note.add_theme_font_size_override("font_size", 12)
+	mission_note.add_theme_color_override("font_color", TEXT_DIM)
+	select_inner.add_child(mission_note)
+
 	# ── Hyper-parameters (algorithm-specific) ───────────────────────
 	var fields_card := _make_card()
 	vbox.add_child(fields_card)
@@ -226,6 +314,15 @@ func _build_ui() -> void:
 	_fields_container.add_theme_constant_override("v_separation", 6)
 	fields_inner.add_child(_fields_container)
 	_rebuild_fields()
+
+	var config_row := HBoxContainer.new()
+	config_row.add_theme_constant_override("separation", 12)
+	fields_inner.add_child(config_row)
+	config_row.add_child(_make_label("Config path"))
+	_config_edit = LineEdit.new()
+	_config_edit.text = ProjectSettings.globalize_path(DEFAULT_CONFIG)
+	_config_edit.custom_minimum_size.x = 460
+	config_row.add_child(_config_edit)
 
 	var checkpoint_row := HBoxContainer.new()
 	checkpoint_row.add_theme_constant_override("separation", 12)
@@ -365,6 +462,7 @@ func _build_ui() -> void:
 	log_panel.add_child(_log_view)
 
 	_update_binary_label()
+	_on_mission_changed(_mission_option.selected if _mission_option != null else 0)
 
 
 # ── Small UI builders (kept local so this panel is standalone) ───────
@@ -422,6 +520,19 @@ func _make_button(text: String, width: int) -> Button:
 
 func _on_algo_changed(_index: int) -> void:
 	_rebuild_fields()
+
+
+func _on_mission_changed(_index: int) -> void:
+	var mission := _selected_mission_mode() == "mission"
+	_config_edit.text = ProjectSettings.globalize_path("res://../m_sweep_mini.toml" if mission else DEFAULT_CONFIG)
+	_reward_profile_option.disabled = not mission
+	_specialization_option.disabled = not mission
+	# Mission env defaults to 4500 steps unless env-max-steps is explicitly set.
+	_set_field_default("env-max-steps", 4500 if mission else 2000)
+	# Mission is long-horizon/sparse: prefer exploration + imitation bootstrap.
+	_set_field_default("entropy-coef", 0.01 if mission else 0.0)
+	_set_field_default("imitate-episodes", 20 if mission else 0)
+	_set_field_default("dagger-rounds", 3 if mission else 0)
 
 
 func _on_metric_changed(index: int) -> void:
@@ -550,15 +661,26 @@ func _set_buttons_running(running: bool) -> void:
 
 func _build_args(eval_only: bool) -> Array:
 	var args := ["--backend", _selected_backend_id(), "--algo", _selected_algo_id()]
+	var mission := _selected_mission_mode() == "mission"
+	if mission:
+		args.append("--mission")
+		args.append("mission")
+		args.append("--reward-profile")
+		args.append(_selected_reward_profile())
+		args.append("--specialization")
+		args.append(_selected_specialization())
 	args.append("--checkpoint")
 	args.append(_checkpoint_edit.text.strip_edges())
 	args.append("--config")
-	args.append(ProjectSettings.globalize_path(DEFAULT_CONFIG))
+	args.append(_config_path_for_run())
 	if eval_only:
 		args.append("--mode")
-		args.append("eval")
+		args.append("eval-suite" if mission else "eval")
 		args.append("--eval-episodes")
 		args.append(_format_value("int", _field_value("eval-episodes")))
+		if mission:
+			args.append("--out")
+			args.append(_checkpoint_edit.text.strip_edges())
 		return args
 	args.append("--run-dir")
 	args.append(ProjectSettings.globalize_path(RUNS_DIR))
@@ -594,6 +716,15 @@ func _field_value(key: String) -> Variant:
 	return 0
 
 
+func _set_field_default(key: String, value: float) -> void:
+	var fields: Array = ALGO_FIELDS[_selected_algo_id()]
+	var children := _fields_container.get_children()
+	for i in fields.size():
+		if fields[i]["key"] == key and i * 2 + 1 < children.size():
+			(children[i * 2 + 1] as SpinBox).value = value
+			return
+
+
 func _selected_algo_id() -> String:
 	if _algo_option != null and _algo_option.selected >= 0:
 		return _algo_option.get_item_metadata(_algo_option.selected)
@@ -604,6 +735,31 @@ func _selected_backend_id() -> String:
 	if _backend_option != null and _backend_option.selected >= 0:
 		return _backend_option.get_item_metadata(_backend_option.selected)
 	return str(BACKENDS[0]["id"])
+
+
+func _selected_mission_mode() -> String:
+	if _mission_option != null and _mission_option.selected >= 0:
+		return str(_mission_option.get_item_metadata(_mission_option.selected))
+	return str(MISSION_MODES[0]["id"])
+
+
+func _selected_reward_profile() -> String:
+	if _reward_profile_option != null and _reward_profile_option.selected >= 0:
+		return str(_reward_profile_option.get_item_metadata(_reward_profile_option.selected))
+	return str(REWARD_PROFILES[0]["id"])
+
+
+func _selected_specialization() -> String:
+	if _specialization_option != null and _specialization_option.selected >= 0:
+		return str(_specialization_option.get_item_metadata(_specialization_option.selected))
+	return str(SPECIALIZATIONS[0]["id"])
+
+
+func _config_path_for_run() -> String:
+	var path := _config_edit.text.strip_edges() if _config_edit != null else ""
+	if path.is_empty():
+		path = ProjectSettings.globalize_path("res://../m_sweep_mini.toml" if _selected_mission_mode() == "mission" else DEFAULT_CONFIG)
+	return path
 
 
 func _find_rl_binary() -> String:

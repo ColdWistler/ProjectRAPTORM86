@@ -7,7 +7,7 @@
 //! per-step commands are a cheap and honest supervised prior. This module
 //! records those commands in the **same representation the actor outputs**
 //! (pre-tanh action space) and leaves the PPO loop in charge of improving on
-//! them afterwards. Nothing here changes the 30-scenario exam or the 32-channel
+//! them afterwards. Nothing here changes the 30-scenario exam or the 35-channel
 //! contract.
 
 use crate::contracts::avionics_to_action;
@@ -19,7 +19,7 @@ use crate::trainer::EnvSpec;
 /// A flattened batch of expert demonstrations.
 #[derive(Debug, Clone, Default)]
 pub struct ImitationBatch {
-    /// Raw (un-normalized) 32-channel observations, flattened.
+    /// Raw (un-normalized) 35-channel observations, flattened.
     pub obs: Vec<f32>,
     /// Pre-tanh action targets, flattened to `samples × ACTION_DIM`.
     pub actions: Vec<f32>,

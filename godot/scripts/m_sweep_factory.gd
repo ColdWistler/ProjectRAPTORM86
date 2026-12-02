@@ -64,40 +64,41 @@ static func build(parent: Node3D) -> Dictionary:
 	# Chin bay / sensor housing
 	_add(parent, _box(Vector3(0.18, 0.04, 0.14)), DARK, Vector3(0.35, -0.09, 0))
 
-	# --- Single solid wing attached to fuselage, extending laterally ---
-	var sweep_vis_deg := 0.0
-	var sweep_vis := deg_to_rad(sweep_vis_deg)
-	# Left wing (extends in -Z, attached to central fuselage body, horizontal)
-	_add(parent, _tapered_wing(Vector3(0.48, WING_THICKNESS, 0.9), Vector3(0.32, WING_THICKNESS, 0.5)), WING, Vector3(0.05, 0.0, -0.7), Vector3(0, 0, 0))
-	# Right wing (extends in +Z, attached to central fuselage body, horizontal)
-	_add(parent, _tapered_wing(Vector3(0.48, WING_THICKNESS, 0.9), Vector3(0.32, WING_THICKNESS, 0.5)), WING, Vector3(0.05, 0.0, 0.7), Vector3(0, 0, 0))
-	var wing_l := parent.get_child(parent.get_child_count() - 2)
-	var wing_r := parent.get_child(parent.get_child_count() - 1)
-	result["wing_sweep_pivots"].append({"pivot": wing_l, "side": -1, "base_sweep": sweep_vis})
-	result["wing_sweep_pivots"].append({"pivot": wing_r, "side": 1, "base_sweep": sweep_vis})
+	# --- Fixed inner wings + pivoting outer wings ---
+	# The TOML morphing pivots sit at body y=±0.9 m (visual z=±0.9 m); the
+	# outer panels continue to ±1.35 m. Mean chord (0.48 + 0.42)/2 = 0.45 m,
+	# giving 2.7 m * 0.45 m = 1.215 m² ≈ the TOML's 1.22 m².
+	for side in [-1, 1]:
+		var suffix := "R" if side > 0 else "L"
+		var inner := _add(parent,
+			_tapered_wing(Vector3(0.48, WING_THICKNESS, 0.9), Vector3(0.44, WING_THICKNESS, 0.9), side),
+			WING, Vector3(0.05, 0.0, 0.0))
+		inner.name = "InnerWing_" + suffix
+		inner.material_override.cull_mode = BaseMaterial3D.CULL_DISABLED
 
-	# Winglets with nav lights (like Skylark)
-	var winglet_l := _add(wing_l, _box(Vector3(0.03, 0.18, 0.18)), ACCENT, Vector3(-0.15, 0.12, -0.65), Vector3(0, 0, 0.3))
-	winglet_l.name = "Winglet_L"
-	var winglet_r := _add(wing_r, _box(Vector3(0.03, 0.18, 0.18)), ACCENT, Vector3(-0.15, 0.12, 0.65), Vector3(0, 0, -0.3))
-	winglet_r.name = "Winglet_R"
+		var outer := Node3D.new()
+		outer.name = "OuterWingPivot_" + suffix
+		outer.position = Vector3(0.05, 0.0, side * 0.9)
+		parent.add_child(outer)
+		var outer_mesh := _add(outer,
+			_tapered_wing(Vector3(0.44, WING_THICKNESS, 0.45), Vector3(0.42, WING_THICKNESS, 0.45), side),
+			WING, Vector3.ZERO)
+		outer_mesh.name = "OuterWing_" + suffix
+		outer_mesh.material_override.cull_mode = BaseMaterial3D.CULL_DISABLED
+		result["wing_sweep_pivots"].append({"pivot": outer, "side": side, "base_sweep": 0.0})
 
-	# Nav lights on winglet tips
-	_add(wing_l, _sphere(0.006), NAV_RED, Vector3(-0.05, 0.15, -0.55))
-	_add(wing_r, _sphere(0.006), NAV_GREEN, Vector3(-0.05, 0.15, 0.55))
+		# Winglet and navigation light at the outer tip: red left, green right.
+		var winglet := _add(outer, _box(Vector3(0.03, 0.18, 0.12)), ACCENT,
+			Vector3(-0.05, 0.10, side * 0.42), Vector3(0, 0, -side * 0.3))
+		winglet.name = "Winglet_" + suffix
+		var nav := _add(outer, _sphere(0.006), NAV_GREEN if side > 0 else NAV_RED,
+			Vector3(-0.05, 0.18, side * 0.45))
+		nav.name = "NavLight_Right" if side > 0 else "NavLight_Left"
 
-	# --- Ailerons on outer wing trailing edges (attached to wings) ---
-	var ail_chord := 0.12
-	var ail_span := 0.4
-	var ail_mesh_l := _box(Vector3(ail_span, WING_THICKNESS * 0.9, ail_chord))
-	var ail_pivot_l := _pivot(wing_l, Vector3(-0.15, 0.0, -0.32), ail_mesh_l, "AILERON_L")
-	ail_pivot_l.rotation = Vector3(0, 0, 0)
-	result["ailerons"].append(ail_pivot_l)
-
-	var ail_mesh_r := _box(Vector3(ail_span, WING_THICKNESS * 0.9, ail_chord))
-	var ail_pivot_r := _pivot(wing_r, Vector3(-0.15, 0.0, 0.32), ail_mesh_r, "AILERON_R")
-	ail_pivot_r.rotation = Vector3(0, 0, 0)
-	result["ailerons"].append(ail_pivot_r)
+		# Aileron on the outer trailing edge, following the sweep pivot.
+		var ail_mesh := _box(Vector3(0.12, WING_THICKNESS * 0.9, 0.30))
+		var ail_pivot := _pivot(outer, Vector3(-0.16, 0.0, side * 0.25), ail_mesh, "AILERON_" + suffix)
+		result["ailerons"].append(ail_pivot)
 
 	# --- Twin tail booms (like Skylark) ---
 	for side in [-1, 1]:
@@ -118,12 +119,12 @@ static func build(parent: Node3D) -> Dictionary:
 	result["flaps"] = [elev_l, elev_r]
 
 	# --- Pusher motor and propeller (2-blade like Skylark) ---
-	var motor := _add(parent, _cyl(0.12, 0.4), DARK, Vector3(-1.5, 0.18, 0), Vector3(0, 0, PI/2))
+	var motor := _add(parent, _cyl(0.12, 0.4), DARK, Vector3(-1.5, 0.0, 0), Vector3(0, 0, PI/2))
 	motor.name = "Motor"
 
 	var prop_pivot := Node3D.new()
 	prop_pivot.name = "PROP"
-	prop_pivot.position = Vector3(-2.0, 0.18, 0)
+	prop_pivot.position = Vector3(-2.0, 0.0, 0)
 	parent.add_child(prop_pivot)
 
 	var hub := _add(prop_pivot, _sphere(0.05), BODY, Vector3.ZERO)
@@ -143,18 +144,19 @@ static func build(parent: Node3D) -> Dictionary:
 	var pod_band := _add(parent, _box(Vector3(0.4, 0.04, 0.1)), ACCENT, Vector3(0.0, -0.12, 0.15))
 	pod_band.name = "PodBand"
 
-	# --- SkyHook on wing shoulder (like Skylark) ---
-	var hook_pylon := _add(parent, _cyl(0.035, 0.22), DARK, Vector3(-0.05, 0.42, -0.25))
+	# --- SkyHook at the physics hook: body [-1.9, 0, -0.08] ->
+	# visual [-1.9, 0.08, 0]. The ring sits at the tail-boom pickup point.
+	var hook_pylon := _add(parent, _cyl(0.035, 0.22), DARK, Vector3(-1.9, -0.04, 0.0))
 	hook_pylon.name = "HookPylon"
 
-	var hook := _add(parent, _torus(0.12, 0.028), ACCENT, Vector3(-0.05, 0.62, -0.25), Vector3(0, 0, -PI * 0.4))
+	var hook := _add(parent, _torus(0.12, 0.028), ACCENT, Vector3(-1.9, 0.08, 0.0), Vector3(0, 0, -PI * 0.4))
 	hook.name = "Hook"
 
 	for side in [-1, 1]:
-		var horn := _add(parent, _cyl(0.014, 0.18), ACCENT, Vector3(side * 0.11, 0.78, -0.25), Vector3(0, 0, side * 0.35), Vector3(1,1,1))
+		var horn := _add(parent, _cyl(0.014, 0.18), ACCENT, Vector3(-1.9 + side * 0.11, 0.24, 0.0), Vector3(0, 0, side * 0.35), Vector3(1,1,1))
 		horn.name = "Horn_%s" % ("R" if side > 0 else "L")
 
-	var strop := _add(parent, _cyl(0.008, 0.35), DARK, Vector3(-0.05, 0.38, -0.25), Vector3.ZERO, Vector3(1,1,1))
+	var strop := _add(parent, _cyl(0.008, 0.35), DARK, Vector3(-1.9, -0.14, 0.0), Vector3.ZERO, Vector3(1,1,1))
 	strop.material_override.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	strop.material_override.alpha_scissor_threshold = 0.01
 	strop.name = "Strop"
@@ -166,17 +168,40 @@ static func build(parent: Node3D) -> Dictionary:
 	var collar := _add(parent, _cyl(0.07, 0.12), BODY, Vector3(0.0, -0.5, 0.15))
 	collar.name = "Collar"
 
-	# --- Navigation lights ---
-	_add(parent, _sphere(0.008), NAV_RED, Vector3(-0.28, 0.03, 1.28))
-	_add(parent, _sphere(0.008), NAV_GREEN, Vector3(-0.28, 0.03, -1.28))
+	# --- Nose light (wingtip red/green lights are attached to the outer wings) ---
 	_add(parent, _sphere(0.006), Color(0.9, 0.9, 0.9), Vector3(NOSE_TIP_X + 0.05, 0.0, 0))
 
 	return result
 
-static func _tapered_wing(root_size: Vector3, tip_size: Vector3) -> BoxMesh:
-	var b := BoxMesh.new()
-	b.size = root_size
-	return b
+## Trapezoidal wing prism from z=0 to z=side*root_size.z. X is chord, Y is
+## thickness; the tip chord is tip_size.x. Built as a real tapered mesh rather
+## than a box whose tip_size was silently ignored.
+static func _tapered_wing(root_size: Vector3, tip_size: Vector3, side: int = 1) -> ArrayMesh:
+	var z := root_size.z * side
+	var rx := root_size.x * 0.5
+	var tx := tip_size.x * 0.5
+	var ry := root_size.y * 0.5
+	var ty := tip_size.y * 0.5
+	var v := [
+		Vector3(-rx, -ry, 0), Vector3(rx, -ry, 0), Vector3(rx, ry, 0), Vector3(-rx, ry, 0),
+		Vector3(-tx, -ty, z), Vector3(tx, -ty, z), Vector3(tx, ty, z), Vector3(-tx, ty, z),
+	]
+	var faces := [
+		[0, 3, 2, 1], # root
+		[4, 5, 6, 7], # tip
+		[0, 1, 5, 4], # lower
+		[3, 7, 6, 2], # upper
+		[1, 2, 6, 5], # trailing edge (+X)
+		[0, 4, 7, 3], # leading edge (-X)
+	]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for f in faces:
+		var tri := [f[0], f[1], f[2], f[0], f[2], f[3]]
+		for index in tri:
+			st.add_vertex(v[index])
+	st.generate_normals()
+	return st.commit()
 
 static func _pivot(parent: Node3D, pos: Vector3, mesh: Mesh, label: String) -> Node3D:
 	var pivot := Node3D.new()

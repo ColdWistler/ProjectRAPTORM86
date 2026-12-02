@@ -38,8 +38,8 @@ spiral_nose_drop_cm = 0.10
 
 # --- Collision-shape wind interaction ---
 # Flat-plate panels the imposed wind pours onto. Each entry is a surface with
-# an area (m^2), a body-frame unit normal [nx, ny, nz] (nose +X, up +Y, right
-# +Z), a centre of pressure [x, y, z] offset from the CG in metres, and an
+# an area (m^2), a body-frame unit normal [nx, ny, nz] (nose +X, right +Y,
+# down +Z), a centre of pressure [x, y, z] offset from the CG in metres, and an
 # optional flat-plate drag coefficient Cd (default 1.5). These make the shape
 # respond to the wind: the nose catches headwinds, the fin crosswinds, etc.
 [[collision_panels]]
@@ -50,10 +50,10 @@ cd = 1.8
 
 [[collision_panels]]
 area = 1.6              # vertical fin -> crosswind / sideslip yaw authority
-normal = [0.0, 0.0, 1.0]
+normal = [0.0, 1.0, 0.0]
 cp = [-1.9, 0.0, 0.6]
 
 [[collision_panels]]
 area = 4.5              # wing underside -> vertical gusts push the wing up
-normal = [0.0, -1.0, 0.0]
+normal = [0.0, 0.0, 1.0]
 cp = [0.3, 0.0, -0.1]

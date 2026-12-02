@@ -28,7 +28,7 @@ use rl_agent::trainer::{
 use rl_agent::{ACTION_DIM, AVIONICS_OBS_DIM};
 
 const USAGE: &str = "\
-rl_agent — burn/PPO trainer for the flight_core AvionicsEnvironment
+rl_agent — burn/RL trainer for the flight_core environments
 
 USAGE:
   rl_agent [--mode train|eval|eval-suite] [--algo ppo|a2c|d3qn|sac|td3|hybrid]
@@ -56,7 +56,7 @@ TRAIN MODE (default):
   --env-max-steps N     episode step budget                      (default 2000)
   --env-dt SECONDS      physics step size                        (default 0.0333)
   --hidden N            shared hidden layer width                (default 128)
-  --log-std-init F      initial log_std for the policy           (default -0.5)
+  --log-std-init F      initial log_std for the policy           (default -0.2)
   --epochs N            PPO epochs per update (A2C: 1)           (default 10)
   --minibatch N         transitions per gradient step            (default 64)
   --lr F                AdamW learning rate                      (default 3e-4)
@@ -82,7 +82,7 @@ TRAIN MODE (default):
   --config PATH         aircraft.toml / m_sweep_mini.toml (default avionics)
   --mission avionics|mission  training mode (default avionics)
   --specialization full|outbound|capture|return  phase focus (default full)
-  --model ppo|heuristic   alias for --algo; heuristic is eval-only
+  --model ppo|a2c|d3qn|sac|td3 alias for --algo; heuristic/hybrid are eval-only
   --reward-profile NAME|PATH  balanced|aggressive|cautious|capture_focus|file
   --checkpoint DIR      checkpoint directory                     (default checkpoints)
 
@@ -141,10 +141,10 @@ EVAL-SUITE MODE:
 
 MISSION MODE:
   --mission avionics|mission    training target (default avionics)
-  --model ppo|heuristic         alias for --algo; heuristic is eval-only
+  --model ppo|a2c|d3qn|sac|td3 alias for --algo; heuristic/hybrid are eval-only
   --reward-profile NAME|PATH    balanced|aggressive|cautious|capture_focus|file
 
-  Mission mode defaults to m_sweep_mini.toml and the 32-channel mission.v1
+  Mission mode defaults to m_sweep_mini.toml and the 35-channel mission.v1
   contract. Avionics mode defaults to aircraft.toml and the 19-channel bus.
 
 BACKENDS:
@@ -447,7 +447,7 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                 build_hybrid_policy::<B>(args, &env, &mission_cfg, &device, tcfg.seed)?
             } else {
                 let cp = load_checkpoint::<B>(&tcfg.checkpoint_dir, &device, tcfg.seed)?;
-                // eval-suite always scores the 32-channel mission contract.
+                // eval-suite always scores the 35-channel mission contract.
                 // Never let a 19-channel avionics checkpoint squeeze through
                 // just because the caller omitted `--mission mission`.
                 if cp.normalizer.dim != MISSION_OBS_DIM {
@@ -609,7 +609,7 @@ fn build_net_config(
         },
         action_dim: ACTION_DIM,
         hidden: get_num(args, "hidden", 128)?,
-        log_std_init: get_num(args, "log-std-init", -0.5f32)?,
+        log_std_init: get_num(args, "log-std-init", -0.2f32)?,
     })
 }
 

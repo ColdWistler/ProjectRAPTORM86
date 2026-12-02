@@ -17,7 +17,12 @@ var aileron := 0.0
 var rudder := 0.0
 var elevator := 0.0
 var flaps_deg := 0.0
+var wing_sweep := 0.0
+var wing_sweep_target := 0.0
 var engine_out := 0  # 0 = both, 1 = left out, 2 = right out
+
+const SWEEP_MAX_DEG := 24.0
+const SWEEP_RATE_DEG_S := 8.0
 
 var _particles: int = 0
 var _multimesh: MultiMesh = null
@@ -92,6 +97,9 @@ func _load_aircraft(name: String) -> void:
 			_flaps = view.flaps
 			_wing_sweep_pivots = view.get("wing_sweep_pivots") if view.get("wing_sweep_pivots") != null else []
 		_current_aircraft_name = name
+		wing_sweep = 0.0
+		wing_sweep_target = 0.0
+		_tunnel.set_wing_sweep(0.0)
 		# Resize the Godot flow-collision box to roughly match the airframe.
 		var cs := _drone.get_node_or_null("FlowCollision") as CollisionShape3D
 		if cs and cs.shape is BoxShape3D:
@@ -416,14 +424,18 @@ func _animate_propulsion(delta: float) -> void:
 			var prop_speed_rad_s := 210.0  # ~2000 RPM at full throttle
 			prop.rotate_x(delta * prop_speed_rad_s)
 
-## Animate variable-sweep wings for m_sweep_mini (visual only in wind tunnel)
+## Animate variable-sweep wings for m_sweep_mini and feed the same normalized
+## sweep into the Rust tunnel aerodynamics. X toggles the target.
 func _animate_wing_sweep(delta: float) -> void:
-	if _current_aircraft_name != "m_sweep_mini" or _wing_sweep_pivots.is_empty():
+	if _current_aircraft_name != "m_sweep_mini":
 		return
+	var rate := (SWEEP_RATE_DEG_S / SWEEP_MAX_DEG) * delta
+	wing_sweep = move_toward(wing_sweep, wing_sweep_target, rate)
+	_tunnel.set_wing_sweep(wing_sweep)
 	for entry in _wing_sweep_pivots:
 		var pivot: Node3D = entry.pivot
 		if pivot is Node3D:
-			pivot.rotation = Vector3.ZERO
+			pivot.rotation.y = -entry.side * wing_sweep * deg_to_rad(SWEEP_MAX_DEG)
 
 func _physics_process(delta: float) -> void:
 	_apply_settings()
@@ -552,8 +564,12 @@ func _process(delta: float) -> void:
 		rudder = 0.0
 		elevator = 0.0
 		flaps_deg = 0.0
+		wing_sweep = 0.0
+		wing_sweep_target = 0.0
 		engine_out = 0
 		_tunnel.reset_trails()
+	if _just_pressed(KEY_X) and _current_aircraft_name == "m_sweep_mini":
+		wing_sweep_target = 0.0 if wing_sweep_target >= 0.5 else 1.0
 	if _just_pressed(KEY_M):
 		_aircraft_index = (_aircraft_index + 1) % AIRCRAFT_NAMES.size()
 		_load_aircraft(AIRCRAFT_NAMES[_aircraft_index])

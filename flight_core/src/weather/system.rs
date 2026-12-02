@@ -6,11 +6,10 @@ use rand_distr::{Distribution, StandardNormal};
 use crate::wind::{WindConfig, WindEnvironment};
 
 use super::{
-    turbulence_sigma_u, ObservationNormalizer, PrecipitationType, TerminationReason, TurbulenceLevel,
-    WeatherConfig, WeatherCurriculum, WeatherObservation, WeatherPreset, WeatherSeverity,
-    WEATHER_OBS_DIM, REFERENCE_SHEAR_GRADIENT, REFERENCE_TURBULENCE_SIGMA, REFERENCE_VISIBILITY,
+    PrecipitationType, TerminationReason, TurbulenceLevel, WeatherConfig, WeatherCurriculum,
+    WeatherObservation, WeatherPreset, WeatherSeverity, REFERENCE_SHEAR_GRADIENT,
+    REFERENCE_TURBULENCE_SIGMA, REFERENCE_VISIBILITY, WEATHER_OBS_DIM,
 };
-
 
 /// Internal target of the active weather scene (what the smoothed fields ramp
 /// toward).
@@ -716,4 +715,3 @@ impl WeatherSystem {
             .unwrap_or(1.0)
     }
 }
-

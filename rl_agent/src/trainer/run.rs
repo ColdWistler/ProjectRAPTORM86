@@ -1,3 +1,4 @@
+#![allow(unused_imports)]
 use crate::algo::{make_algorithm, AlgoSpec, Algorithm, UpdateBatch, UpdateStats};
 use crate::buffer::{RolloutBuffer, Transition};
 use crate::contracts::action_to_avionics;
@@ -16,7 +17,10 @@ use std::path::Path;
 use super::checkpoint::{save_checkpoint, CheckpointMeta};
 use super::env::{AvionicsEnv, EnvSpec, StepOutcome, TrainerConfig};
 use super::observer::TrainObserver;
-use super::stats::{episode_termination, phase_index, EnvStats, EvalMetrics, MissionCounters, RolloutStats, TrainingOutcome};
+use super::stats::{
+    episode_termination, phase_index, EnvStats, EvalMetrics, MissionCounters, RolloutStats,
+    TrainingOutcome,
+};
 
 /// Run `tcfg.iterations` training iterations on the avionics environment.
 ///
@@ -86,10 +90,11 @@ fn train_clone<B: AutodiffBackend<FloatElem = f32>>(
     );
 }
 
-/// Train on the 32-channel mission adapter.
+/// Train on the 35-channel mission adapter.
 ///
-/// Mission mode used to build a 32-channel network and then hand the trainer
-/// the 19-channel [`AvionicsEnv`], panicking on the first normalizer update.
+/// Mission mode used to build the network for the wrong adapter and then hand
+/// the trainer the 19-channel [`AvionicsEnv`], panicking on the first
+/// normalizer update.
 /// The env and its summary are constructed here so the rest of the loop is
 /// identical to avionics training.
 #[allow(clippy::too_many_arguments)]
@@ -573,7 +578,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         // ---- 4. Refresh the statistics with the rollout we just collected ----
         // Every step of the rollout — not just the episode resets — is folded
         // into the running statistics. Observing only the resets gave the
-        // normalizer one sample per episode for 32 channels.
+        // normalizer one sample per episode for 35 mission channels.
         if !tcfg.freeze_normalizer {
             for chunk in buffer.obs_flat().chunks_exact(ncfg.obs_dim) {
                 normalizer.observe_f32(chunk);
@@ -770,4 +775,3 @@ pub fn evaluate<B: AutodiffBackend<FloatElem = f32>>(
     m.mean_steps /= n;
     m
 }
-

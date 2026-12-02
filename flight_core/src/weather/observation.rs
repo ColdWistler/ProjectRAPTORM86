@@ -1,10 +1,9 @@
 use nalgebra::{DVector, Vector3};
 
 use super::{
-    turbulence_sigma_u, PrecipitationType, TurbulenceLevel, WeatherSeverity, REFERENCE_SHEAR_GRADIENT,
-    REFERENCE_TURBULENCE_SIGMA, REFERENCE_VISIBILITY, WEATHER_OBS_DIM,
+    PrecipitationType, WeatherSeverity, REFERENCE_SHEAR_GRADIENT, REFERENCE_TURBULENCE_SIGMA,
+    REFERENCE_VISIBILITY, WEATHER_OBS_DIM,
 };
-
 
 /// Snapshot of the weather the RL agent observes on one step. All vectors in
 /// the Earth NED frame; `visibility` in metres; `updraft_strength` positive =
@@ -106,7 +105,6 @@ impl ObservationNormalizer {
     }
 }
 
-
 impl From<&WeatherObservation> for Vec<f32> {
     fn from(o: &WeatherObservation) -> Self {
         let [r, s, h] = o.precipitation.one_hot();
@@ -132,4 +130,3 @@ impl From<&WeatherObservation> for DVector<f32> {
         DVector::from(Vec::<f32>::from(o))
     }
 }
-

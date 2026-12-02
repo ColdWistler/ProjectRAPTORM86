@@ -34,6 +34,12 @@ flap_stall_shift = 6.0
 # --- Steep-bank spiral nose-drop ---
 spiral_nose_drop_cm = 0.09
 
+# --- Lateral-directional derivatives (light tactical single) ---
+cy_beta = -0.30
+cl_beta = -0.10
+cn_beta = 0.12
+cn_dr = 0.05
+
 # --- Collision-shape wind interaction (sized for the MQI) ---
 [[collision_panels]]
 area = 0.9              # fuselage frontal area
@@ -43,10 +49,10 @@ cd = 1.8
 
 [[collision_panels]]
 area = 1.1              # vertical fin
-normal = [0.0, 0.0, 1.0]
+normal = [0.0, 1.0, 0.0]
 cp = [-1.5, 0.0, 0.5]
 
 [[collision_panels]]
 area = 3.2              # wing underside
-normal = [0.0, -1.0, 0.0]
+normal = [0.0, 0.0, 1.0]
 cp = [0.2, 0.0, -0.1]

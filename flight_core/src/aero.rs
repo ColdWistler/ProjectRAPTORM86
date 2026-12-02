@@ -200,11 +200,11 @@ fn engine_thrust_ceiling(
 /// centreline thrust for a single-engine layout and is zero for a twin.
 ///
 /// `thrust_max` / `power_max` describe the *total* installed propulsion, so for
-/// a twin each engine ceilings at half the total. The skew preserves total
-/// thrust at any split (one engine gains exactly what the other loses), and at
-/// `split == ±1` the dead engine runs at zero while the live one carries its
-/// full single-engine share — matching a real engine-out.
-fn engine_thrusts(
+/// a twin each engine ceilings at half the total. The skew reduces one engine
+/// without spooling up the other: at `split == ±1` the dead engine runs at zero
+/// while the live one stays at the master throttle, halving total thrust — the
+/// real engine-out case.
+pub(crate) fn engine_thrusts(
     config: &AircraftConfig,
     throttle: f64,
     throttle_split: f64,
@@ -227,12 +227,16 @@ fn engine_thrusts(
     }
 
     // Twin: per-engine ceiling is half the total installed thrust/power. The
-    // master throttle is preserved at split==0; the skew shifts power from one
-    // engine to the other up to a full single-engine share.
+    // split reduces the selected engine while the live engine keeps the master
+    // throttle; it never transfers power to the surviving engine.
     let half_t = config.thrust_max * 0.5;
     let half_p = config.power_max * 0.5;
-    let left_thr = (throttle * (1.0 - split)).clamp(0.0, 1.0);
-    let right_thr = (throttle * (1.0 + split)).clamp(0.0, 1.0);
+    let master = throttle.clamp(0.0, 1.0);
+    let (left_thr, right_thr) = if split >= 0.0 {
+        ((master * (1.0 - split)).clamp(0.0, 1.0), master)
+    } else {
+        (master, (master * (1.0 + split)).clamp(0.0, 1.0))
+    };
     let t_left = engine_thrust_ceiling(
         half_t,
         half_p,
@@ -433,9 +437,13 @@ impl AeroFlow {
         let q_dyn = atm.dynamic_pressure(v_tas);
         let mach = atm.mach_number(v_tas);
 
-        // --- Compressibility correction (Prandtl-Glauert rule) ---
+        // --- Compressibility correction (Prandtl-Glauert rule) and sweep ---
+        // Sweeping a wing reduces its lift-curve slope; the morphing-wing
+        // configs use the normalized control to interpolate their sweep range.
+        let sweep = config.sweep_rad(controls.wing_sweep);
         let pg_factor = compressibility_factor(mach);
-        let cla_effective = config.cla / pg_factor;
+        let cla_effective = config.cla * sweep.cos().max(0.5) / pg_factor;
+        let cd0 = config.cd0 + 0.01 * sweep.sin().powi(2);
 
         // --- Flap (trailing-edge) increments: lift, induced-drag factor, drag ---
         let flap = controls.flap.clamp(0.0, FLAP_MAX_RAD); // ~40 deg max
@@ -483,7 +491,7 @@ impl AeroFlow {
         let cd_induced = k_induced * cl_clean * cl_clean * cd_ind_mult;
         let cd_base = compute_viterna_drag(
             alpha,
-            config.cd0 + cd_induced,
+            cd0 + cd_induced,
             config,
             alpha_stall_pos,
             alpha_stall_neg,
@@ -522,6 +530,12 @@ impl AeroFlow {
             pitch_sense,
             ground_effect_sigma,
         }
+    }
+
+    /// Lift and drag coefficients, exposed to crate-level verification tests.
+    #[cfg(test)]
+    pub(crate) fn cl_cd(&self) -> (f64, f64) {
+        (self.cl, self.cd)
     }
 
     pub(crate) fn forces(

@@ -33,7 +33,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut err = [0.0f64; 4];
     let n = batch.samples();
     for (ob, target) in obs_norm
-        .as_chunks::<MISSION_OBS_DIM>().0.iter()
+        .as_chunks::<MISSION_OBS_DIM>()
+        .0
+        .iter()
         .zip(batch.actions.as_chunks::<4>().0.iter())
     {
         let x = Tensor::<Cpu, 1>::from_floats(ob.as_slice(), &device).reshape([1, MISSION_OBS_DIM]);

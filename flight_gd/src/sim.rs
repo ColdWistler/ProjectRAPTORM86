@@ -116,6 +116,8 @@ struct FlightSimNode {
     rudder: f64,
     /// Trailing-edge flap deployment (0, 15, 30 degrees).
     flaps_deg: f64,
+    /// Normalized wing sweep (0 = unswept, 1 = fully swept).
+    wing_sweep: f64,
     /// Engine thrust setting (0..=1).
     throttle: f64,
     /// Asymmetric engine throttle split (-1 = right engine out, +1 = left out).
@@ -168,7 +170,14 @@ impl FlightSimNode {
         let mut state = AircraftState::default();
         let (trim_elev, trim_throttle) =
             state.trim_level_flight(&config, DEFAULT_CRUISE_ALTITUDE, 60.0);
-        self.sim = Some((Simulator { config, state }, self.wind_environment()));
+        self.sim = Some((
+            Simulator {
+                config,
+                state,
+                last_specific_force_body: NVec3::new(0.0, 0.0, -flight_core::aero::G),
+            },
+            self.wind_environment(),
+        ));
         self.avionics = Some(Self::build_avionics());
         self.avionics_active = true;
         if let Some(av) = self.avionics.as_mut() {
@@ -266,6 +275,7 @@ impl FlightSimNode {
                     rud,
                     thr,
                     self.flaps_deg.to_radians(),
+                    self.wing_sweep,
                     Some(&wind_earth),
                     dt,
                     terrain,
@@ -280,6 +290,7 @@ impl FlightSimNode {
             self.rudder,
             self.throttle,
             self.flaps_deg.to_radians(),
+            self.wing_sweep,
             Some(&wind_earth),
             dt,
             terrain,
@@ -515,6 +526,13 @@ impl FlightSimNode {
         self.throttle_split = split.clamp(-1.0, 1.0);
     }
 
+    /// Set normalized wing sweep (`0` = unswept, `1` = fully swept). Values
+    /// outside that range are clamped; fixed-wing configs ignore the input.
+    #[func]
+    fn set_wing_sweep(&mut self, fraction: f64) {
+        self.wing_sweep = fraction.clamp(0.0, 1.0);
+    }
+
     /// Switch the active aircraft configuration by name (e.g. `"MQI"` or
     /// `"TwinEngine"`) and re-trim to level flight. Returns `true` on success.
     /// The name is mapped to a `<name>.toml` in the same search locations as
@@ -534,7 +552,14 @@ impl FlightSimNode {
         let mut state = AircraftState::default();
         let (trim_elev, trim_throttle) =
             state.trim_level_flight(&config, DEFAULT_CRUISE_ALTITUDE, 60.0);
-        self.sim = Some((Simulator { config, state }, self.wind_environment()));
+        self.sim = Some((
+            Simulator {
+                config,
+                state,
+                last_specific_force_body: NVec3::new(0.0, 0.0, -flight_core::aero::G),
+            },
+            self.wind_environment(),
+        ));
         self.avionics = Some(Self::build_avionics());
         self.avionics_active = true;
         if let Some(av) = self.avionics.as_mut() {

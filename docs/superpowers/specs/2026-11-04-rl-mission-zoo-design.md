@@ -2,6 +2,7 @@
 
 **Date:** 2026-11-04  
 **Status:** Proposed, awaiting approval  
+**Historical note (2026-12-01):** This is the original design record. The live implementation has since moved to a 35-channel `mission.v1` contract (bearing rate, climb rate, and speed-target error were added), all five training algorithms are registered, and `heuristic`/`hybrid` are eval-only policies. The 32-channel values below describe the design as proposed, not the current contract.  
 **Scope:** `flight_core`, `rl_agent`, telemetry/dashboard integration  
 **Related:** `docs/rl_agent_guide.md`, `docs/rl_weather_guide.md`, `docs/reports/architecture-review-2026-10-28.md`
 

@@ -1,3 +1,4 @@
+#![allow(unused_imports)]
 use crate::algo::{make_algorithm, AlgoSpec, Algorithm};
 use crate::net::NetConfig;
 use crate::normalize::RunningNormalizer;
@@ -118,4 +119,3 @@ pub fn load_checkpoint<B: AutodiffBackend<FloatElem = f32>>(
         normalizer,
     })
 }
-

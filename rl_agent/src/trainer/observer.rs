@@ -1,3 +1,4 @@
+#![allow(unused_imports)]
 use std::path::Path;
 
 /// Optional live-observation hooks for a training run.
@@ -88,4 +89,3 @@ impl Default for TrainObserver {
         Self::disabled()
     }
 }
-

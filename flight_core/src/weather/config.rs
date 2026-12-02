@@ -1,6 +1,5 @@
 use nalgebra::Vector3;
 
-
 /// Dimension of the compact agent observation vector produced by
 /// [`WeatherSystem::observation_array`]. Channel layout (SI unless noted):
 /// ```text
@@ -42,7 +41,6 @@ pub fn turbulence_sigma_u(level: TurbulenceLevel) -> f64 {
         TurbulenceLevel::Extreme => REFERENCE_TURBULENCE_SIGMA,
     }
 }
-
 
 /// Turbulence severity band for the agent observation
 /// (`Light = 0` … `Extreme = 3`). Extends the flight-core categories with the
@@ -295,7 +293,6 @@ impl TerminationReason {
     }
 }
 
-
 /// Configuration of the weather layer. Every parameter the agent can observe
 /// (or the trainer wants to control) is here; all numeric fields are SI.
 #[derive(Debug, Clone)]
@@ -494,4 +491,3 @@ impl WeatherConfig {
         self
     }
 }
-

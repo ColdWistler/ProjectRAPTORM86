@@ -141,6 +141,8 @@ struct WindTunnelNode {
     imported_len: f64,
     /// Flap deflection (degrees).
     flaps_deg: f32,
+    /// Normalized wing sweep (0 = unswept, 1 = fully swept).
+    wing_sweep: f64,
     /// Free air "molecule" seeds: small particles advected through the flow
     /// grid from the front rakes toward the rear.
     particles: Vec<Particle>,
@@ -339,6 +341,12 @@ impl WindTunnelNode {
     #[func]
     fn set_throttle_split(&mut self, split: f64) {
         self.throttle_split = split.clamp(-1.0, 1.0);
+    }
+
+    /// Set normalized wing sweep (`0` = unswept, `1` = fully swept).
+    #[func]
+    fn set_wing_sweep(&mut self, fraction: f64) {
+        self.wing_sweep = fraction.clamp(0.0, 1.0);
     }
 
     /// Import an *arbitrary* 3D model as the wind-body. `vertices` and
@@ -684,15 +692,15 @@ impl WindTunnelNode {
             rudder: self.rudder as f64,
             throttle: self.throttle,
             flap: self.flaps_deg.to_radians() as f64,
-            wing_sweep: 0.0,
+            wing_sweep: self.wing_sweep,
         };
         let (mut forces, mut moments) =
             compute_forces_moments(&state, &config, controls, 0.0, &wind_earth);
 
         // Collision-shape wind interaction: the tunnel flow pours onto the
         // aircraft's flat-plate panels, adding a geometry-dependent force.
-        let (shape_force, shape_moment) =
-            compute_shape_wind(&state, &config.collision_panels, &flow_wind);
+        let panels = config.effective_collision_panels(config.sweep_rad(controls.wing_sweep));
+        let (shape_force, shape_moment) = compute_shape_wind(&state, &panels, &flow_wind);
         forces += shape_force;
         moments += shape_moment;
 

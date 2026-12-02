@@ -31,11 +31,18 @@ thrust_arm = 0.0
 # the two. The lateral arm sets the lever of the asymmetric-thrust yawing
 # moment, so an engine cut below Vmc yaws the nose out of control.
 engine_count = 2
-engine_lateral_arm = 3.0
+engine_lateral_arm = 4.8  # matches the 26 m visual model's engine stations
 prop_torque_coeff = 0.0     # counter-rotating props cancel net prop torque
 p_factor_coeff = -0.35      # P-factor yaw (power x AoA) with the props
 gyro_coeff = 0.05           # gyroscopic precession from the spinning props
-throttle_split = 0.0        # asymmetric throttle: -1 = left engine out, +1 = right
+throttle_split = 0.0        # asymmetric throttle: +1 = left engine out, -1 = right engine out
+
+# --- Lateral-directional derivatives (high-AR twin, not the generic defaults) ---
+cy_beta = -0.35
+cl_beta = -0.08
+cn_beta = 0.16
+cn_dr = 0.06
+alpha_stall_pos = 0.2617993877991494  # 15 deg
 
 # --- Flap increments ---
 cl_flap = 1.15
@@ -55,15 +62,15 @@ cd = 1.9
 
 [[collision_panels]]
 area = 1.3              # vertical fin
-normal = [0.0, 0.0, 1.0]
+normal = [0.0, 1.0, 0.0]
 cp = [-2.8, 0.0, 0.7]
 
 [[collision_panels]]
 area = 2.2              # right wing underside (vertical gust surface)
-normal = [0.0, -1.0, 0.0]
+normal = [0.0, 0.0, 1.0]
 cp = [0.5, 10.5, -0.2]
 
 [[collision_panels]]
 area = 2.2              # left wing underside
-normal = [0.0, -1.0, 0.0]
+normal = [0.0, 0.0, 1.0]
 cp = [0.5, -10.5, -0.2]

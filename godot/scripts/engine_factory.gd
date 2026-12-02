@@ -19,9 +19,10 @@ const FUSELAGE_LEN := 14.5
 const FUSELAGE_RADIUS := 0.85
 const NOSE_LEN := 1.35
 const TAIL_CONE_LEN := 2.1
-const WING_HALFSPAN := 8.25       # 16.5 / 2
-const WING_ROOT_CHORD := 2.2
-const WING_TIP_CHORD := 0.95
+const WING_HALFSPAN := 8.25       # projected semi-span: 16.5 / 2
+const WING_SEMI_SPAN_ALONG := 9.344  # 8.25 / cos(28 deg), along the swept wing
+const WING_ROOT_CHORD := 1.94
+const WING_TIP_CHORD := 0.844   # average 1.392 m -> 26 m² total planform
 const WING_THICKNESS := 0.12
 const WING_SWEEP_DEG := 28.0      # ~0.5 rad sweep
 const SWEEP_RAD := 0.4887         # 28 deg in rad
@@ -84,27 +85,23 @@ static func build(parent: Node3D) -> Dictionary:
 	result["flaps"] = [elev_l, elev_r]  # reuse flaps array for elevator animation
 
 	# --- Swept main wings (right wing +Z, left wing -Z) ---
-	# Wing box spans from root at X=0.4 to tip at X=0.4 - span*sin(sweep)
+	# Each wing rotates about its root. Semi-span along the wing is 9.344 m so
+	# the projected tip-to-tip span is 16.5 m at 28° sweep; the 1.392 m average
+	# chord keeps total planform area at the TOML's 26 m².
 	var wing_root_x := 0.4
-	var wing_tip_x := wing_root_x - WING_HALFSPAN * sin(SWEEP_RAD)  # ~0.4 - 8.25*0.47 = -3.5
-	var wing_root_z := WING_HALFSPAN * cos(SWEEP_RAD)  # ~8.25*0.88 = 7.27 (but we use 4.0 for visual root)
-	
-	# Visual wing root at Z=±4.0, semi-span 7.0 swept back
-	var vis_semi_span := 7.0
-	var vis_sweep := SWEEP_RAD
-	
-	# Left wing (negative Z)
-	_add(parent, _tapered_wing_box(vis_semi_span, WING_ROOT_CHORD, WING_TIP_CHORD, WING_THICKNESS), 
-		BODY, Vector3(wing_root_x, 0.12, 4.0), Vector3(0, -vis_sweep, 0))
-	# Right wing (positive Z)
-	_add(parent, _tapered_wing_box(vis_semi_span, WING_ROOT_CHORD, WING_TIP_CHORD, WING_THICKNESS), 
-		BODY, Vector3(wing_root_x, 0.12, -4.0), Vector3(0, vis_sweep, 0))
-
-	# Wingtip navigation lights
-	var tip_x := wing_root_x - vis_semi_span * sin(vis_sweep)
-	var tip_z := 4.0 + vis_semi_span * cos(vis_sweep)
-	_add(parent, _sphere(0.06), RED, Vector3(tip_x, 0.18, tip_z))
-	_add(parent, _sphere(0.06), GREEN, Vector3(tip_x, 0.18, -tip_z))
+	var wing_pivots: Array = []
+	for side in [1, -1]:
+		var wing := Node3D.new()
+		wing.name = "Wing_R" if side > 0 else "Wing_L"
+		wing.position = Vector3(wing_root_x, 0.12, 0.0)
+		wing.rotation.y = -side * SWEEP_RAD
+		parent.add_child(wing)
+		wing_pivots.append(wing)
+		_add(wing, _tapered_wing_box(WING_SEMI_SPAN_ALONG, WING_ROOT_CHORD, WING_TIP_CHORD, WING_THICKNESS),
+			BODY, Vector3(0.0, 0.0, side * WING_SEMI_SPAN_ALONG * 0.5))
+		# Red on the left (-Z), green on the right (+Z).
+		var nav_color := GREEN if side > 0 else RED
+		_add(wing, _sphere(0.06), nav_color, Vector3(0.0, 0.06, side * WING_SEMI_SPAN_ALONG))
 
 	# --- Twin rear-fuselage turbofan nacelles (Citation-style pods) ---
 	for zside in [NACELLE_Z_OFFSET, -NACELLE_Z_OFFSET]:
@@ -116,25 +113,19 @@ static func build(parent: Node3D) -> Dictionary:
 		if fan_disk:
 			result["propellers"].append(fan_disk)
 
-	# --- Trailing-edge control surfaces: inboard flaps + outboard ailerons ---
-	# Flaps: inboard, on wing root section
-	var flap_mesh := _box(Vector3(0.60, 0.05, 2.2))
-	# Right flap (negative Z side? Wait: right wing is -Z in our convention... Let me check)
-	# Wing at Z=4.0 is right wing (positive Z is right in Godot? No: +Z is right, so wing at Z=4.0 is right)
-	# Actually in Godot: +X forward, +Y up, +Z right. So right wing is +Z.
-	var flap_r := _pivot(parent, Vector3(0.9, 0.10, 2.9), flap_mesh, "FLAP_R")
-	flap_r.rotation = Vector3(0, -vis_sweep, 0)
-	var flap_l := _pivot(parent, Vector3(0.9, 0.10, -2.9), flap_mesh.duplicate(), "FLAP_L")
-	flap_l.rotation = Vector3(0, vis_sweep, 0)
-	result["flaps"] = [flap_r, flap_l]
-
-	# Ailerons: outboard, near wingtips
-	var aileron_mesh := _box(Vector3(0.60, 0.05, 2.0))
-	var ail_r := _pivot(parent, Vector3(-0.8, 0.10, 6.4), aileron_mesh, "AILERON_R")
-	ail_r.rotation = Vector3(0, -vis_sweep, 0)
-	var ail_l := _pivot(parent, Vector3(-0.8, 0.10, -6.4), aileron_mesh.duplicate(), "AILERON_L")
-	ail_l.rotation = Vector3(0, vis_sweep, 0)
-	result["ailerons"] = [ail_r, ail_l]
+	# --- Trailing-edge control surfaces, attached to their swept wing ---
+	# Keep the rudder and elevators registered as well: assigning these arrays
+	# used to overwrite them, leaving those surfaces permanently static.
+	for i in 2:
+		var side: int = 1 if i == 0 else -1
+		var wing: Node3D = wing_pivots[i]
+		var suffix := "R" if side > 0 else "L"
+		var flap_mesh := _box(Vector3(0.50, 0.05, 1.8))
+		var flap := _pivot(wing, Vector3(-0.45, -0.02, side * 2.4), flap_mesh, "FLAP_" + suffix)
+		result["flaps"].append(flap)
+		var aileron_mesh := _box(Vector3(0.45, 0.05, 1.8))
+		var aileron := _pivot(wing, Vector3(-0.45, -0.02, side * 6.4), aileron_mesh, "AILERON_" + suffix)
+		result["ailerons"].append(aileron)
 
 	return result
 
@@ -167,7 +158,7 @@ static func _build_turbofan_nacelle() -> Node3D:
 		var angle := i * 2.0 * PI / num_blades
 		var blade := _box(Vector3(0.008, 0.36, 0.025))
 		var blade_mi := _add(fan_disk, blade, FAN_BLADE, Vector3.ZERO)
-		blade_mi.rotation = Vector3(0, angle, 0)
+		blade_mi.rotation = Vector3(angle, 0, 0)
 		blade_mi.name = "FanBlade_%d" % i
 
 	# Fan stators (stationary, behind fan)
@@ -179,7 +170,7 @@ static func _build_turbofan_nacelle() -> Node3D:
 		var angle := i * 2.0 * PI / 12
 		var vane := _box(Vector3(0.006, 0.30, 0.02))
 		var vane_mi := _add(stator, vane, DARK, Vector3.ZERO)
-		vane_mi.rotation = Vector3(0, angle, 0)
+		vane_mi.rotation = Vector3(angle, 0, 0)
 
 	# Core compressor stages (visual only, inside nacelle)
 	var core := Node3D.new()
@@ -193,12 +184,11 @@ static func _build_turbofan_nacelle() -> Node3D:
 
 	return pod
 
-## Build a tapered wing box (single BoxMesh approximating trapezoidal planform)
+## Build one half-wing box from root to tip (average-chord approximation).
 static func _tapered_wing_box(semi_span: float, root_chord: float, tip_chord: float, thickness: float) -> BoxMesh:
-	# Average chord for box approximation
 	var avg_chord := (root_chord + tip_chord) * 0.5
 	var b := BoxMesh.new()
-	b.size = Vector3(avg_chord, thickness, semi_span * 2.0)
+	b.size = Vector3(avg_chord, thickness, semi_span)
 	return b
 
 ## Surface pivot with mesh child positioned aft so deflection moves trailing edge

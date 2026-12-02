@@ -8,12 +8,16 @@ const MAX_ELEVATOR := 0.35
 const MAX_AILERON := 0.35
 const MAX_RUDDER := 0.35
 const MAX_TRIM := 0.15
+const SWEEP_MAX_DEG := 24.0
+const SWEEP_RATE_DEG_S := 8.0
 
 var elevator := 0.0
 var elevator_trim := 0.0
 var aileron := 0.0
 var rudder := 0.0
 var flaps_deg := 0.0
+var wing_sweep := 0.0
+var wing_sweep_target := 0.0
 var throttle := 0.0
 var engine_out := 0  # 0 = both, 1 = left out, 2 = right out
 var auto_level := false
@@ -183,6 +187,9 @@ func _load_aircraft(name: String) -> void:
 		aileron = 0.0
 		rudder = 0.0
 		flaps_deg = 0.0
+		wing_sweep = 0.0
+		wing_sweep_target = 0.0
+		_physics.set_wing_sweep(0.0)
 		throttle = clampf(tr.y, 0.0, 1.0)
 		engine_out = 0
 
@@ -621,6 +628,10 @@ func _handle_input(delta: float) -> void:
 	if _just_pressed(KEY_G):
 		engine_out = (engine_out + 1) % 3
 
+	# Variable sweep: X toggles unswept <-> fully swept on the mini only.
+	if _just_pressed(KEY_X) and _current_aircraft_name == "m_sweep_mini":
+		wing_sweep_target = 0.0 if wing_sweep_target >= 0.5 else 1.0
+
 	# Elevator trim: [ = nose DOWN trim, ] = nose UP trim
 	if Input.is_key_pressed(KEY_BRACKETRIGHT):
 		elevator_trim = minf(elevator_trim + 0.05 * delta, MAX_TRIM)
@@ -692,6 +703,9 @@ func _handle_input(delta: float) -> void:
 		aileron = 0.0
 		rudder = 0.0
 		flaps_deg = 0.0
+		wing_sweep = 0.0
+		wing_sweep_target = 0.0
+		_physics.set_wing_sweep(0.0)
 		throttle = clampf(tr.y, 0.0, 1.0)
 		engine_out = 0
 		auto_level = false
@@ -774,15 +788,19 @@ func _animate_propulsion(delta: float) -> void:
 			var prop_speed_rad_s := (throttle * 200.0 + 10.0)  # 10-210 rad/s
 			prop.rotate_x(delta * prop_speed_rad_s)
 
-## Animate variable-sweep wings for m_sweep_mini
+## Animate variable-sweep wings for m_sweep_mini and feed the same normalized
+## sweep into the Rust aerodynamics. X toggles the target; motion is rate-limited
+## to the TOML's 8 deg/s over the 24 deg range.
 func _animate_wing_sweep(delta: float) -> void:
-	if _current_aircraft_name != "m_sweep_mini" or _wing_sweep_pivots.is_empty():
+	if _current_aircraft_name != "m_sweep_mini":
 		return
-	# Single solid wings attached to fuselage - keep them fixed
+	var rate := (SWEEP_RATE_DEG_S / SWEEP_MAX_DEG) * delta
+	wing_sweep = move_toward(wing_sweep, wing_sweep_target, rate)
+	_physics.set_wing_sweep(wing_sweep)
 	for entry in _wing_sweep_pivots:
 		var pivot: Node3D = entry.pivot
 		if pivot is Node3D:
-			pivot.rotation = Vector3.ZERO
+			pivot.rotation.y = -entry.side * wing_sweep * deg_to_rad(SWEEP_MAX_DEG)
 
 ## Position the camera: either a fixed chase offset behind the drone, or a
 ## free orbit around `cam_center` driven by the yaw/pitch/dist parameters.

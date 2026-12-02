@@ -18,7 +18,7 @@ const PRESET_LABELS := ["Clear", "Light turb", "Rain", "Storm", "Extreme"]
 const SEVERITY_LABELS := ["Clear", "Light", "Moderate", "Severe"]
 const TURB_LABELS := ["Light", "Moderate", "Severe", "Extreme"]
 const PRECIP_LABELS := ["none", "rain", "snow", "hail"]
-const AIRCRAFT_LABELS := ["TwinEngine", "MQI", "Engine"]
+const AIRCRAFT_LABELS := ["TwinEngine", "MQI", "Engine", "m_sweep_mini"]
 const FLAP_VALUES := [0.0, 15.0, 30.0]
 const ENGINE_LABELS := ["Both", "Left out", "Right out"]
 

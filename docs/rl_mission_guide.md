@@ -1,6 +1,6 @@
 # RL Mission Guide (`docs/rl_mission_guide.md`)
 
-**Status:** milestone 1 / foundation — mission environment, contract, heuristic, evaluator.
+**Status:** mission environment, 35-channel contract, heuristic + five registered training algorithms, evaluator, and rule-based hybrid selector.
 **Scope:** `flight_core::mission.rs`, `rl_agent::mission_env`, `policy`/`eval`, `selector` (rule-based).
 **Related:** `docs/rl_agent_guide.md` (avionics trainer), `docs/rl_weather_guide.md` (weather layer), `docs/reports/architecture-review-2026-10-28.md`, `docs/superpowers/specs/2026-11-04-rl-mission-zoo-design.md`.
 
@@ -41,7 +41,7 @@ Fixed-wing UAV flies a **three-phase out-and-back** with no landing, no taxi, no
 
 ## 2. Observation contract (`mission.v1`)
 
-The env always emits **32 channels**. The base 19 are the noisy avionics bus (unchanged from `AvionicsEnvironment`); mission features (19–31) append navigation/phase data derived from true state + target geometry (not privileged physics — a real autopilot has GPS target + air data).
+The env always emits **35 channels**. The base 19 are the noisy avionics bus (unchanged from `AvionicsEnvironment`); mission features (19–34) append navigation/phase data derived from true state + target geometry (not privileged physics — a real autopilot has GPS target + air data).
 
 | Ch | Meaning | Unit / note |
 |---|---|---|
@@ -77,8 +77,11 @@ The env always emits **32 channels**. The base 19 are the noisy avionics bus (un
 | 29 | capture dwell fraction (0→1) | — |
 | 30 | horizontal hook/zone offset / pickup_radius | — |
 | 31 | vertical hook/zone offset / vertical_tolerance | — |
+| 32 | bearing rate to target / normalization | — |
+| 33 | climb rate / normalization | — |
+| 34 | speed-target error / normalization | — |
 
-Each expert may select a subset via `ObservationSpec` mask; the env always emits all 32.
+Each expert may select a subset via `ObservationSpec` mask; the env always emits all 35.
 
 ---
 
@@ -153,7 +156,7 @@ cargo run -p rl_agent --release -- --mode eval-suite --mission mission \
   --model heuristic --backend cpu --out eval_results/
 ```
 
-With a learned policy (32-channel checkpoint):
+With a learned policy (35-channel checkpoint):
 ```bash
 cargo run -p rl_agent --release -- --mode eval-suite --mission mission \
   --checkpoint checkpoints/mission_ppo --backend cpu --out checkpoints/mission_ppo
@@ -188,7 +191,7 @@ Each line (per iteration) includes mission counters: captures, returns, mission 
 
 - **Avionics mode untouched.** `--mission avionics` (default) keeps `aircraft.toml`, 19-ch observation, existing `AvionicsEnvironment`. Existing checkpoints (`net.json` + `algo.json`) load unchanged; legacy v0.1 (`ppo.json`) upgraded automatically.
 - **Mission mode is additive.** `mission_env.rs` adapts `MissionEnvironment` → trainer observer. `env.rs` keeps existing accessors; small additions for mission context (`mission_context()` → `Option<&MissionContext>`).
-- **Algorithm layer unchanged.** Only `ppo.rs` is registered today (`ALGO_PPO`); new experts (A2C/SAC/TD3/heuristic) register via `algo.rs::make_algorithm`. The shared loop consumes only the `Algorithm<B>` trait.
+- **Algorithm layer.** `ppo`, `a2c`, `d3qn`, `sac`, and `td3` are registered via `algo.rs::make_algorithm`; `heuristic` and `hybrid` are eval-only policies, not gradient algorithms. The shared loop consumes only the `Algorithm<B>` trait.
 - **Backends unchanged.** `cpu`/`gpu`/`auto` runtime-selected; `auto` probes GPU under 20 s / 0.5 ms budget and falls back. `RUST_MIN_STACK=16MiB` set before any backend thread spawn (cubecl DSD stack)
 - **Telemetry format unchanged** in structure; `run.json` gains `mission`, `reward_profile`, `specialization`, `expert`, `contract: "mission.v1"`. `metrics.jsonl` gains mission counters per iteration.
 - **Checkpoint extension:** add `expert.json` (card), `mission.json`, `reward.json`. Old checkpoints without them load in avionics mode; in mission mode they fall back to default config.
@@ -208,22 +211,24 @@ Taken from design doc §3 / §4 / §9 / §11 / §15. Do not expect these in v1.
 - **No single opaque scalar score.** Ranking is lexicographic; per-phase scorecard is preserved.
 - **No breaking change to `flight_core` independence.** No Godot / burn deps inside `flight_core`; `env.rs` additions are accessors, not engine rewrites.
 - **No broad weather/dashboard/Godot refactors** beyond the additive mission fields already in telemetry.
-- **No A2C / SAC / TD3 trainers in milestone 1.** Only heuristic + existing PPO are present; others lands at milestones 3 / 4 / 5.
+- **No A2C / D3QN / SAC / TD3 trainers in v1 scope.** They are now registered and selectable via `--algo`; the mission environment itself is algorithm-agnostic and unchanged.
 - **No true "hover" capture at 5 m/s.** Capture speed is `1.15 × V_stall` (~11.5 m/s M-Sweep). 5 m/s is a future mechanism (winched cable / different capture).
 
 ---
 
-## 9. Expert zoo (milestone 1 — heuristic + PPO only; rest follow)
+## 9. Expert zoo (five registered algorithms + eval-only policies)
 
 | Expert | Model | Loop | Unique choices | Status |
 |---|---|---|---|---|
-| `heuristic` | `HeuristicPolicy` (deterministic) | none — baseline / fallback | pursuit + energy; no training; completes calm-air mission | **present** |
+| `heuristic` | `HeuristicPolicy` (deterministic) | none — baseline / fallback | pursuit + energy; no training; completes calm-air mission | **present, eval-only** |
 | `ppo` | `PpoAgent` | rollout → GAE → AdamW epochs/minibatch | GAE-λ, whitening, entropy, gradient norm clip | **present** |
-| `a2c` | — | rollout → one pass, no clip, larger lr | — | milestone 3 |
-| `sac` | — | replay 200k, twin Q, target nets, auto α | — | milestone 4 |
-| `td3` | — | replay, twin Q, target smoothing, delayed actor | — | milestone 5 |
+| `a2c` | `A2cAgent` | rollout → one pass, no clip | advantage actor-critic | **present** |
+| `d3qn` | `D3qnAgent` | dueling Q + prioritized replay | double-Q target, tanh continuous actions | **present** |
+| `sac` | `SacAgent` | replay, twin Q, target nets, auto α | entropy bonus | **present** |
+| `td3` | `Td3Agent` | replay, twin Q, target smoothing, delayed actor | deterministic actor | **present** |
+| `hybrid` | `PhaseSelector` | rule-based phase dispatch | heuristic fallback, optional learned gate | **present, eval-only** |
 
-Every expert implements `Policy` (`act`, `deterministic_action`, `reset`, `card` with `ExpertCard`); `HeuristicPolicy` is eval-only (`--model heuristic`).
+Every expert implements `Policy` (`act`, `deterministic_action`, `reset`, `card` with `ExpertCard`); `HeuristicPolicy` and `hybrid` are eval-only (`--model heuristic` / `--algo hybrid`).
 
 ---
 
@@ -259,4 +264,4 @@ cargo test -p rl_agent
 
 ---
 
-*Written for milestone 1 (foundation). Additions at milestones 2–7: PPO on mission, A2C, SAC, TD3, hybrid selector, learned gating, tighter capture mode.*
+*Written for the foundation milestone and updated for the current 35-channel contract and registered algorithm set.*

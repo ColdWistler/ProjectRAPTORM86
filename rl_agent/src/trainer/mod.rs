@@ -16,4 +16,6 @@ pub use checkpoint::{load_checkpoint, save_checkpoint, Checkpoint, CheckpointMet
 pub use env::{AvionicsEnv, EnvSpec, StepOutcome, TrainerConfig};
 pub use observer::TrainObserver;
 pub use run::{evaluate, run, run_mission, run_with_env, run_with_observer};
-pub use stats::{EnvStats, EvalMetrics, MissionCounters, RolloutStats, Series, TrainingOutcome, WeatherStats};
+pub use stats::{
+    EnvStats, EvalMetrics, MissionCounters, RolloutStats, Series, TrainingOutcome, WeatherStats,
+};

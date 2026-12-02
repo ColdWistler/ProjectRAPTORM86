@@ -28,14 +28,16 @@ const AIRCRAFT := {
 		"propulsion": "Single piston engine",
 		"thrust": 1100.0, "power": 78000.0,
 		"cl0": 0.32, "cla": 5.4, "cd0": 0.026, "k": 0.05,
+		"alpha_stall": 16.0,
 	},
 	"TwinEngine": {
 		"role": "Long-Endurance Twin-Prop UAV",
-		"desc": "High-aspect-ratio twin-engine platform built for range and endurance. Counter-rotating propellers cancel net torque; twin-engine-out yaw training is built in.",
+		"desc": "High-aspect-ratio twin-engine platform built for range and endurance. Each wing engine drives its own propeller, so losing one engine produces asymmetric thrust and yaw — the engine-out training case this airframe is configured for.",
 		"mass": 1700.0, "span": 26.0, "area": 34.0, "chord": 1.31,
-		"propulsion": "Twin counter-rotating props",
+		"propulsion": "Twin wing-mounted props",
 		"thrust": 2000.0, "power": 160000.0,
 		"cl0": 0.25, "cla": 5.3, "cd0": 0.020, "k": 0.0188,
+		"alpha_stall": 15.0,
 	},
 	"Engine": {
 		"role": "Fast Twin-Turbofan Jet",
@@ -44,15 +46,16 @@ const AIRCRAFT := {
 		"propulsion": "Twin turbofan (jet)",
 		"thrust": 18000.0, "power": 0.0,
 		"cl0": 0.15, "cla": 4.9, "cd0": 0.0170, "k": 0.038,
-		"mach_crit": 0.78,
+		"mach_crit": 0.78, "alpha_stall": 18.0,
 	},
 	"m_sweep_mini": {
 		"role": "Variable-Sweep Delivery Drone",
 		"desc": "Compact custom pusher with variable-sweep outer wings and a skyhook recovery system. Sweep back for efficient cruise/transit, unsweep for approach/capture.",
 		"mass": 11.0, "span": 2.7, "area": 1.22, "chord": 0.452,
 		"propulsion": "Electric pusher propeller",
-		"thrust": 152.0, "power": 24500.0,
-		"cl0": 0.27, "cla": 4.8, "cd0": 0.0205, "k": 0.039,
+		"thrust": 90.0, "power": 8000.0,
+		"cl0": 0.27, "cla": 4.8, "cd0": 0.0205, "k": 0.053,
+		"alpha_stall": 16.0,
 	},
 }
 
@@ -64,14 +67,14 @@ const MODEL_ALIGN := {
 	"MQI": {
 		"scene": "res://assets/aircraft/MQI.glb",
 		"rot": Vector3(0, 90, 0),
-		"scale": 0.35,
-		"cam_dist": 5.5,
+		"scale": 0.575,
+		"cam_dist": 12.0,
 	},
 	"TwinEngine": {
 		"scene": "res://assets/aircraft/TwinEngine.glb",
 		"rot": Vector3(0, 0, 0),
-		"scale": 0.16,
-		"cam_dist": 7.5,
+		"scale": 1.97,
+		"cam_dist": 38.0,
 	},
 	"Engine": {
 		"procedural": true,
@@ -79,7 +82,7 @@ const MODEL_ALIGN := {
 	},
 	"m_sweep_mini": {
 		"procedural": true,
-		"cam_dist": 14.0,
+		"cam_dist": 8.0,
 	},
 }
 
@@ -970,7 +973,7 @@ func _build_aircraft_page() -> Control:
 	vbox.add_child(heading)
 
 	var sub := Label.new()
-	sub.text = "Four aircraft are included — two propeller-driven UAV drones, one turbofan jet, and the custom M-SWEEP Mini variable-sweep delivery drone with skyhook. Each has a full TOML configuration driving the Rust physics engine."
+	sub.text = "Four selectable aircraft — two propeller-driven UAV drones, one turbofan jet, and the custom M-SWEEP Mini variable-sweep delivery drone with skyhook — each with a full TOML configuration driving the Rust physics engine. The root aircraft.toml remains the non-previewed avionics/RL default."
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.add_theme_font_size_override("font_size", 15)
 	sub.add_theme_color_override("font_color", TEXT_MID)
@@ -1059,9 +1062,20 @@ func _make_aircraft_card(ac_name: String, data: Dictionary) -> PanelContainer:
 	specs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right.add_child(specs)
 
+	var cl_max: float = float(data["cl0"]) + float(data["cla"]) * deg_to_rad(float(data["alpha_stall"]))
+	var aspect_ratio: float = float(data["span"]) * float(data["span"]) / float(data["area"])
+	var wing_loading: float = float(data["mass"]) / float(data["area"])
+	var stall_speed: float = sqrt(2.0 * float(data["mass"]) * 9.80665
+		/ (1.225 * float(data["area"]) * cl_max))
+	var thrust_weight: float = float(data["thrust"]) / (float(data["mass"]) * 9.80665)
+
 	_add_spec_row(specs, "Mass", "%.0f kg" % data["mass"])
 	_add_spec_row(specs, "Wingspan", "%.1f m" % data["span"])
 	_add_spec_row(specs, "Wing area", "%.1f m²" % data["area"])
+	_add_spec_row(specs, "Aspect ratio", "%.2f" % aspect_ratio)
+	_add_spec_row(specs, "Wing loading", "%.1f kg/m²" % wing_loading)
+	_add_spec_row(specs, "Stall speed", "%.1f m/s" % stall_speed)
+	_add_spec_row(specs, "Thrust/weight", "%.2f" % thrust_weight)
 	_add_spec_row(specs, "MAC chord", "%.2f m" % data["chord"])
 	_add_spec_row(specs, "Propulsion", data["propulsion"])
 	_add_spec_row(specs, "Max thrust", "%.0f N" % data["thrust"])

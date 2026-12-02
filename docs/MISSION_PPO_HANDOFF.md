@@ -1,5 +1,12 @@
 # Mission PPO — handoff (2026-11-20)
 
+> **Historical status (2026-12-01):** This handoff records the state on
+> 2026-11-20. The observation contract is now 35 channels, and `--algo`
+> exposes `ppo`, `a2c`, `d3qn`, `sac`, and `td3` (`heuristic`/`hybrid` are
+> eval-only). The double-tanh item, commands, and checkpoint examples below
+> are historical notes; verify them against the current code and
+> `docs/rl_agent_guide.md` before acting on them.
+
 ## Status
 
 All diagnostic/reward/config/imitation work is committed on `main`. **No working

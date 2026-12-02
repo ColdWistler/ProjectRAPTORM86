@@ -1,3 +1,4 @@
+#![allow(unused_imports)]
 //! Training loop and environment plumbing.
 //!
 //! [`run`] is the generic (backend-agnostic) training loop over an
@@ -244,4 +245,3 @@ impl Default for TrainerConfig {
         }
     }
 }
-

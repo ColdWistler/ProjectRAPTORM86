@@ -1,6 +1,6 @@
 use crate::aero::{
-    compute_forces, compute_forces_moments, compute_forces_with_terrain, compute_moments,
-    ground_effect_factor, ControlInputs,
+    aero_flow, compute_forces, compute_forces_moments, compute_forces_with_terrain,
+    compute_moments, ground_effect_factor, ControlInputs,
 };
 use crate::config::{AircraftConfig, Propulsion};
 use crate::integrator::step;
@@ -526,6 +526,19 @@ fn twin_default() -> AircraftConfig {
     c.gyro_coeff = 0.05;
     c.throttle_split = 0.0;
     c
+}
+
+#[test]
+fn engine_out_keeps_live_engine_at_commanded_throttle() {
+    let c = twin_default();
+    let (l0, r0, _) = crate::aero::engine_thrusts(&c, 0.8, 0.0, 60.0, 1.0);
+    let (l1, r1, _) = crate::aero::engine_thrusts(&c, 0.8, 1.0, 60.0, 1.0);
+    assert_eq!(l1, 0.0);
+    assert!(
+        (r1 - r0).abs() < 1e-9,
+        "live engine spooled up: {r0} -> {r1}"
+    );
+    assert!(((l1 + r1) - 0.5 * (l0 + r0)).abs() < 1e-9);
 }
 
 #[test]
@@ -1263,4 +1276,132 @@ fn banked_attitude_kinematics_match_euler_rates() {
         phi_dot,
         expected_phi_dot
     );
+}
+
+fn toml_config(name: &str) -> AircraftConfig {
+    let path = format!("{}/../{}", env!("CARGO_MANIFEST_DIR"), name);
+    AircraftConfig::from_file(&path).unwrap_or_else(|e| panic!("load {name}: {e}"))
+}
+
+#[test]
+fn sweep_rad_maps_control_fraction() {
+    let config = toml_config("m_sweep_mini.toml");
+    assert_eq!(config.sweep_rad(0.0), 0.0);
+    assert!((config.sweep_rad(1.0) - 24.0_f64.to_radians()).abs() < 1e-12);
+    assert!((config.sweep_rad(2.0) - 24.0_f64.to_radians()).abs() < 1e-12);
+}
+
+#[test]
+fn fixed_wing_configs_ignore_sweep() {
+    let config = toml_config("MQI.toml");
+    let state = AircraftState {
+        u: 30.0,
+        w: 2.0,
+        ..Default::default()
+    };
+    let controls = |sweep| ControlInputs {
+        elevator: 0.0,
+        aileron: 0.0,
+        rudder: 0.0,
+        throttle: 0.0,
+        flap: 0.0,
+        wing_sweep: sweep,
+    };
+    let zero = Vector3::zeros();
+    let clean = aero_flow(&state, &config, controls(0.0), &zero, None).cl_cd();
+    let swept = aero_flow(&state, &config, controls(1.0), &zero, None).cl_cd();
+    assert_eq!(clean, swept);
+}
+
+#[test]
+fn sweep_changes_mini_lift_and_drag() {
+    let config = toml_config("m_sweep_mini.toml");
+    let zero = Vector3::zeros();
+    let controls = |sweep| ControlInputs {
+        elevator: 0.0,
+        aileron: 0.0,
+        rudder: 0.0,
+        throttle: 0.0,
+        flap: 0.0,
+        wing_sweep: sweep,
+    };
+
+    // At a fixed positive alpha, sweep reduces the lift-curve slope.
+    let lifting = AircraftState {
+        u: 22.0,
+        w: 2.0,
+        ..Default::default()
+    };
+    let (cl_clean, _) = aero_flow(&lifting, &config, controls(0.0), &zero, None).cl_cd();
+    let (cl_swept, _) = aero_flow(&lifting, &config, controls(1.0), &zero, None).cl_cd();
+    assert!(
+        cl_swept < cl_clean,
+        "sweep must reduce CL: {cl_clean} -> {cl_swept}"
+    );
+
+    // At zero alpha the CL-slope effect is absent, isolating the parasite rise.
+    let zero_alpha = AircraftState {
+        u: 22.0,
+        ..Default::default()
+    };
+    let (_, cd_clean) = aero_flow(&zero_alpha, &config, controls(0.0), &zero, None).cl_cd();
+    let (_, cd_swept) = aero_flow(&zero_alpha, &config, controls(1.0), &zero, None).cl_cd();
+    assert!(
+        cd_swept > cd_clean,
+        "sweep must add parasite drag: {cd_clean} -> {cd_swept}"
+    );
+}
+
+#[test]
+fn effective_panels_rotate_outer_wing() {
+    let config = toml_config("m_sweep_mini.toml");
+    let unswept = config.effective_collision_panels(0.0);
+    let swept = config.effective_collision_panels(24.0_f64.to_radians());
+    let panel = |panels: &[crate::config::CollisionPanel], id: &str| {
+        panels
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .cp
+    };
+    assert_ne!(
+        panel(&unswept, "outer_wing_l"),
+        panel(&swept, "outer_wing_l")
+    );
+    assert_eq!(panel(&unswept, "nose_cone"), panel(&swept, "nose_cone"));
+}
+
+#[test]
+fn mini_induced_drag_has_physical_oswald_efficiency() {
+    let config = toml_config("m_sweep_mini.toml");
+    let e = 1.0 / (std::f64::consts::PI * config.aspect_ratio() * config.induced_drag_k());
+    assert!(
+        (0.5..=1.01).contains(&e),
+        "Oswald efficiency must be physical (within rounding), got {e}"
+    );
+}
+
+#[test]
+fn mini_trims_at_mission_speed_after_retune() {
+    let config = toml_config("m_sweep_mini.toml");
+    let mut state = AircraftState::default();
+    let (elevator, throttle) = state.trim_level_flight(&config, 1000.0, 22.0);
+    assert!(
+        elevator.is_finite(),
+        "elevator trim is not finite: {elevator}"
+    );
+    assert!(
+        throttle.is_finite(),
+        "throttle trim is not finite: {throttle}"
+    );
+    assert!(
+        (0.0..=1.0).contains(&throttle),
+        "throttle out of range: {throttle}"
+    );
+}
+
+#[test]
+fn twin_engine_arm_matches_scaled_visual() {
+    let config = toml_config("TwinEngine.toml");
+    assert!((config.engine_lateral_arm - 4.8).abs() < 1e-9);
 }

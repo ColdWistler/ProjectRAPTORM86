@@ -40,7 +40,7 @@ algorithm, backend and hyper-parameters and runs training with a live log
 |---|---|---|
 | `--mode train\|eval\|eval-suite` | `train` | Train, evaluate one checkpoint, or score a policy over the mission scenarios |
 | `--algo NAME` | `ppo` | Training algorithm: `ppo`, `a2c`, `d3qn`, `sac`, `td3`; `hybrid` is eval-suite only (see §5) |
-| `--mission mission\|avionics` | `avionics` | Training target. `mission` selects the 32-channel mission adapter and `m_sweep_mini.toml` unless `--config` overrides it; required when scoring a mission checkpoint |
+| `--mission mission\|avionics` | `avionics` | Training target. `mission` selects the 35-channel mission adapter and `m_sweep_mini.toml` unless `--config` overrides it; required when scoring a mission checkpoint |
 | `--model NAME` | `--algo` value | Eval-suite policy: `heuristic` (no checkpoint), `hybrid`, or a checkpointed algo id |
 | `--reward-profile NAME\|FILE` | `balanced` | Mission reward profile: `balanced`, `aggressive`, `cautious`, `capture_focus`, or a TOML path |
 | `--specialization full\|outbound\|capture\|return` | `full` | Expert-card phase focus recorded in mission checkpoints |
@@ -50,7 +50,7 @@ algorithm, backend and hyper-parameters and runs training with a live log
 | `--env-max-steps N` | `2000` avionics / `4500` mission | Per-episode step budget (truncation). Mission training defaults to the mission's 4500 steps (150 s); an explicit flag overrides it |
 | `--env-dt SECONDS` | `0.0333` | Physics step size (1/30 s). Also applied to mission training physics |
 | `--hidden N` | `128` | Width of both shared hidden layers |
-| `--log-std-init F` | `-0.5` | Initial per-channel policy `log_std` |
+| `--log-std-init F` | `-0.2` | Initial per-channel policy `log_std` |
 | `--epochs N` | `10` | PPO epochs per update (A2C: `1`) |
 | `--minibatch N` | `64` | Transitions per gradient step |
 | `--lr F` | `3e-4` | AdamW learning rate |
@@ -80,7 +80,7 @@ algorithm, backend and hyper-parameters and runs training with a live log
 | `--scenarios FILE` | built-in 30 | Eval-suite scenario file (JSON); defaults to the mission exam |
 | `--out DIR` | checkpoint dir | Eval-suite output directory for `eval.json` / `eval.csv` |
 
-### Mission workflow (32 channels)
+### Mission workflow (35 channels)
 
 ```bash
 # Train into a dedicated directory; never overwrite the avionics weights.
@@ -96,7 +96,7 @@ cargo run -p rl_agent --release -- --mode eval-suite --mission mission \
 
 `--mode eval` is the **avionics** altitude/airspeed probe even when
 `--mission mission` is passed. Only `--mode eval-suite` runs the mission exam.
-`eval-suite` always requires a 32-channel checkpoint and rejects a 19-channel
+`eval-suite` always requires a 35-channel checkpoint and rejects a 19-channel
 avionics checkpoint with an explicit width error.
 
 ## 3. Backends (`--backend cpu | gpu | auto`)
@@ -169,7 +169,7 @@ runtime — on the CLI (`--algo`) or from the Godot menu dropdown.
 | `AlgoSpec` enum | `src/algo.rs` | Serializable `(id, config)` selection; persisted into every checkpoint as `algo.json`. Internally `serde`-tagged so files are versioned by algorithm id. |
 | Registry | `src/algo.rs::make_algorithm` | `Box<dyn Algorithm<B>>` factory — one match arm per algorithm. |
 | `UpdateBatch` / `UpdateStats` | `src/algo.rs` | Algo-agnostic transition batch and averaged loss stats exchanged with `update`. On-policy algos consume the GAE fields; off-policy algos ignore them. |
-| Trainer | `src/trainer.rs` | Generic `run<B>(&TrainerConfig, &NetConfig, &AlgoSpec, &device, &config_path)` — builds via the registry, rolls out, GAE, update, eval, checkpoint. |
+| Trainer | `src/trainer/` | Generic `run<B>(&TrainerConfig, &NetConfig, &AlgoSpec, &device, &config_path)` — builds via the registry, rolls out, GAE, update, eval, checkpoint. |
 
 The shared loop computes GAE with the discount/trace-decay from
 `Algorithm::td_params()` (PPO returns its γ/λ); a value-free algorithm
@@ -333,7 +333,7 @@ r = exp(log π_θ(a|s) − log π_old(a|s))
 | GAE | `src/gae.rs` | Host-side generalized advantage estimation; `terminated` zeroes the next value **and** masks the accumulator. |
 | Normalizer | `src/normalize.rs` | Welford running mean/variance; **frozen for the whole rollout** and refreshed from the rollout's observations after the update; clipped to ±5. See §5.1. |
 | Optimizer | `src/ppo.rs` | AdamW with `GradientClippingConfig::Norm(max_grad_norm)` baked into the optimizer config. |
-| Trainer | `src/trainer.rs` | Generic `run<B>` loop: rollout → values → GAE → update → eval/checkpoint. |
+| Trainer | `src/trainer/` | Generic `run<B>` loop: rollout → values → GAE → update → eval/checkpoint. |
 
 **Rollout flow** (per iteration):
 

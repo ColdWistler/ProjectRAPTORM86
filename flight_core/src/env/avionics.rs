@@ -1,8 +1,12 @@
 use crate::integrator::step;
-use crate::{atmosphere::Atmosphere, avionics::{AvionicsSystem, FaultFlag, FaultFlags}, AvionicsObservation, ControlInputs, Simulator, WeatherSystem, WindEnvironment, AVIONICS_OBS_DIM, WEATHER_OBS_DIM};
+use crate::{
+    atmosphere::Atmosphere,
+    avionics::{AvionicsSystem, FaultFlag, FaultFlags},
+    AvionicsObservation, ControlInputs, Simulator, WeatherSystem, WindEnvironment, WEATHER_OBS_DIM,
+};
 use nalgebra::Vector3;
 
-use super::{shaped_reward, ControlAction, EnvConfig};
+use super::{shaped_reward, EnvConfig, RewardBreakdown};
 
 /// The continuous control action applied to the **flight controller**, not
 /// directly to the aircraft. Commands are attitude setpoints:

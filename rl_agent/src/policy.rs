@@ -86,8 +86,7 @@ impl ExpertCard {
     /// Load the card persisted beside a checkpoint, or reconstruct an honest
     /// one from `net.json` when no `expert.json` exists.
     ///
-    /// Legacy avionics checkpoints used to be reported as 32-channel mission
-    /// experts. The observation width in `net.json` is the ground truth, so
+    /// Legacy avionics checkpoints were once mislabeled as mission experts. The observation width in `net.json` is the ground truth, so
     /// the contract and mask come from there. A malformed `expert.json` is an
     /// error rather than a panic.
     pub fn from_checkpoint(dir: &str, algo_id: &str) -> Result<Self, Box<dyn std::error::Error>> {

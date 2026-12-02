@@ -165,7 +165,7 @@ impl MissionEnv {
         self.inner.mission_config()
     }
 
-    /// Reset onto a named exam scenario, returning the 32-channel observation.
+    /// Reset onto a named exam scenario, returning the 35-channel observation.
     pub fn reset_with_scenario_pub(&mut self, s: &flight_core::MissionScenario) -> Vec<f32> {
         let r = self.inner.reset_with_scenario(s);
         let obs = mission_observation(&r.avionics, &r.features);

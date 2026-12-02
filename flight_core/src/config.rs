@@ -11,6 +11,7 @@
 //! (e.g. Roskam, *Airplane Design Part VI*, §4.1).
 
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::fs;
 
 fn default_oswald_e() -> f64 {
@@ -259,7 +260,7 @@ pub struct AircraftConfig {
     pub gyro_coeff: f64,
     /// Asymmetric engine throttle split, `-1..=1`, applied on top of the master
     /// throttle. `0` = both engines at the master setting; `+1` = left engine
-    /// shut down / right at full; `-1` = right engine shut down / left at full.
+    /// shut down / right at master; `-1` = right engine shut down / left at master.
     /// Adjustable at runtime (e.g. to inject an engine-out for the Vmc check).
     #[serde(default = "default_throttle_split")]
     pub throttle_split: f64,
@@ -372,6 +373,31 @@ impl AircraftConfig {
         } else {
             let e = self.oswald_e.max(1e-3);
             1.0 / (std::f64::consts::PI * self.aspect_ratio() * e)
+        }
+    }
+
+    /// Current morphing-wing sweep in radians from a normalized control input.
+    /// Fixed-wing configurations always return zero.
+    pub fn sweep_rad(&self, fraction: f64) -> f64 {
+        match &self.morphing_wing {
+            Some(morphing) if morphing.enabled => {
+                let f = fraction.clamp(0.0, 1.0);
+                (morphing.sweep_min_deg + (morphing.sweep_max_deg - morphing.sweep_min_deg) * f)
+                    .to_radians()
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Collision panels for the current sweep. Fixed-wing aircraft borrow their
+    /// static panels; morphing aircraft rotate the outer-wing panels about their
+    /// configured pivots.
+    pub fn effective_collision_panels(&self, sweep_rad: f64) -> Cow<'_, [CollisionPanel]> {
+        match &self.morphing_wing {
+            Some(morphing) => {
+                Cow::Owned(crate::geometry::build_effective_panels(morphing, sweep_rad))
+            }
+            None => Cow::Borrowed(&self.collision_panels),
         }
     }
 

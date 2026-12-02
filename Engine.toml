@@ -33,7 +33,7 @@ cme = -0.5
 propulsion = "jet"
 thrust_max = 18000.0   # total installed thrust, N (two turbofans)
 power_max = 0.0        # unused by the jet model (kept for TOML parity)
-thrust_arm = 0.0
+thrust_arm = 0.55       # nacelles are mounted 0.55 m below the CG
 
 # Twin-turbofan asymmetric-thrust model (engine-out yaw still applies). Jets
 # have no propeller torque / P-factor / gyroscopic precession, hence zeros.
@@ -43,6 +43,13 @@ prop_torque_coeff = 0.0
 p_factor_coeff = 0.0
 gyro_coeff = 0.0
 throttle_split = 0.0
+
+# --- Lateral-directional derivatives (swept-wing jet) ---
+cy_beta = -0.32
+cl_beta = -0.06
+cn_beta = 0.14
+cn_dr = 0.055
+alpha_stall_pos = 0.3141592653589793  # 18 deg: sweep delays the stall break
 
 # --- Trailing-edge flap increments (per radian of flap deflection) ---
 cl_flap = 1.05
@@ -65,15 +72,15 @@ cd = 1.8
 
 [[collision_panels]]
 area = 1.1              # vertical fin
-normal = [0.0, 0.0, 1.0]
+normal = [0.0, 1.0, 0.0]
 cp = [-3.0, 0.0, 0.6]
 
 [[collision_panels]]
 area = 3.6              # right wing underside
-normal = [0.0, -1.0, 0.0]
+normal = [0.0, 0.0, 1.0]
 cp = [0.4, 7.5, -0.2]
 
 [[collision_panels]]
 area = 3.6              # left wing underside
-normal = [0.0, -1.0, 0.0]
+normal = [0.0, 0.0, 1.0]
 cp = [0.4, -7.5, -0.2]

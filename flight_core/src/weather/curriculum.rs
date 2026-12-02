@@ -1,5 +1,4 @@
-use super::{CurriculumPhase, WeatherConfig, WeatherPreset, WeatherSeverity};
-
+use super::{CurriculumPhase, WeatherConfig};
 
 /// Curriculum-learning schedule: climb clear → light turbulence → rain →
 /// storm, switching phase automatically every `steps_per_phase` environment
@@ -86,4 +85,3 @@ impl WeatherCurriculum {
         WeatherConfig::from_preset(self.current.preset(), seed)
     }
 }
-

@@ -50,8 +50,9 @@ impl Simulator {
 
     /// Advance the simulation one time step of length `dt` seconds with
     /// full 6-DOF manual controls (elevator, aileron, rudder, throttle)
-    /// plus a trailing-edge flap deflection (radians) and an optional wind
-    /// vector in the Earth NED frame (m/s). Pass `None` for still air.
+    /// plus trailing-edge flap deflection and normalized wing sweep, and an
+    /// optional wind vector in the Earth NED frame (m/s). Pass `None` for
+    /// still air. `wing_sweep` is 0 = unswept, 1 = fully swept.
     #[allow(clippy::too_many_arguments)]
     pub fn step_6dof(
         &mut self,
@@ -60,6 +61,7 @@ impl Simulator {
         rudder: f64,
         throttle: f64,
         flaps: f64,
+        wing_sweep: f64,
         wind_earth: Option<&nalgebra::Vector3<f64>>,
         dt: f64,
         terrain: Option<&Terrain>,
@@ -70,7 +72,7 @@ impl Simulator {
             rudder,
             throttle,
             flap: flaps,
-            wing_sweep: 0.0,
+            wing_sweep,
         };
         self.last_specific_force_body = step(
             &mut self.state,

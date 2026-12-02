@@ -304,23 +304,43 @@ mod tests {
         assert!(f.norm() < 1e-9 && m.norm() < 1e-9);
     }
 
-    /// A wind blowing along +Y (body right) onto a fin panel whose normal is
-    /// also +Z should produce a force along +Z and therefore a yawing moment
-    /// about the body Z axis from the fin's lever arm.
+    /// The shipped TOML panels must use the physics body frame (nose +X,
+    /// right +Y, down +Z), not the Godot visual frame (up +Y, right +Z).
     #[test]
-    fn crosswind_on_fin_yaws() {
+    fn aircraft_toml_fin_and_wing_normals_are_body_frame() {
+        let path = format!("{}/../aircraft.toml", env!("CARGO_MANIFEST_DIR"));
+        let config =
+            crate::config::AircraftConfig::from_file(&path).expect("aircraft.toml should load");
+        assert_eq!(config.collision_panels[1].normal, [0.0, 1.0, 0.0]);
+        assert_eq!(config.collision_panels[2].normal, [0.0, 0.0, 1.0]);
+    }
+
+    /// A body-+Y crosswind on a fin panel whose normal is also +Y produces a
+    /// side force and a yawing moment about body Z from the fin's lever arm.
+    #[test]
+    fn crosswind_on_fin_yaws_about_body_z() {
         let state = AircraftState::default();
-        // Vertical fin on the +Z side, centre of pressure behind the CG.
-        let fin = panel(1.6, [0.0, 0.0, 1.0], [-1.9, 0.0, 0.6], 1.8);
-        let wind = Vector3::new(0.0, 0.0, 5.0); // wind blowing body +Z
+        let fin = panel(1.6, [0.0, 1.0, 0.0], [-1.9, 0.0, 0.0], 1.8);
+        let wind = Vector3::new(0.0, 5.0, 0.0);
         let (f, m) = compute_shape_wind(&state, &[fin], &wind);
 
-        // Normals point +Z, so the force pushes the fin along +Z.
+        assert!(f.y > 0.0, "expected +Y force, got {f:?}");
+        assert!(m.z < 0.0, "fin should yaw left; expected -Mz, got {m:?}");
+        assert!(m.y.abs() < 1e-9, "crosswind must not pitch, got {m:?}");
+    }
+
+    /// A body-+Z (downward) gust on a wing underside produces a downward force
+    /// and a rolling moment from the wing's lateral lever arm, not yaw.
+    #[test]
+    fn vertical_gust_on_wing_produces_vertical_force_and_roll() {
+        let state = AircraftState::default();
+        let wing = panel(4.5, [0.0, 0.0, 1.0], [0.0, 5.0, 0.0], 1.5);
+        let wind = Vector3::new(0.0, 0.0, 5.0);
+        let (f, m) = compute_shape_wind(&state, &[wing], &wind);
+
         assert!(f.z > 0.0, "expected +Z force, got {f:?}");
-        // cp = (-1.9, 0, 0.6), F = (0, 0, fz) -> cp x F = (-cp_y*Fz ... ) ->
-        //   Mx = cp_y*Fz - cp_z*Fy = 0
-        //   My = cp_z*Fx - cp_x*Fz = -(-1.9)*fz = +1.9*fz
-        assert!(m.y > 0.0, "fin should pitch; expected +My, got {m:?}");
+        assert!(m.x > 0.0, "expected rolling moment, got {m:?}");
+        assert!(m.z.abs() < 1e-9, "vertical gust must not yaw, got {m:?}");
     }
 
     /// Build a voxel-shell panel set approximating a unit cube centred at the

@@ -1,7 +1,7 @@
 //! End-to-end check that `--mode train --mission mission` trains on the
-//! 32-channel mission adapter instead of the 19-channel avionics environment.
+//! 35-channel mission adapter instead of the 19-channel avionics environment.
 //!
-//! The bug this guards: the CLI built a 32-channel network (because
+//! The bug this guards: the CLI built a 35-channel network (because
 //! `--mission mission` raised `ncfg.obs_dim`) but still handed the trainer an
 //! `AvionicsEnv`, so the first normalizer update panicked with an
 //! observation-width mismatch.

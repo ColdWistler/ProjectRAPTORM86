@@ -1,12 +1,12 @@
+#![allow(unused_imports)]
+use super::env::EnvSpec;
 use crate::algo::Algorithm;
 use crate::normalize::RunningNormalizer;
-use super::env::EnvSpec;
 use crate::telemetry::{EnvSummary, WeatherSummary};
+use burn::tensor::backend::AutodiffBackend;
 use flight_core::{FlightFrame, TerminationReason, WeatherObservation};
 use serde::Serialize;
-use burn::tensor::backend::AutodiffBackend;
 use std::path::PathBuf;
-
 
 /// Aggregated evaluation metrics.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -264,7 +264,11 @@ pub(crate) fn phase_index(phase: flight_core::MissionPhase) -> usize {
 /// Weather wins over ground impact when both are true on the same step: the
 /// extreme-weather limit is the more specific explanation, and the simulator
 /// treats it as the terminating condition.
-pub(crate) fn episode_termination(env: &dyn EnvSpec, terminated: bool, truncated: bool) -> &'static str {
+pub(crate) fn episode_termination(
+    env: &dyn EnvSpec,
+    terminated: bool,
+    truncated: bool,
+) -> &'static str {
     if truncated {
         return "step_budget";
     }
@@ -279,11 +283,9 @@ pub(crate) fn episode_termination(env: &dyn EnvSpec, terminated: bool, truncated
     "unknown"
 }
 
-
 /// What `run` hands back for tests / the CLI.
 /// What `run` hands back for tests / the CLI.
 pub struct TrainingOutcome<B: AutodiffBackend<FloatElem = f32>> {
-
     /// Trained algorithm (final params after all iterations).
     pub algorithm: Box<dyn Algorithm<B>>,
     /// Normalizer with the final running stats.
@@ -298,4 +300,3 @@ pub struct TrainingOutcome<B: AutodiffBackend<FloatElem = f32>> {
     /// where it went.
     pub run_dir: Option<std::path::PathBuf>,
 }
-

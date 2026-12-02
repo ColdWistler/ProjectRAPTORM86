@@ -119,8 +119,9 @@ fn derivatives(
 
     // Shape-based wind interaction: the imposed wind pushes on the aircraft's
     // flat-plate collision-shape panels, adding a geometry-dependent force.
-    let (shape_force, shape_moment) =
-        compute_shape_wind(&aircraft, &config.collision_panels, wind_earth);
+    // Morphing wings rotate their outer panels with the current sweep input.
+    let panels = config.effective_collision_panels(config.sweep_rad(controls.wing_sweep));
+    let (shape_force, shape_moment) = compute_shape_wind(&aircraft, &panels, wind_earth);
     forces += shape_force;
 
     // --- Translational kinematics ---------------------------------------
