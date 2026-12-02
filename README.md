@@ -37,10 +37,10 @@ If you're building a **learned autopilot**, testing **variable-sweep wing design
 _A minimalist isometric figure built with the [Anatomy](https://github.com/wheresryan22/anatomy) skill. Each layer is a physical component: base plate = Godot visualization, vertical post = GDExtension bridge (flight_gd), horizontal arm = flight_gd nodes, version dial = v0.2.0, CL gauge = lift coefficient from flight_core, base panel = physics engine._
 
 <p align="center">
-  <img src="docs/anatomy/flight-test-rig/flight-test-rig.svg" alt="ProjectRAPTORM86 Flight Test Rig" width="700" />
+  <img src="docs/anatomy/flight-test-rig/flight-test-rig.png" alt="ProjectRAPTORM86 Flight Test Rig" width="700" />
 </p>
 
-*Generated from `docs/anatomy/flight-test-rig/build.mjs` — standalone SVG, no external deps. [Light theme](docs/anatomy/flight-test-rig/flight-test-rig-light.png) | [Dark theme](docs/anatomy/flight-test-rig/flight-test-rig.png)*
+*Generated from `docs/anatomy/flight-test-rig/build.mjs` — standalone HTML with embedded SVG/CSS/JS. [Light theme](docs/anatomy/flight-test-rig/flight-test-rig-light.png) | [Interactive dark](docs/anatomy/flight-test-rig/flight-test-rig.html)*
 
 ### System Context (C4)
 
