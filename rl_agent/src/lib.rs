@@ -70,6 +70,7 @@ pub mod stream;
 pub mod td3;
 pub mod telemetry;
 pub mod trainer;
+pub mod guidelines;
 pub mod weather_exam;
 
 pub use algo::{AlgoSpec, Algorithm};

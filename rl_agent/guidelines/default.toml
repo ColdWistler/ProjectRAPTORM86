@@ -1,0 +1,20 @@
+# Default conformance guidelines for ProjectRAPTORM86
+# These are loaded automatically when no --guidelines path is provided.
+# Disable with --guidelines "" or by not enabling the feature.
+
+[[rule]]
+id = "bank-near-terrain"
+severity = "critical"
+description = "No steep bank below 100 m AGL"
+all = [
+  { metric = "agl", op = "less", value = 100.0 },
+  { metric = "roll", op = "abs_greater", value = 0.5236 },
+]
+
+[[rule]]
+id = "stall-margin"
+severity = "warning"
+description = "AoA above 15 degrees (0.26 rad)"
+all = [
+  { metric = "alpha", op = "greater", value = 0.26 },
+]
