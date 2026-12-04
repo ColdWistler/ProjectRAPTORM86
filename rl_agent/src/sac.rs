@@ -621,6 +621,41 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for SacAgent<B> {
     fn set_normalizer(&mut self, normalizer: RunningNormalizer) {
         self.normalizer = normalizer;
     }
+
+    fn explain_forward(
+        &mut self,
+        obs: burn::tensor::Tensor<B, 2>,
+        _action: burn::tensor::Tensor<B, 2>,
+    ) -> crate::algo::ExplainOut<B> {
+        let (mean, log_std) = self.actor.forward(obs);
+        let entropy = 0.0f32;
+        let mut action_stats = Vec::with_capacity(self.net_cfg.action_dim * 2);
+        for d in 0..self.net_cfg.action_dim {
+            let v = mean.clone().slice(s![.., d]).into_data().to_vec::<f32>().expect("mean f32");
+            action_stats.push(v[0]);
+        }
+        for d in 0..self.net_cfg.action_dim {
+            let v = log_std.clone().slice(s![.., d]).into_data().to_vec::<f32>().expect("log_std f32");
+            action_stats.push(v[0].exp());
+        }
+        // scalar = sum of means (deterministic actor)
+        let scalar = mean.sum_dim(1).squeeze_dim::<1>(1);
+        crate::algo::ExplainOut {
+            scalar,
+            entropy,
+            action_stats,
+        }
+    }
+
+    fn explain_dim_scalar(
+        &mut self,
+        obs: burn::tensor::Tensor<B, 2>,
+        dim: usize,
+    ) -> burn::tensor::Tensor<B, 1> {
+        let (mean, _) = self.actor.forward(obs);
+        mean.slice(s![.., dim]).sum_dim(0).squeeze_dim::<1>(0)
+    }
+
     fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         self.save_weights(dir)
     }

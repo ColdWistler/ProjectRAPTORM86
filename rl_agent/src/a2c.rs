@@ -244,6 +244,41 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for A2cAgent<B> {
     fn update(&mut self, batch: &UpdateBatch) -> UpdateStats {
         A2cAgent::update(self, batch)
     }
+
+    fn explain_forward(
+        &mut self,
+        obs: burn::tensor::Tensor<B, 2>,
+        action: burn::tensor::Tensor<B, 2>,
+    ) -> crate::algo::ExplainOut<B> {
+        let log_prob = self.net.log_prob(obs.clone(), action);
+        let entropy_t = self.net.entropy(obs.clone()).mean();
+        let mean = self.net.mean(obs.clone());
+        let entropy = entropy_t.into_scalar();
+        let log_std = self.net.log_std_host();
+        let mut action_stats = Vec::with_capacity(self.net_cfg.action_dim * 2);
+        for d in 0..self.net_cfg.action_dim {
+            let v = mean.clone().slice(s![.., d]).into_data().to_vec::<f32>().expect("mean f32");
+            action_stats.push(v[0]);
+        }
+        for d in 0..self.net_cfg.action_dim {
+            action_stats.push(log_std[d]);
+        }
+        crate::algo::ExplainOut {
+            scalar: log_prob.sum_dim(0),
+            entropy,
+            action_stats,
+        }
+    }
+
+    fn explain_dim_scalar(
+        &mut self,
+        obs: burn::tensor::Tensor<B, 2>,
+        dim: usize,
+    ) -> burn::tensor::Tensor<B, 1> {
+        let mean = self.net.mean(obs);
+        mean.slice(s![.., dim]).sum_dim(0).squeeze_dim::<1>(0)
+    }
+
     fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let recorder = BinFileRecorder::<FullPrecisionSettings>::default();
         self.net.clone().save_file(dir.join("net"), &recorder)?;

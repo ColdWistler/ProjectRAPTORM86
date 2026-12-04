@@ -25,7 +25,7 @@ use crate::normalize::RunningNormalizer;
 use crate::ppo::{PpoAgent, PpoConfig};
 use crate::sac::{SacAgent, SacConfig};
 use crate::td3::{Td3Agent, Td3Config};
-use burn::tensor::backend::AutodiffBackend;
+use burn::tensor::backend::{AutodiffBackend, Backend};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -168,6 +168,19 @@ pub struct UpdateBatch {
     pub returns: Vec<f32>,
 }
 
+/// Output of [`Algorithm::explain_forward`] — everything the decision tracer
+/// needs from one forward pass to compute gradient×input attributions.
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ExplainOut<B: Backend> {
+    /// Differentiable scalar attribution target (sum over batch dim).
+    pub scalar: burn::tensor::Tensor<B, 1>,
+    /// Policy entropy (host scalar); 0.0 for algos without a cheap form.
+    pub entropy: f32,
+    /// Gaussian: [μ(4), σ(4)]; D3QN: Q-values per discrete action.
+    pub action_stats: Vec<f32>,
+}
+
 /// Everything the trainer needs from an RL algorithm.
 ///
 /// The shared trainer loop rolls out with [`Algorithm::act`] (stochastic
@@ -258,6 +271,18 @@ pub trait Algorithm<B: AutodiffBackend> {
         dir: &Path,
         device: &B::Device,
     ) -> Result<(), Box<dyn std::error::Error>>;
+    /// One forward pass that returns a differentiable scalar target + stats.
+    fn explain_forward(
+        &mut self,
+        obs: burn::tensor::Tensor<B, 2>,
+        action: burn::tensor::Tensor<B, 2>,
+    ) -> ExplainOut<B>;
+    /// Differentiable scalar for one action dimension (Integrated Gradients target).
+    fn explain_dim_scalar(
+        &mut self,
+        obs: burn::tensor::Tensor<B, 2>,
+        dim: usize,
+    ) -> burn::tensor::Tensor<B, 1>;
 }
 
 /// Build a boxed algorithm for a concrete backend — the algorithm registry.
