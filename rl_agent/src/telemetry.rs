@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Telemetry schema version — bump on breaking `metrics.jsonl` layouts.
-pub const TELEMETRY_SCHEMA: &str = "rl_agent.telemetry.v1";
+pub const TELEMETRY_SCHEMA: &str = "rl_agent.telemetry.v2";
 
 const MANIFEST: &str = "run.json";
 const METRICS: &str = "metrics.jsonl";
@@ -81,6 +81,34 @@ impl TelemetryConfig {
     }
 }
 
+/// Lightweight per-iteration decision trace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionTrace {
+    /// Step indices sampled for this trace (e.g., [0, 512, 1024, 1536, 2047]).
+    pub sample_steps: Vec<u32>,
+    /// Per sampled step: (feature_index, |grad×input|) sorted descending.
+    pub topk_features: Vec<Vec<(usize, f32)>>,
+    /// Policy entropy at each sampled step (scalar per step).
+    pub entropy_per_step: Vec<f32>,
+    /// Per sampled step: Gaussian [μ(4), σ(4)], or D3QN Q-values.
+    pub action_stats: Vec<Vec<f32>>,
+    /// Attribution method used by trainer: "grad_input" | "none".
+    pub method: String,
+    /// Number of features in observation (for schema validation).
+    pub obs_dim: usize,
+}
+
+/// Conformance checker summary per iteration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConformanceSummary {
+    /// Number of rules checked.
+    pub rules_checked: u32,
+    /// (rule_id, violations this rollout), only rules with violations > 0.
+    pub violations_per_rule: Vec<(String, u32)>,
+    /// First 64 offending (step, rule_id) pairs.
+    pub violating_steps: Vec<(u32, String)>,
+}
+
 /// Static metadata captured once per run and persisted in `run.json`.
 pub struct RunMeta<'a> {
     pub algo: &'a str,
@@ -93,6 +121,7 @@ pub struct RunMeta<'a> {
     pub specialization: Option<&'a str>,
     pub contract: &'a str,
     pub expert: Option<&'a crate::policy::ExpertCard>,
+    pub feature_names: Vec<String>,
 }
 
 /// An append-only writer for one training run.
@@ -132,6 +161,7 @@ struct Manifest<'a> {
     contract: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     expert: Option<&'a crate::policy::ExpertCard>,
+    feature_names: Vec<String>,
 }
 
 /// Per-iteration telemetry. Serde-flattened eval metrics ride along when an
@@ -195,6 +225,14 @@ pub struct IterationRecord<'a> {
     /// phase, so the three entries cover every step of a mission.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mean_phase_steps: Option<[f64; 3]>,
+    /// Lightweight decision trace (attribution, entropy, action stats).
+    /// `None` when tracing is disabled; omitted from JSON when None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_trace: Option<DecisionTrace>,
+    /// Conformance checker summary for this iteration.
+    /// `None` when guidelines are disabled; omitted from JSON when None.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conformance: Option<ConformanceSummary>,
 }
 
 /// Frame-streaming counters attached to an iteration record.
@@ -340,6 +378,7 @@ impl TelemetryWriter {
             specialization: meta.specialization,
             contract: meta.contract,
             expert: meta.expert,
+            feature_names: meta.feature_names.clone(),
         };
         write_json(
             &run_dir.join(MANIFEST),
@@ -604,6 +643,7 @@ mod tests {
             specialization: None,
             contract: "avionics",
             expert: None,
+            feature_names: Vec::new(),
         };
         let mut w = TelemetryWriter::start(&cfg, &meta)
             .expect("start")
@@ -674,6 +714,8 @@ mod tests {
             mission_returns: None,
             mission_successes: None,
             mean_phase_steps: None,
+            decision_trace: None,
+            conformance: None,
         };
         w.record(&rec).expect("record");
         w.record_episode(&EpisodeRecord {
@@ -741,6 +783,7 @@ mod tests {
             specialization: None,
             contract: "avionics",
             expert: None,
+            feature_names: Vec::new(),
         };
         let w = TelemetryWriter::start(&cfg, &meta).expect("start");
         assert!(w.is_none());
@@ -775,6 +818,8 @@ mod tests {
             mission_returns: returns,
             mission_successes: successes,
             mean_phase_steps: phase_steps,
+            decision_trace: None,
+            conformance: None,
         }
     }
 
@@ -851,6 +896,7 @@ mod tests {
                 specialization: Some("full"),
                 contract: crate::contracts::MISSION_CONTRACT,
                 expert: None,
+                feature_names: Vec::new(),
             },
         )
         .unwrap()
@@ -862,6 +908,60 @@ mod tests {
         assert_eq!(json["mission"]["contract"], "mission.v1");
         assert_eq!(json["mission"]["capture_speed"], 11.5);
         assert_eq!(json["contract"], "mission.v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trace_and_conformance_omit_keys_when_none() {
+        let rec = minimal_record(None, None, None, None);
+        let json = serde_json::to_value(&rec).unwrap();
+        assert!(json.get("decision_trace").is_none());
+        assert!(json.get("conformance").is_none());
+    }
+
+    #[test]
+    fn telemetry_schema_is_v2() {
+        assert_eq!(TELEMETRY_SCHEMA, "rl_agent.telemetry.v2");
+    }
+
+    #[test]
+    fn manifest_writes_feature_names() {
+        use crate::contracts::MissionSummary;
+        let dir =
+            std::env::temp_dir().join(format!("rl_agent_manifest_fn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tcfg = TrainerConfig::default();
+        let ncfg = NetConfig {
+            obs_dim: 19,
+            ..Default::default()
+        };
+        let spec = AlgoSpec::from_id("ppo").unwrap();
+        let mut w = TelemetryWriter::start(
+            &TelemetryConfig {
+                run_root: dir.to_string_lossy().into(),
+                name: Some("fn".into()),
+            },
+            &RunMeta {
+                algo: "ppo",
+                backend: "cpu",
+                tcfg: &tcfg,
+                ncfg: &ncfg,
+                spec: &spec,
+                mission: None,
+                reward_profile: None,
+                specialization: None,
+                contract: "avionics",
+                expert: None,
+                feature_names: vec!["a".into(), "b".into()],
+            },
+        )
+        .unwrap()
+        .unwrap();
+        w.finish().unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(w.run_dir().join("run.json")).unwrap())
+                .unwrap();
+        assert_eq!(json["feature_names"], serde_json::json!(["a", "b"]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

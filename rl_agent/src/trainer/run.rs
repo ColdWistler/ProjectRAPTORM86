@@ -295,6 +295,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         specialization,
         contract,
         expert,
+        feature_names: crate::contracts::feature_names_for(ncfg.obs_dim),
     };
     let mut tele = TelemetryWriter::start(telemetry, &meta)?;
     if let Some(w) = tele.as_ref() {
@@ -684,6 +685,8 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                 mission_returns,
                 mission_successes,
                 mean_phase_steps,
+                decision_trace: None,
+                conformance: None,
             })?;
         }
 
