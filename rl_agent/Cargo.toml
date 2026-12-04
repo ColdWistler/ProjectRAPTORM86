@@ -3,6 +3,9 @@ name = "rl_agent"
 version.workspace = true
 edition.workspace = true
 
+[features]
+explain = []
+
 [dependencies]
 flight_core = { path = "../flight_core" }
 burn = { version = "0.21.0", features = [

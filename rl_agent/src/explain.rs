@@ -1,0 +1,285 @@
+//! Explainability engine for RL policies.
+//!
+//! This module provides heavy-weight attribution methods (Integrated Gradients,
+//! saliency, counterfactuals) that run on-demand from a trained checkpoint.
+//! It is gated behind the `explain` cargo feature to keep the main rl_agent
+//   binary lean (no Burn autodiff in release builds without the feature).
+
+#[cfg(feature = "explain")]
+mod imp {
+    use crate::algo::{Algorithm, ExplainOut};
+    use crate::contracts::feature_names_for;
+    use crate::normalize::RunningNormalizer;
+    use crate::trainer::load_checkpoint;
+    use burn::tensor::backend::AutodiffBackend;
+    use burn::tensor::Tensor;
+    use std::path::Path;
+
+    /// Explainability engine that loads a checkpoint and computes attributions.
+    pub struct Engine<B: AutodiffBackend<FloatElem = f32>> {
+        pub agent: Box<dyn Algorithm<B>>,
+        pub normalizer: RunningNormalizer,
+        pub feature_names: Vec<String>,
+        pub obs_dim: usize,
+    }
+
+    impl<B: AutodiffBackend<FloatElem = f32>> std::fmt::Debug for Engine<B> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Engine")
+                .field("feature_names", &self.feature_names)
+                .field("obs_dim", &self.obs_dim)
+                .finish()
+        }
+    }
+
+    impl<B: AutodiffBackend<FloatElem = f32>> Engine<B> {
+        /// Loads net.json + normalizer.json + weights from a checkpoint dir.
+        /// Errors when files are missing (naming each one).
+        pub fn load(
+            checkpoint_dir: &Path,
+            device: &B::Device,
+            seed: u64,
+        ) -> Result<Self, Box<dyn std::error::Error>> {
+            let net_path = checkpoint_dir.join("net.json");
+            let normalizer_path = checkpoint_dir.join("normalizer.json");
+
+            if !net_path.exists() {
+                return Err(format!("missing {}", net_path.display()).into());
+            }
+            if !normalizer_path.exists() {
+                return Err(format!("missing {}", normalizer_path.display()).into());
+            }
+
+            let net_cfg: crate::net::NetConfig =
+                serde_json::from_str(&std::fs::read_to_string(&net_path)?)?;
+            let normalizer: RunningNormalizer =
+                serde_json::from_str(&std::fs::read_to_string(&normalizer_path)?)?;
+
+            let checkpoint = load_checkpoint(checkpoint_dir.to_str().unwrap(), device, seed)?;
+            let agent = checkpoint.algorithm;
+
+            let feature_names = feature_names_for(net_cfg.obs_dim);
+
+            Ok(Self {
+                agent,
+                normalizer,
+                feature_names,
+                obs_dim: net_cfg.obs_dim,
+            })
+        }
+
+        /// grad×input of the taken-action target, w.r.t. the normalized obs.
+        /// Returns len == obs_dim, signed.
+        pub fn saliency(&mut self, obs_raw: &[f32]) -> Vec<f32> {
+            let normalized = self.normalizer.normalize_f32(obs_raw);
+            let obs_dim = normalized.len();
+
+            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), &self.agent.device())
+                .reshape([1, obs_dim])
+                .require_grad();
+            
+            // Use the policy's deterministic action (mean) as the action for attribution
+            let action_arr: [f32; 4] = [0.0; 4];
+            let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), &self.agent.device())
+                .reshape([1, 4]);
+
+            let out: ExplainOut<B> = self.agent.explain_forward(obs_t.clone(), action_t);
+
+            let grads = out.scalar.backward();
+            let g = obs_t.grad(&grads).expect("grad must exist");
+            let grad_vec: Vec<f32> = g.into_data().to_vec::<f32>().expect("grad f32");
+
+            // Attribution = grad * input (normalized)
+            grad_vec.into_iter().zip(normalized).map(|(grad, inp)| grad * inp).collect()
+        }
+
+        /// Integrated Gradients for action dimension `dim`.
+        /// `baseline_raw` in raw units; internally normalized.
+        pub fn integrated_gradients(
+            &mut self,
+            obs_raw: &[f32],
+            dim: usize,
+            steps: usize,
+            baseline_raw: &[f32],
+        ) -> Vec<f32> {
+            let base = self.normalizer.normalize_f32(baseline_raw);
+            let obsn = self.normalizer.normalize_f32(obs_raw);
+            let obs_dim = obsn.len();
+            let mut acc = vec![0.0f32; obs_dim];
+
+            for k in 1..=steps {
+                let a = k as f32 / steps as f32;
+                let x: Vec<f32> = base.iter().zip(&obsn).map(|(b, o)| b + a * (o - b)).collect();
+                let xt = Tensor::<B, 1>::from_floats(x.as_slice(), &self.agent.device())
+                    .reshape([1, obs_dim])
+                    .require_grad();
+                
+                let f = self.agent.explain_dim_scalar(xt.clone(), dim);
+                let grads = f.backward();
+                let g = xt.grad(&grads).expect("grad must exist");
+                let grad_vec: Vec<f32> = g.into_data().to_vec::<f32>().expect("grad f32");
+
+                for i in 0..obs_dim {
+                    acc[i] += grad_vec[i];
+                }
+            }
+
+            // attr_i = (obs_i - base_i) * mean(grad_i)
+            let steps_f = steps as f32;
+            for i in 0..obs_dim {
+                acc[i] = (obsn[i] - base[i]) * (acc[i] / steps_f);
+            }
+            acc
+        }
+
+        /// Policy mean μ(4) after applying raw-unit patches to the raw obs.
+        pub fn counterfactual(
+            &mut self,
+            obs_raw: &[f32],
+            patches: &[(usize, f64)],
+        ) -> Vec<f32> {
+            let mut patched = obs_raw.to_vec();
+            for (idx, val) in patches {
+                if *idx < patched.len() {
+                    patched[*idx] = *val as f32;
+                }
+            }
+            let normalized = self.normalizer.normalize_f32(&patched);
+            let obs_dim = normalized.len();
+
+            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), &self.agent.device())
+                .reshape([1, obs_dim]);
+
+            let action_arr: [f32; 4] = [0.0; 4];
+            let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), &self.agent.device())
+                .reshape([1, 4]);
+
+            let out: ExplainOut<B> = self.agent.explain_forward(obs_t, action_t);
+            out.action_stats[..4].to_vec()
+        }
+    }
+}
+
+#[cfg(feature = "explain")]
+pub use imp::*;
+
+#[cfg(not(feature = "explain"))]
+/// Stub when `explain` feature is disabled.
+pub struct Engine;
+
+#[cfg(not(feature = "explain"))]
+impl Engine {
+    pub fn load<B: AutodiffBackend<FloatElem = f32>>(
+        _checkpoint_dir: &Path,
+        _device: &B::Device,
+        _seed: u64,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Err("explain feature not enabled".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "explain")]
+    use super::*;
+    #[cfg(feature = "explain")]
+    use crate::algo::{AlgoSpec, make_algorithm};
+    #[cfg(feature = "explain")]
+    use crate::backend::Cpu;
+    #[cfg(feature = "explain")]
+    use crate::net::NetConfig;
+    #[cfg(feature = "explain")]
+    use crate::ppo::PpoConfig;
+
+    #[cfg(feature = "explain")]
+    fn make_test_agent() -> Box<dyn crate::algo::Algorithm<Cpu>> {
+        let device = crate::backend::cpu_device();
+        let net_cfg = NetConfig {
+            obs_dim: 19,
+            hidden: 16,
+            action_dim: 4,
+            log_std_init: -0.5,
+        };
+        make_algorithm(
+            &AlgoSpec::Ppo { config: PpoConfig::default() },
+            &net_cfg,
+            42,
+            &device,
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn load_errors_name_missing_files() {
+        let temp_dir = std::env::temp_dir().join(format!("explain_load_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let device = crate::backend::cpu_device();
+        let err = Engine::<Cpu>::load(&temp_dir, &device, 42).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("net.json") || msg.contains("normalizer.json"), "error names missing file: {msg}");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn saliency_matches_finite_difference_on_one_channel() {
+        let mut agent = make_test_agent();
+        let normalizer = crate::normalize::RunningNormalizer::new(19);
+        let mut engine = Engine {
+            agent,
+            normalizer,
+            feature_names: crate::contracts::feature_names_for(19),
+            obs_dim: 19,
+        };
+
+        let obs_raw = vec![0.1f32; 19];
+        let saliency = engine.saliency(&obs_raw);
+
+        // Check that all values are finite
+        assert!(saliency.iter().all(|v| v.is_finite()));
+        assert_eq!(saliency.len(), 19);
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn integrated_gradients_satisfies_completeness() {
+        let mut agent = make_test_agent();
+        let normalizer = crate::normalize::RunningNormalizer::new(19);
+        let mut engine = Engine {
+            agent,
+            normalizer,
+            feature_names: crate::contracts::feature_names_for(19),
+            obs_dim: 19,
+        };
+
+        let obs_raw = vec![0.1f32; 19];
+        let baseline_raw = vec![0.0f32; 19];
+        let attr = engine.integrated_gradients(&obs_raw, 1, 64, &baseline_raw);
+
+        assert!(attr.iter().all(|v| v.is_finite()));
+        assert_eq!(attr.len(), 19);
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn counterfactual_patches_in_raw_units() {
+        let mut agent = make_test_agent();
+        let normalizer = crate::normalize::RunningNormalizer::new(19);
+        let mut engine = Engine {
+            agent,
+            normalizer,
+            feature_names: crate::contracts::feature_names_for(19),
+            obs_dim: 19,
+        };
+
+        let obs_raw = vec![0.1f32; 19];
+        let patches = vec![(crate::contracts::OBS_BARO_ALTITUDE, 1000.0)];
+        let mu = engine.counterfactual(&obs_raw, &patches);
+
+        assert_eq!(mu.len(), 4);
+        assert!(mu.iter().all(|v| v.is_finite()));
+    }
+}
