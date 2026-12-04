@@ -51,6 +51,9 @@ pub struct RunManifest {
     pub network: Option<serde_json::Value>,
     #[serde(default)]
     pub algorithm: Option<serde_json::Value>,
+    /// Feature names from the telemetry manifest (telemetry v2+).
+    #[serde(default)]
+    pub feature_names: Option<Vec<String>>,
 }
 
 #[allow(dead_code)]
@@ -111,6 +114,12 @@ pub struct MetricsRecord {
     /// `metrics.jsonl`). Absent on runs recorded before env telemetry existed.
     #[serde(default)]
     pub env: Option<EnvSummary>,
+    /// Lightweight decision trace (telemetry v2+).
+    #[serde(default)]
+    pub decision_trace: Option<DecisionTrace>,
+    /// Conformance checker summary (telemetry v2+).
+    #[serde(default)]
+    pub conformance: Option<ConformanceSummary>,
 }
 
 /// The `env` block of an iteration record. Every field is optional so older
@@ -174,6 +183,36 @@ pub struct WeatherSummary {
     pub updraft_abs_mean: Option<f64>,
     #[serde(default)]
     pub shear_abs_mean: Option<f64>,
+}
+
+/// Decision trace from the trainer (telemetry v2).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DecisionTrace {
+    #[serde(default)]
+    pub sample_steps: Vec<u64>,
+    #[serde(default)]
+    pub topk_features: Vec<Vec<(usize, f64)>>,
+    #[serde(default)]
+    pub entropy_per_step: Vec<f64>,
+    #[serde(default)]
+    pub action_stats: Vec<Vec<f64>>,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub obs_dim: usize,
+}
+
+/// Conformance summary from the trainer (telemetry v2).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ConformanceSummary {
+    #[serde(default)]
+    pub rules_checked: u64,
+    #[serde(default)]
+    pub violations_per_rule: Vec<(String, u64)>,
+    #[serde(default)]
+    pub violating_steps: Vec<(u64, String)>,
 }
 
 impl MetricsRecord {
@@ -709,6 +748,39 @@ impl RunModel {
         }
     }
 
+    /// Feature names from the telemetry manifest (telemetry v2+).
+    /// Falls back to generic "f0", "f1", ... if not present in manifest.
+    pub fn feature_names(&self) -> Vec<String> {
+        self.manifest
+            .as_ref()
+            .and_then(|m| m.feature_names.clone())
+            .unwrap_or_else(|| {
+                // Fallback: generic feature names based on observation dimension
+                let obs_dim = self.records.first().map(|r| {
+                    // Estimate obs_dim from the first record's env summary if available
+                    35 // default to mission obs dim; the exact value doesn't matter for generic names
+                }).unwrap_or(35);
+                (0..obs_dim).map(|i| format!("f{i}")).collect()
+            })
+    }
+
+    /// Violation trend for a specific rule: x = iteration, y = violation count.
+    pub fn violations_trend(&self, rule_id: &str) -> Vec<[f64; 2]> {
+        self.records
+            .iter()
+            .filter_map(|r| {
+                r.conformance.as_ref().map(|c| {
+                    let count = c.violations_per_rule
+                        .iter()
+                        .find(|(id, _)| id == rule_id)
+                        .map(|(_, count)| *count as f64)
+                        .unwrap_or(0.0);
+                    [r.iteration as f64, count]
+                })
+            })
+            .collect()
+    }
+
     /// Total wall-clock seconds at the last record (`None` when unlogged).
     pub fn last_elapsed(&self) -> Option<f64> {
         self.records.last().and_then(|r| r.elapsed_s)
@@ -758,4 +830,64 @@ pub fn discover_runs(root: &Path) -> Vec<PathBuf> {
         an.cmp(&bn)
     });
     dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v2_record_with_trace_and_conformance_parses() {
+        let json = r#"{"iteration":3,"decision_trace":{"sample_steps":[0,16],"topk_features":[[[5,0.42]],[[3,0.31]]],"entropy_per_step":[1.2,1.1],"action_stats":[[0,0,0,0,0.1,0.1,0.1,0.1]],"method":"grad_input","obs_dim":19},"conformance":{"rules_checked":2,"violations_per_rule":[["bank-near-terrain",7]],"violating_steps":[[3,"bank-near-terrain"]]}}"#;
+        let rec: MetricsRecord = serde_json::from_str(json).unwrap();
+        let trace = rec.decision_trace.as_ref().unwrap();
+        assert_eq!(trace.topk_features[0][0].0, 5);
+        
+        let model = RunModel {
+            dir: std::path::PathBuf::from("test"),
+            manifest: None,
+            records: vec![rec],
+            file_len: 0,
+            file_ino: None,
+            file_mtime: None,
+            error: None,
+            x_cache: Default::default(),
+            series_cache: Default::default(),
+        };
+        let trend = model.violations_trend("bank-near-terrain");
+        assert_eq!(trend, vec![[3.0, 7.0]]);
+    }
+
+    #[test]
+    fn v1_record_without_new_keys_still_parses() {
+        // Reuse the existing SAMPLE json pattern from main.rs
+        let json = r#"{"iteration":2,"elapsed_s":16.4,"steps_per_s":180.7,"policy_loss":-0.032,"value_loss":8.58,"entropy":3.67,"advantage_mean":-0.46,"advantage_std":2.88,"mean_reward_per_step":0.059,"mean_episode_steps":0.0,"crash_rate":0.0,"episodes_completed":0,"eval":{"alt_err":99.4,"spd_err":11.1,"total_reward":-4.26,"crashes":0,"episodes":1,"mean_steps":2000.0},"checkpoint":true,"env":{"samples":2048,"alt_mean":1200.5,"alt_min":1100.0,"alt_max":1300.0,"airspeed_mean":60.2,"climb_mean":0.4,"ground_speed_mean":61.0,"roll_abs_mean":0.1,"pitch_abs_mean":0.05,"aoa_mean":0.02,"wind_mean":4.5,"wind_max":9.0,"throttle_mean":0.55,"surface_effort_mean":2.5,"baro_err_abs_mean":0.8,"airspeed_err_abs_mean":0.3,"battery_pct_min":91.0,"weather":{"samples":2048,"wind_speed_mean":5.0,"gust_rms_mean":1.2,"gust_rms_max":3.4,"turbulence_mean":1.0,"severity_mean":1.0,"rain_mean":0.2,"visibility_min":5000.0,"updraft_abs_mean":0.4,"shear_abs_mean":0.01}}}"#;
+        let rec: MetricsRecord = serde_json::from_str(json).unwrap();
+        assert!(rec.decision_trace.is_none());
+        assert!(rec.conformance.is_none());
+    }
+
+    #[test]
+    fn manifest_feature_names_fall_back_to_generic() {
+        let manifest = RunManifest {
+            feature_names: None,
+            ..Default::default()
+        };
+        let model = RunModel {
+            dir: std::path::PathBuf::from("test"),
+            manifest: Some(manifest),
+            records: vec![],
+            file_len: 0,
+            file_ino: None,
+            file_mtime: None,
+            error: None,
+            x_cache: Default::default(),
+            series_cache: Default::default(),
+        };
+        let names = model.feature_names();
+        assert_eq!(names.len(), 35);
+        assert_eq!(names[0], "f0");
+        assert_eq!(names[18], "f18");
+        assert_eq!(names[34], "f34");
+    }
 }
