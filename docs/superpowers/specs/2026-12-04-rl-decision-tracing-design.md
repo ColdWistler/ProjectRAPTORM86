@@ -1,0 +1,237 @@
+# RL Decision Tracing & Explainability — Design Spec (Rev 2)
+
+**Project:** ProjectRAPTORM86
+**Date:** 2026-12-04
+**Status:** Draft — awaiting approval
+**Rev 2 changes:** obs sidecar added (frames.bin has no observations); attribution engine moved to `rl_agent` behind a feature flag; conformance checker replaces "extracted rules only" as the guidelines feature; effort re-scoped honestly; retroactive claim corrected.
+
+---
+
+## 1. Intent & Why
+
+The RL trainer produces policies that fly aircraft, but there is no visibility into **why** a policy chose an action, and no way to check whether it **obeys the rules we care about**. This design adds:
+
+1. **Decision traces** — lightweight per-iteration attribution in telemetry (live), heavy attribution (IG/SHAP) computed from checkpoints on demand.
+2. **A conformance checker** — guidelines authored in TOML ("never bank >30° below 100 m AGL"), evaluated per step, live in the trainer *and* retroactively in the dashboard for **every existing run** (needs no new data — frames.bin already has the flight state).
+3. **An Explain tab in rl_dash** — rationale panels, attribution heatmaps, violation timelines, narratives, exportable reports.
+
+Use cases: debug failures ("why did it stall at step 1,247?"), validate learning ("does throttle use airspeed_indicated or true airspeed?"), safety audit ("does the policy ever violate the terrain rule?"), communication (reports for reviewers/handoffs).
+
+---
+
+## 2. Goals, Non-Goals, Anti-Goals
+
+### Goals
+- **G1**: Trainer emits a lightweight `DecisionTrace` per iteration (top-k salient features via gradient×input, entropy, action distribution stats) — <1% rollout overhead, opt-out via config.
+- **G2**: Trainer records the **normalized observation vector** it fed the policy into an `obs.bin` sidecar (same writer thread, same ring/head pattern), enabling exact retroactive heavy attribution for runs recorded after this ships.
+- **G3**: Conformance checker: TOML rules over frame metrics, evaluated per step; violations summarized in telemetry and renderable as overlays/timelines. Works **retroactively on all existing runs** (frames.bin suffices).
+- **G4**: Explain tab: Quick Rationale (instant), Attribution Heatmap (IG, per action dim), Counterfactual explorer, Violations panel, Episode narrative.
+- **G5**: Export Markdown/HTML decision-audit reports (episode or run scope). PDF deferred to post-v1.
+- **G6**: Backward-compatible: telemetry v2 fields optional; old runs parse everywhere; no schema break for the Godot panel.
+
+### Non-Goals
+- NG1: Real-time SHAP during training. NG2: causal/interventional explanations. NG3: LLM narratives (templates only). NG4: policy distillation. NG5: exact heavy attribution for runs recorded **before** this feature ships (approximations only — see §5.2 caveat).
+
+### Anti-Goals
+- AG1: No per-step heavy data in `metrics.jsonl`. AG2: No breakage of existing consumers (rl_dash model, Godot panel). AG3: No Burn dependency added to `rl_dash` — attribution lives in `rl_agent`. AG4: `frames.bin` v2 layout stays frozen (obs goes to a sidecar; stream manifest bumps to v3).
+
+---
+
+## 3. Constraints (verified against the codebase)
+
+| Constraint | Impact |
+|---|---|
+| Rollout hot path: 2048 steps/iter | Trainer trace: ≤5 extra forward+backward passes per iteration on the autodiff model; conformance eval is pure comparisons (free) |
+| `frames.bin` v2 has **no observation vector** (41 fields, 160 B, capped ≤256 B by compile-time assert) | Observations must go to a sidecar; exact retroactive attribution is only possible for post-feature runs |
+| `rl_dash` deps: eframe/egui/egui_plot/serde/sysinfo — **no Burn** | Attribution engine lives in `rl_agent` (already owns Burn, model types, checkpoint + normalizer loading); `rl_dash` gains a workspace dependency on `rl_agent` |
+| Checkpoint format: `net.json` + `normalizer.json` + weight bins | Reused as-is by the explain engine; no new artifacts |
+| Stream contract: `stream.json` manifest with field offsets | Bump to `rl_agent.stream.v3` adding obs sidecar fields |
+| Actions: 4-D tanh-space (roll, pitch, yaw-rate, throttle) | Attribution is per action dimension; per-algo target functions pinned in §5.4 |
+
+---
+
+## 4. Approaches Considered
+
+| Approach | Verdict |
+|---|---|
+| **A: Telemetry-first + obs sidecar (chosen)** | Live rationale, exact retroactive attribution going forward, one telemetry stream, tiny trainer cost |
+| B: Dashboard-only compute | Rejected: no obs stored anywhere → cannot reconstruct policy inputs; would force env re-simulation |
+| C: Sidecar decisions.jsonl | Rejected: second write path; the single `metrics.jsonl` + sidecars pattern is simpler |
+
+---
+
+## 5. Design
+
+### 5.1 Telemetry v2 — `rl_agent.telemetry.v2`
+
+`IterationRecord` gains two optional fields (pattern matches the mission fields: `Option` + `skip_serializing_if` so avionics/old consumers are byte-identical when unused):
+
+```rust
+pub decision_trace: Option<DecisionTrace>,
+pub conformance: Option<ConformanceSummary>,
+
+#[derive(Serialize, Deserialize)]
+pub struct DecisionTrace {
+    pub sample_steps: Vec<u32>,                 // e.g. [0, 512, 1024, 1536, 2047]
+    pub topk_features: Vec<Vec<(usize, f32)>>,  // per sampled step: (feature_idx, |grad×input|), sorted desc
+    pub entropy_per_step: Vec<f32>,
+    pub action_stats: Vec<Vec<f32>>,            // per sampled step: Gaussian [μ(4), σ(4)] or D3QN logits
+    pub method: &'static str,                   // "grad_input"
+    pub obs_dim: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ConformanceSummary {
+    pub rules_checked: u32,
+    pub violations_per_rule: Vec<(String, u32)>, // rule_id → violations this rollout
+    pub violating_steps: Vec<u32>,               // sampled offending steps (capped, e.g. first 64)
+}
+```
+
+`run.json` manifest gains `feature_names: Vec<String>` (written **once per run**, from name tables in `contracts.rs` — avionics 19 + mission 16; NOT duplicated per iteration). Schema const bumps to `rl_agent.telemetry.v2`.
+
+### 5.2 Observation Sidecar — `rl_agent.stream.v3`
+
+Same writer thread, same bounded-channel pattern as frames:
+
+- `obs.bin` — ring, same `RING_SLOTS` count, stride = `obs_dim × 4` bytes, holding the **post-normalization observation actually fed to the policy** at each streamed step.
+- Per-episode replay: `episodes/ep_<n>.obs.f32` alongside the existing `ep_<n>.f32`, same frame count/order.
+- `stream.json` (v3) gains: `obs_dim`, `obs_bytes_per_frame`, `obs_ring_slots`. Readers without obs support ignore it; readers validate strides before use.
+- **Honest caveat:** exact retroactive heavy attribution requires `obs.bin`; runs recorded before this feature have no stored obs → the Explain tab shows Quick Rationale + conformance only, and offers env re-simulation as a future option (deterministic env + recorded actions in frames make replay feasible, but it is explicitly out of scope for v1).
+
+### 5.3 Trainer-Side Lightweight Trace + Conformance
+
+New `rl_agent/src/tracer.rs`:
+
+- **Trace**: after each rollout, run ≤5 sampled steps through a cloned autodiff model: forward → scalar target (per-algo, §5.4) → backward → `grad × obs` → top-k. ~0.25% overhead, batched on GPU.
+- **Conformance**: `guidelines.toml` (repo default + user overrides) parsed at startup; evaluated per step in the rollout loop — comparisons only, effectively free. Violations accumulate into `ConformanceSummary` per iteration.
+- Config in `TrainerConfig`: `decision_trace: DecisionTraceConfig { enabled, sample_steps: 5, top_k: 5 }`, `guidelines_path: Option<String>`.
+- Rule grammar (TOML):
+
+```toml
+[[rule]]
+id = "bank-near-terrain"
+severity = "critical"                # info | warning | critical
+description = "No steep bank below 100 m AGL"
+[rule.condition]
+all = [                              # all = AND, any = OR
+  { metric = "agl",   op = "<",   value = 100.0 },
+  { metric = "roll",  op = "abs>", value = 0.5236 },
+]
+```
+
+Metrics resolve against Frame fields (`roll`, `pitch`, `agl`, `altitude`, `airspeed`, `g_load`, `throttle`, `phase`, …) — an explicit whitelist so rules are honest about what they can see. Unknown metric = config error at startup, not silent skip.
+
+### 5.4 Attribution Engine — `rl_agent/src/explain/` (feature flag `explain`)
+
+Gated behind `[features] explain = []` so trainer-only builds stay lean. rl_dash builds with the flag via its workspace dependency.
+
+Per-algo scalar target `F_i(obs)` (pinned):
+
+| Algo | F(obs) attributed |
+|---|---|
+| PPO / A2C (Gaussian) | μ_i(obs) — policy mean per action dim (4 backward passes, batched) |
+| SAC / TD3 | deterministic policy mean μ_i(obs) |
+| D3QN | Q(s, argmax_a Q(s,a)) |
+
+Methods (all Burn CPU ndarray inside rl_agent):
+
+- **Gradient×Input** — single backward; powers live tooltips and the trainer trace.
+- **Integrated Gradients** (default for heatmap): 20–50 steps, baseline = mean normalized obs sampled from the run's `obs.bin`; per action dim.
+- **KernelSHAP** (post-v1, export-grade): 200 stratified background obs, ≤2048 evaluations.
+
+API sketch: `explain::Engine::load(run_dir) -> Result<Engine>` (checkpoint + normalizer + feature names), `Engine::ig(obs, action_dim, steps) -> Vec<f32>`, `Engine::saliency(...)`, `Engine::counterfactual(obs, patches) -> ActionStats`. **Caveat stated honestly:** the normalizer evolves during training; `obs.bin` stores post-normalization vectors, so stored obs are exact inputs regardless; for counterfactual patches the engine uses the final normalizer stats (documented approximation).
+
+### 5.5 rl_dash Explain Tab (v1 scope)
+
+New module `rl_dash/src/explain/` (UI + background job plumbing only; math delegated to `rl_agent::explain`):
+
+- **Quick Rationale** — from `metrics.jsonl` decision_trace; instant, no checkpoint load.
+- **Attribution Heatmap** — obs × action-dim grid (IG), Compute button runs the engine on a background thread.
+- **Counterfactual** — preset patches (zero wind, zero AoA, nominal) + custom channel edits → before/after action stats.
+- **Violations** — per-rule counts over iterations (chartable trend), offending steps list → jump into the 3D Flight tab at that frame; Flight tab gains a violation overlay (color frames by rule severity).
+- **Narrative + Export** — episode/run Markdown or HTML (§5.6).
+
+### 5.6 Narrative & Export (post-attribution)
+
+Template-based: Overview (duration, outcome, phases) · Key Decision Points (top-5 by |attribution| × |reward delta|, with top-3 drivers) · Rule conformance (violations + most-obeyed rules) · Anomalies (entropy spikes, extreme actions). Exporters: Markdown (tables) and standalone HTML (embedded charts, no JS deps beyond inline SVG) in v1; PDF (`printpdf` + `plotters`) post-v1.
+
+### 5.7 Surrogate Rule Extraction (post-v1)
+
+Minimal CART (no `linfa`): shallow tree per action dim over stored obs/actions; rules shown with support/purity; complements the conformance checker ("what it does" vs "what it must do").
+
+---
+
+## 6. Implementation Phases (revised, honest)
+
+| Phase | Scope | Est. |
+|---|---|---|
+| 0 | Telemetry v2: DecisionTrace + ConformanceSummary + manifest feature_names + name tables in contracts.rs | 1–2 d |
+| 1 | Stream v3: obs.bin sidecar + per-episode obs files + manifest fields | 1–2 d |
+| 2 | Trainer: tracer.rs (grad×input, per-algo targets), conformance evaluator, config, tests | 2–3 d |
+| 3 | rl_agent `explain` feature: checkpoint/normalizer load, Engine, IG, saliency, counterfactual | 3–4 d |
+| 4 | rl_dash Explain tab v1: Quick Rationale, heatmap, counterfactual, violations panel + Flight overlay | 3–4 d |
+| 5 | Narrative + Markdown/HTML export | 2–3 d |
+| 6 | Post-v1: KernelSHAP, CART rules, PDF export, env re-simulation for legacy runs | open |
+
+**v1 = Phases 0–5: ~12–18 working days.** Full design including post-v1 items: ~3.5–5 weeks. Phases 3–5 parallelize after 0–2 land.
+
+---
+
+## 7. Open Questions (defaulted; override anytime)
+
+Q1 feature names: static from contracts.rs in run.json ✓ · Q2 IG baseline: mean obs from obs.bin ✓ · Q3 SHAP background: 200 (post-v1) ✓ · Q4 CART: minimal hand-rolled (post-v1) ✓ · Q5 PDF: printpdf, post-v1 ✓ · Q6 counterfactual: presets + custom ✓ · Q7 Flight-tab saliency: precompute per loaded episode ✓ · **Q8 guideline metrics: Frame-field whitelist (agl, roll, pitch, airspeed, throttle, g_load, phase, …)** ✓
+
+---
+
+## 8. Risks & Mitigations
+
+| Risk | Mitigation |
+|---|---|
+| IG interactivity on CPU | Cache per episode; 20-step default; saliency fallback; background thread |
+| Normalizer drift vs stored obs | Non-issue for stored obs (already normalized); documented approximation for counterfactual patches |
+| Schema break for external consumers | v2 fields optional + skip_serializing_if; stream.json v3 with stride validation; CHANGELOG entry |
+| Spurious conformance rules / crashes from bad TOML | Strict parse (fail at startup), metric whitelist, violation caps |
+| Surrogate rules overfit noise (post-v1) | Min support 1%, purity >0.7, display confidence |
+| rl_dash binary size from rl_agent dep | Feature-flagged; only `explain` API pulled in |
+
+---
+
+## 9. Success Criteria
+
+- [ ] New training runs emit v2 `decision_trace` (+ `conformance` when guidelines enabled) with <1% overhead
+- [ ] `obs.bin` + per-episode obs files stream for new runs; old runs unaffected
+- [ ] Explain tab: Quick Rationale instant; IG heatmap <5 s for 20 steps × 35 obs × 4 actions on CPU
+- [ ] Conformance checker flags seeded violations in a test run at 100% recall, 0 false positives
+- [ ] Guidelines work retroactively on existing runs (frames-only path)
+- [ ] Markdown/HTML export opens cleanly in GitHub/VS Code
+- [ ] `cargo test --workspace` green; new tests cover tracer, evaluator, IG correctness (finite-difference check), Explain rendering
+
+---
+
+## 10. File Map
+
+```
+rl_agent/
+├── src/
+│   ├── telemetry.rs        # + DecisionTrace, ConformanceSummary, schema v2
+│   ├── tracer.rs           # NEW: grad×input sampler + conformance evaluator
+│   ├── stream.rs           # stream v3: obs sidecar, manifest fields
+│   ├── explain/            # NEW, feature "explain"
+│   │   ├── mod.rs          #   Engine::load / ig / saliency / counterfactual
+│   │   ├── ig.rs           #   Integrated Gradients
+│   │   └── shap.rs         #   (post-v1) KernelSHAP
+│   ├── guidelines.rs       # NEW: TOML parse/validate, metric whitelist
+│   └── contracts.rs        # + feature name tables
+├── guidelines/default.toml # NEW: starter rule set
+
+rl_dash/
+├── src/
+│   ├── model.rs            # + parse decision_trace / conformance / feature_names
+│   ├── explain/            # NEW: tab UI, background jobs, narrative, export
+│   └── main.rs             # + tab wiring; Cargo.toml + rl_agent dep (features.explain)
+```
+
+---
+
+**Next step:** approval → `writing-plans` skill for the implementation plan.
