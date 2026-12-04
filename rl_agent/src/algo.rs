@@ -283,6 +283,8 @@ pub trait Algorithm<B: AutodiffBackend> {
         obs: burn::tensor::Tensor<B, 2>,
         dim: usize,
     ) -> burn::tensor::Tensor<B, 1>;
+    /// The device this algorithm's tensors live on.
+    fn device(&self) -> &B::Device;
 }
 
 /// Build a boxed algorithm for a concrete backend — the algorithm registry.

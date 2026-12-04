@@ -9,6 +9,7 @@ use crate::net::NetConfig;
 use crate::normalize::RunningNormalizer;
 use crate::ppo::PpoConfig;
 use crate::telemetry::{EnvSummary, TelemetryConfig, WeatherSummary};
+use crate::tracer::TraceConfig;
 use crate::{ACTION_DIM, AVIONICS_OBS_DIM};
 use burn::tensor::backend::Backend;
 use flight_core::{MissionConfig, MissionPhase, MissionTermination, WeatherObservation};
@@ -40,6 +41,7 @@ fn trained() -> TrainingOutcome<Cpu> {
         eval_episodes: 1,
         eval_every: 1,
         checkpoint_dir: "checkpoints".to_string(),
+        decision_trace: TraceConfig::default(),
     };
     let ncfg = NetConfig {
         obs_dim: AVIONICS_OBS_DIM,
@@ -191,6 +193,7 @@ fn tiny_tcfg() -> TrainerConfig {
             .to_str()
             .unwrap()
             .to_string(),
+        decision_trace: TraceConfig::default(),
     }
 }
 
@@ -503,6 +506,7 @@ fn stop_command_ends_training_early() {
             .to_str()
             .unwrap()
             .to_string(),
+        decision_trace: TraceConfig::default(),
     };
     let ncfg = NetConfig {
         obs_dim: AVIONICS_OBS_DIM,
@@ -641,6 +645,7 @@ fn checkpoint_round_trip() {
             .to_str()
             .unwrap()
             .to_string(),
+        decision_trace: TraceConfig::default(),
     };
     let ncfg = NetConfig {
         obs_dim: AVIONICS_OBS_DIM,
@@ -701,6 +706,7 @@ fn loads_legacy_ppo_checkpoint_without_algo_json() {
         eval_episodes: 0,
         eval_every: 0,
         checkpoint_dir: dir.clone(),
+        decision_trace: TraceConfig::default(),
     };
     let ncfg = NetConfig {
         obs_dim: AVIONICS_OBS_DIM,

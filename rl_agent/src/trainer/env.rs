@@ -24,6 +24,7 @@ use crate::telemetry::{
     EnvSummary, EpisodeRecord, IterationRecord, RunMeta, TelemetryConfig, TelemetryWriter,
     WeatherSummary,
 };
+use crate::tracer::TraceConfig;
 use crate::{ACTION_DIM, AVIONICS_OBS_DIM};
 use burn::tensor::backend::AutodiffBackend;
 use flight_core::{
@@ -224,6 +225,9 @@ pub struct TrainerConfig {
     pub eval_every: usize,
     /// Directory for checkpoints.
     pub checkpoint_dir: String,
+    /// Decision tracing configuration (gradient×input attributions per iteration).
+    #[serde(default)]
+    pub decision_trace: TraceConfig,
 }
 
 impl Default for TrainerConfig {
@@ -242,6 +246,7 @@ impl Default for TrainerConfig {
             eval_episodes: 3,
             eval_every: 100,
             checkpoint_dir: "checkpoints".to_string(),
+            decision_trace: TraceConfig::default(),
         }
     }
 }

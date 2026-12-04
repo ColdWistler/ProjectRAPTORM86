@@ -743,6 +743,10 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for D3qnAgent<B> {
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.load_weights(dir, device)
     }
+
+    fn device(&self) -> &B::Device {
+        &self.device
+    }
 }
 
 #[cfg(test)]

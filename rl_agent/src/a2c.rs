@@ -296,6 +296,10 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for A2cAgent<B> {
             .load_file(dir.join("net"), &recorder, device)?;
         Ok(())
     }
+
+    fn device(&self) -> &B::Device {
+        &self.device
+    }
 }
 
 #[cfg(test)]
