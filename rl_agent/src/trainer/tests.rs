@@ -161,6 +161,7 @@ fn trained_with_observer(observer: &mut TrainObserver, tcfg: TrainerConfig) -> s
         &spec,
         &device,
         &config_path(),
+        None,
         observer,
     )
     .expect("run_with_observer should succeed");
@@ -580,6 +581,7 @@ fn stop_command_ends_training_early() {
         &spec,
         &device,
         &config_path(),
+        None,
         &mut obs,
     )
     .expect("stopped run still returns Ok")

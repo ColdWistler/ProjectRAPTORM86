@@ -21,6 +21,7 @@ use rl_agent::net::NetConfig;
 use rl_agent::policy::{ExpertCard, HeuristicPolicy, Policy, RlPolicy};
 use rl_agent::selector::{PhaseSelector, SelectorConfig};
 use rl_agent::telemetry::TelemetryConfig;
+use rl_agent::guidelines::load_guidelines;
 use rl_agent::trainer::{
     evaluate, load_checkpoint, run_mission, run_with_observer, AvionicsEnv, TrainObserver,
     TrainerConfig,
@@ -95,6 +96,7 @@ TELEMETRY (train mode):
   --run-dir DIR         root dir for per-run subdirectories      (default runs)
   --name LABEL          optional human label for this run        (default none)
                         (embedded in the run id, e.g. ..._ppo_seed42_smoke)
+  --guidelines PATH     TOML file with conformance rules         (default: guidelines/default.toml if exists)
 
 LIVE OBSERVATION (train mode):
   While training, the run directory is also a live observation surface. Frames
@@ -378,6 +380,20 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
         "train" => {
             let telemetry = build_telemetry_config(args)?;
             let mut observer = build_observer(args, &telemetry)?;
+            
+            // Load guidelines if provided
+            let guidelines = if let Some(path) = args.get("guidelines") {
+                Some(load_guidelines(std::path::Path::new(path))?)
+            } else {
+                // Default: try to load guidelines/default.toml if it exists
+                let default_path = std::path::Path::new("guidelines/default.toml");
+                if default_path.exists() {
+                    Some(load_guidelines(default_path)?)
+                } else {
+                    None
+                }
+            };
+            
             let outcome = if is_mission_mode(args) {
                 // Mission episodes use the mission's own step budget unless an
                 // explicit --env-max-steps overrides it. The avionics trainer
@@ -396,6 +412,7 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                     &mission_cfg,
                     &reward,
                     specialization,
+                    guidelines,
                     &mut observer,
                 )?
             } else {
@@ -406,6 +423,7 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                     &spec,
                     &device,
                     &config_path,
+                    guidelines,
                     &mut observer,
                 )?
             };

@@ -9,6 +9,8 @@ use crate::telemetry::{
     EnvSummary, EpisodeRecord, IterationRecord, RunMeta, TelemetryConfig, TelemetryWriter,
     WeatherSummary,
 };
+use crate::tracer::{trace_iteration, Sample, TraceConfig};
+use crate::guidelines::Guidelines;
 use crate::{ACTION_DIM, AVIONICS_OBS_DIM};
 use burn::tensor::backend::AutodiffBackend;
 use flight_core::FlightFrame;
@@ -44,6 +46,7 @@ pub fn run<B: AutodiffBackend<FloatElem = f32>>(
         spec,
         device,
         config_path,
+        None,
         &mut TrainObserver::disabled(),
     )
 }
@@ -60,11 +63,12 @@ pub fn run_with_observer<B: AutodiffBackend<FloatElem = f32>>(
     spec: &AlgoSpec,
     device: &B::Device,
     config_path: &str,
+    guidelines: Option<Guidelines>,
     obs: &mut TrainObserver,
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
     let mut env = AvionicsEnv::new(config_path, tcfg.env_dt, tcfg.env_max_steps)?;
     run_with_env(
-        tcfg, telemetry, ncfg, spec, device, None, &mut env, None, None, None, None, None, obs,
+        tcfg, telemetry, ncfg, spec, device, None, &mut env, None, None, None, None, None, guidelines, obs,
     )
 }
 
@@ -108,6 +112,7 @@ pub fn run_mission<B: AutodiffBackend<FloatElem = f32>>(
     mission_cfg: &flight_core::MissionConfig,
     reward: &crate::mission_env::RewardProfile,
     specialization: Option<&str>,
+    guidelines: Option<Guidelines>,
     obs: &mut TrainObserver,
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
     // `--env-dt` is a trainer flag, but mission physics reads the step size
@@ -202,6 +207,7 @@ pub fn run_mission<B: AutodiffBackend<FloatElem = f32>>(
         imitation.as_ref(),
         Some(reward),
         specialization,
+        guidelines,
         obs,
     )
 }
@@ -220,6 +226,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
     imitation: Option<&crate::imitate::ImitationBatch>,
     reward: Option<&crate::mission_env::RewardProfile>,
     specialization: Option<&str>,
+    guidelines: Option<Guidelines>,
     obs: &mut TrainObserver,
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
     assert!(tcfg.rollout_steps > 0, "rollout_steps must be > 0");
@@ -413,6 +420,14 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
 
         // ---- 1. Rollout ----
         let mut env_stats = EnvStats::default();
+        // Trace samples collected during rollout (for post-rollout attribution)
+        let mut trace_samples: Vec<Sample> = Vec::new();
+        // Conformance violations: (step, rule_id)
+        let mut violations: Vec<(u32, String)> = Vec::new();
+        // Per-rule violation counts
+        use std::collections::HashMap;
+        let mut violations_per_rule: HashMap<String, u32> = HashMap::new();
+        
         for step in 0..tcfg.rollout_steps {
             let obs_f32: Vec<f32> = obs_vec.iter().map(|&x| x as f32).collect();
             let norm = frozen.normalize_f32(&obs_f32);
@@ -429,38 +444,64 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
             if outcome.terminated {
                 reward += env.terminal_penalty();
             }
-            // Sample the true state once per step when either consumer needs
+            // Sample the true state once per step when any consumer needs
             // it. `env.step` has already run, so the frame reports the state
             // this action produced, and `action` is still ours to borrow — no
-            // clone, no extra allocation. The telemetry accumulators and the
-            // live ring get the same frame, so the two views can never disagree
-            // about what happened.
+            // clone, no extra allocation. The telemetry accumulators, the
+            // live ring, guidelines evaluator, and tracer all get the same frame,
+            // so the views can never disagree about what happened.
             //
             // `try_send` is non-blocking, so the streaming cost is one atomic
-            // increment in the common case, or one dropped frame when the
+            // increment in the common case, or a dropped frame when the
             // writer falls behind. Training throughput never waits on the GUI.
-            if streaming || telemetry_on {
+            let needs_frame = streaming || telemetry_on || guidelines.is_some() || tcfg.decision_trace.enabled;
+            if needs_frame {
                 if let Some(ff) = env.frame() {
                     if telemetry_on {
                         let wx = env.weather();
                         env_stats.observe(&ff, wx.as_ref());
                         episode_stats.observe(&ff, wx.as_ref());
                     }
-                    if streaming {
-                        let mut frame = crate::stream::Frame::from_flight(
-                            &ff,
-                            &action,
-                            reward as f32,
-                            it as u32,
-                            step as u32,
-                            episode_id,
-                            0, // worker_id: the rollout is serial today.
-                            outcome.terminated,
-                            outcome.truncated,
-                        );
-                        if let Some(ctx) = env.mission_context() {
-                            frame.apply_mission(&ctx);
+                    
+                    // Build the frame once for all consumers (streaming, guidelines, tracing)
+                    let mut frame = crate::stream::Frame::from_flight(
+                        &ff,
+                        &action,
+                        reward as f32,
+                        it as u32,
+                        step as u32,
+                        episode_id,
+                        0, // worker_id: the rollout is serial today.
+                        outcome.terminated,
+                        outcome.truncated,
+                    );
+                    if let Some(ctx) = env.mission_context() {
+                        frame.apply_mission(&ctx);
+                    }
+                    
+                    // Evaluate conformance guidelines
+                    if let Some(ref g) = guidelines {
+                        let violated = g.evaluate(&frame);
+                        for rule in violated {
+                            violations.push((step as u32, rule.id.clone()));
+                            *violations_per_rule.entry(rule.id.clone()).or_insert(0) += 1;
                         }
+                    }
+                    
+                    // Collect trace samples for decision tracing
+                    if tcfg.decision_trace.enabled {
+                        let stride = tcfg.rollout_steps / tcfg.decision_trace.sample_steps.max(1);
+                        let is_sample = step % stride == 0 || step == tcfg.rollout_steps - 1;
+                        if is_sample {
+                            trace_samples.push(Sample {
+                                step: step as u32,
+                                obs_raw: obs_f32.clone(),
+                                action: action.clone(),
+                            });
+                        }
+                    }
+                    
+                    if streaming {
                         obs.frames.push(frame);
                     }
                 }
@@ -664,6 +705,30 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                 } else {
                     (None, None, None, None)
                 };
+            
+            // ---- Post-rollout: decision trace and conformance ----
+            let decision_trace = if tcfg.decision_trace.enabled && !trace_samples.is_empty() {
+                Some(trace_iteration(agent.as_mut(), &frozen, &trace_samples, tcfg.decision_trace.top_k))
+            } else {
+                None
+            };
+            
+            let conformance = if let Some(ref g) = guidelines {
+                let rules_checked = g.rules.len() as u32;
+                let mut violations_per_rule_vec: Vec<(String, u32)> = violations_per_rule.into_iter().collect();
+                violations_per_rule_vec.sort_by(|a, b| b.1.cmp(&a.1)); // sort by count desc
+                // Cap violating_steps at 64
+                let mut violating_steps_vec = violations;
+                violating_steps_vec.truncate(64);
+                Some(crate::telemetry::ConformanceSummary {
+                    rules_checked,
+                    violations_per_rule: violations_per_rule_vec,
+                    violating_steps: violating_steps_vec,
+                })
+            } else {
+                None
+            };
+            
             w.record(&IterationRecord {
                 iteration: it,
                 elapsed_s: iter_elapsed,
@@ -685,8 +750,8 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                 mission_returns,
                 mission_successes,
                 mean_phase_steps,
-                decision_trace: None,
-                conformance: None,
+                decision_trace,
+                conformance,
             })?;
         }
 
