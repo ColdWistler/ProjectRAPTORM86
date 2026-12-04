@@ -25,6 +25,8 @@ pub(crate) struct DashApp {
     pub(crate) detail_tab: DetailTab,
     /// 3D flight-path viewport and its run/source selection.
     pub(crate) flight_tab: flight::FlightTab,
+    /// Explain tab — decision trace rationale, attribution heatmaps, counterfactuals, violations.
+    pub(crate) explain_tab: Option<crate::explain::ExplainTab>,
     /// Tab grouping mode and selected group (`None` = the All tab).
     pub(crate) group_mode: GroupMode,
     pub(crate) active_group: Option<String>,
@@ -101,6 +103,7 @@ impl DashApp {
             view: ViewMode::Main,
             detail_tab: DetailTab::Chart,
             flight_tab: flight::FlightTab::new(),
+            explain_tab: None,
             group_mode: GroupMode::Model,
             active_group: None,
             x_mode: XMode::Iteration,
@@ -472,6 +475,23 @@ impl DashApp {
         let runs = self.flight_runs();
         self.flight_tab.ui(ui, &runs);
     }
+
+    /// Explain tab — decision trace rationale, attribution heatmaps, counterfactuals, violations.
+    pub(crate) fn explain_panel(&mut self, ui: &mut egui::Ui) {
+        // Get the active run
+        let active_key = self.active_group.clone().unwrap_or_else(|| self.runs.keys().next().cloned().unwrap_or_default());
+        let run = self.runs.get(&active_key);
+        let run_dir = run.map(|r| r.dir.clone());
+        
+        if self.explain_tab.is_none() {
+            self.explain_tab = Some(crate::explain::ExplainTab::new());
+        }
+        
+        if let Some(explain_tab) = &mut self.explain_tab {
+            explain_tab.ui(ui, run, run_dir.as_deref(), &[]);
+            explain_tab.poll_results();
+        }
+    }
 }
 
 impl eframe::App for DashApp {
@@ -587,6 +607,7 @@ impl eframe::App for DashApp {
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Scatter, "Scatter");
                     ui.selectable_value(&mut self.detail_tab, DetailTab::System, "System");
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Flight, "3D Flight");
+                    ui.selectable_value(&mut self.detail_tab, DetailTab::Explain, "Explain");
                 });
                 ui.separator();
                 match self.detail_tab {
@@ -597,6 +618,7 @@ impl eframe::App for DashApp {
                     DetailTab::Scatter => self.scatter_panel(ui),
                     DetailTab::System => self.system_panel(ui),
                     DetailTab::Flight => self.flight_panel(ui),
+                    DetailTab::Explain => self.explain_panel(ui),
                 }
             }
         });

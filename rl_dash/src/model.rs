@@ -318,6 +318,7 @@ pub enum DetailTab {
     Scatter,
     System,
     Flight,
+    Explain,
 }
 
 /// How runs are grouped into the dashboard's tabs.
