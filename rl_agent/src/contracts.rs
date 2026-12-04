@@ -64,6 +64,67 @@ pub const OBS_BEARING_RATE: usize = 32;
 pub const OBS_CLIMB_RATE: usize = 33;
 pub const OBS_SPEED_TARGET_ERROR: usize = 34;
 
+/// Feature names for the 19 avionics observation channels, in field order
+/// matching [`crate::flight_core::avionics::bus::AvionicsBus::sensor_observation`].
+pub const AVIONICS_FEATURE_NAMES: [&str; 19] = [
+    "gyro_p",
+    "gyro_q",
+    "gyro_r",
+    "accel_x",
+    "accel_y",
+    "accel_z",
+    "gps_north",
+    "gps_east",
+    "gps_altitude",
+    "gps_fix_quality",
+    "baro_altitude",
+    "airspeed_indicated",
+    "battery_voltage",
+    "battery_capacity_pct",
+    "actual_elevator_deg",
+    "actual_aileron_deg",
+    "actual_rudder_deg",
+    "actual_esc_output",
+    "sim_time",
+];
+
+/// Feature names for the 16 mission observation channels (indices 19–34),
+/// in field order matching [`crate::flight_core::MissionFeatures::to_array`].
+pub const MISSION_FEATURE_NAMES: [&str; 16] = [
+    "pickup_distance",
+    "pickup_bearing_sin",
+    "pickup_bearing_cos",
+    "pickup_altitude_error",
+    "home_distance",
+    "home_bearing_sin",
+    "home_bearing_cos",
+    "phase",
+    "speed_margin",
+    "time_remaining",
+    "capture_dwell",
+    "horizontal_offset",
+    "vertical_offset",
+    "bearing_rate",
+    "climb_rate",
+    "speed_target_error",
+];
+
+/// Return the feature names for a given observation dimension.
+/// - `obs_dim == 19` (avionics): returns the 19 avionics names.
+/// - `obs_dim == 35` (mission): returns avionics + mission names concatenated.
+/// Any other value panics — the observation contract is versioned.
+pub fn feature_names_for(obs_dim: usize) -> Vec<String> {
+    match obs_dim {
+        19 => AVIONICS_FEATURE_NAMES.iter().map(|s| s.to_string()).collect(),
+        35 => AVIONICS_FEATURE_NAMES
+            .iter()
+            .chain(MISSION_FEATURE_NAMES.iter())
+            .map(|s| s.to_string())
+            .collect(),
+        _ => panic!("unknown obs_dim {obs_dim}"),
+    }
+}
+
 pub fn mission_observation(
     avionics: &[f64; AVIONICS_CHANNELS],
     features: &flight_core::MissionFeatures,
@@ -188,5 +249,17 @@ mod tests {
         assert!((b.pitch_cmd - 0.4 * 1.0f64.tanh()).abs() < 1e-12);
         assert!((b.yaw_rate_cmd - 0.8 * 1.0f64.tanh()).abs() < 1e-12);
         assert!((b.throttle - 0.5 * (1.0f64.tanh() + 1.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn feature_name_tables_match_contract_dims() {
+        assert_eq!(AVIONICS_FEATURE_NAMES.len(), AVIONICS_CHANNELS);
+        assert_eq!(MISSION_FEATURE_NAMES.len(), MISSION_FEATURE_DIM);
+        assert_eq!(AVIONICS_FEATURE_NAMES[10], "baro_altitude");
+        assert_eq!(AVIONICS_FEATURE_NAMES[11], "airspeed_indicated");
+        assert_eq!(MISSION_FEATURE_NAMES[0], "pickup_distance");
+        let names = feature_names_for(MISSION_OBS_DIM);
+        assert_eq!(names.len(), MISSION_OBS_DIM);
+        assert_eq!(names[19], "pickup_distance");
     }
 }
