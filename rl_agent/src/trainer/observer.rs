@@ -72,9 +72,11 @@ impl TrainObserver {
         if self.wants_frames {
             // Degrade to no streaming rather than failing the run: observation
             // must never be the reason training cannot start.
-            if let Some((sink, stream)) = crate::stream::FrameStream::start(run_dir) {
+            if let Some((sink, obs_sink, stream)) = crate::stream::FrameStream::start(run_dir) {
                 self.frames = sink;
                 self.stream = Some(stream);
+                // Note: obs_sink is not used yet; it will be integrated in a future step
+                let _ = obs_sink;
             }
         }
         if self.wants_control {

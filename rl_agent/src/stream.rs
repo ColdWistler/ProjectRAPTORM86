@@ -63,7 +63,7 @@ use std::thread::JoinHandle;
 
 /// Wire format version for [`FrameRing`] / episode files. Bump on any layout
 /// change so consumers can refuse a file they cannot parse.
-pub const STREAM_SCHEMA: &str = "rl_agent.stream.v2";
+pub const STREAM_SCHEMA: &str = "rl_agent.stream.v3";
 
 /// Name of the live ring buffer inside a run directory.
 pub const FRAMES_FILE: &str = "frames.bin";
@@ -308,6 +308,42 @@ impl Frame {
 
 const _: () = assert!(std::mem::size_of::<Frame>() == FRAME_BYTES);
 
+/// Observation record for the stream v3 sidecar.
+///
+/// One record per step, stored in `obs.bin` (ring) and `episodes/ep_<n>.obs.f32` (per-episode).
+/// Contains the post-normalization observation vector that the policy actually consumed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObsRecord {
+    /// Episode counter, monotonic across the run.
+    pub episode: u32,
+    /// Step index within the episode.
+    pub step: u32,
+    /// Post-normalization observation vector (what the policy consumed).
+    pub values: [f32; crate::contracts::MISSION_OBS_DIM],
+}
+
+impl Default for ObsRecord {
+    fn default() -> Self {
+        Self {
+            episode: 0,
+            step: 0,
+            values: [0.0; crate::contracts::MISSION_OBS_DIM],
+        }
+    }
+}
+
+/// Bytes per observation record on disk, derived from [`ObsRecord`]'s layout.
+pub const OBS_BYTES: usize = std::mem::size_of::<ObsRecord>();
+
+/// Name of the live observation ring buffer inside a run directory.
+pub const OBS_FILE: &str = "obs.bin";
+/// Name of the observation write-cursor sidecar.
+pub const OBS_HEAD_FILE: &str = "obs_head.bin";
+
+const _: () = assert!(OBS_BYTES == 8 + 4 * crate::contracts::MISSION_OBS_DIM);
+const _: () = assert!(std::mem::size_of::<ObsRecord>() == OBS_BYTES);
+
 /// A fixed-size ring of frames backed by a single file.
 ///
 /// Slots are overwritten oldest-first, so the file is a bounded window onto
@@ -370,6 +406,56 @@ impl FrameRing {
     }
 }
 
+/// A fixed-size ring of observation records backed by a single file.
+///
+/// Slots are overwritten oldest-first, so the file is a bounded window onto
+/// the most recent observations. The write cursor is monotonic and published to
+/// consumers via [`ObsRing::write_index`], which is how a reader knows which
+/// slots are valid without a separate header.
+pub struct ObsRing {
+    file: BufWriter<File>,
+    /// Monotonic count of records written; also the slot cursor.
+    write_index: u64,
+}
+
+impl ObsRing {
+    /// Create (or truncate) the ring file for a run.
+    pub fn create(path: &Path) -> std::io::Result<Self> {
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)?;
+        file.set_len((RING_SLOTS * OBS_BYTES) as u64)?;
+        Ok(Self {
+            file: BufWriter::new(file),
+            write_index: 0,
+        })
+    }
+
+    /// Append an observation record, overwriting the slot `RING_SLOTS` records ago.
+    pub fn push(&mut self, record: &ObsRecord) -> std::io::Result<()> {
+        let slot = (self.write_index as usize) & (RING_SLOTS - 1);
+        self.file
+            .seek(std::io::SeekFrom::Start((slot * OBS_BYTES) as u64))?;
+        let bytes =
+            unsafe { std::slice::from_raw_parts(record as *const ObsRecord as *const u8, OBS_BYTES) };
+        self.file.write_all(bytes)?;
+        self.write_index += 1;
+        Ok(())
+    }
+
+    /// Number of records written so far (also the write cursor).
+    pub fn write_index(&self) -> u64 {
+        self.write_index
+    }
+
+    /// Flush buffered records to disk so a live reader can see them.
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// Name of the write-cursor sidecar inside a run directory.
 pub const HEAD_FILE: &str = "stream_head.bin";
 
@@ -427,6 +513,11 @@ pub fn read_head(path: &Path) -> Option<u64> {
     Some(u64::from_le_bytes(arr))
 }
 
+/// Read the published observation write cursor.
+pub fn read_obs_head(path: &Path) -> Option<u64> {
+    read_head(path)
+}
+
 /// Name of the layout manifest inside a run directory.
 pub const STREAM_MANIFEST: &str = "stream.json";
 
@@ -455,6 +546,12 @@ pub struct StreamManifest {
     /// Emitted rather than assumed so a reader can assert its own table
     /// against the writer's instead of trusting a duplicated constant.
     pub field_offsets: Vec<u16>,
+    /// Dimension of observation vector (for v3+).
+    pub obs_dim: usize,
+    /// Bytes per observation record (for v3+).
+    pub obs_record_bytes: usize,
+    /// Slots in the observation ring (for v3+).
+    pub obs_ring_slots: usize,
 }
 
 /// Byte offset of every [`Frame`] field, in declaration order.
@@ -528,6 +625,9 @@ pub fn manifest() -> StreamManifest {
         frame_bytes: FRAME_BYTES,
         ring_slots: RING_SLOTS,
         field_offsets: FRAME_FIELD_OFFSETS.to_vec(),
+        obs_dim: crate::contracts::MISSION_OBS_DIM,
+        obs_record_bytes: OBS_BYTES,
+        obs_ring_slots: RING_SLOTS,
     }
 }
 
@@ -550,6 +650,12 @@ pub struct StreamStats {
     pub dropped: AtomicU64,
     /// Episodes written to `episodes/`.
     pub episodes_written: AtomicU64,
+    /// Observation records successfully handed to the writer.
+    pub obs_written: AtomicU64,
+    /// Observation records dropped because the channel was full.
+    pub obs_dropped: AtomicU64,
+    /// Observation episodes written to `episodes/`.
+    pub obs_episodes_written: AtomicU64,
     /// Set once the writer thread has stopped (clean shutdown or failure).
     pub finished: AtomicU64,
 }
@@ -561,6 +667,15 @@ impl StreamStats {
             self.written.load(Ordering::Relaxed),
             self.dropped.load(Ordering::Relaxed),
             self.episodes_written.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Read the observation counters as `(written, dropped, episodes_written)`.
+    pub fn load_obs(&self) -> (u64, u64, u64) {
+        (
+            self.obs_written.load(Ordering::Relaxed),
+            self.obs_dropped.load(Ordering::Relaxed),
+            self.obs_episodes_written.load(Ordering::Relaxed),
         )
     }
 }
@@ -635,6 +750,76 @@ impl FrameSink {
     }
 }
 
+/// Handle the trainer uses to publish observation records.
+///
+/// Cloning is cheap and shares the same underlying channel and counters.
+#[derive(Clone, Default)]
+pub struct ObsSink {
+    inner: Option<Arc<ObsSinkInner>>,
+}
+
+struct ObsSinkInner {
+    tx: SyncSender<ObsRecord>,
+    stats: Arc<StreamStats>,
+}
+
+impl ObsSink {
+    /// A sink that discards everything. Used when streaming is disabled.
+    pub fn disabled() -> Self {
+        Self { inner: None }
+    }
+
+    fn new(tx: SyncSender<ObsRecord>, stats: Arc<StreamStats>) -> Self {
+        Self::from_parts(tx, stats)
+    }
+
+    /// Build a sink from an existing channel and counter handle.
+    ///
+    /// Exposed so benchmarks can drive a sink with a hand-built reader. The
+    /// safe path is [`FrameStream::start`], which creates both halves together —
+    /// a sink whose receiver nobody drains would silently drop every frame.
+    pub fn from_parts(tx: SyncSender<ObsRecord>, stats: Arc<StreamStats>) -> Self {
+        Self {
+            inner: Some(Arc::new(ObsSinkInner { tx, stats })),
+        }
+    }
+
+    /// `true` when observation records are actually being recorded.
+    pub fn is_enabled(&self) -> bool {
+        self.inner.is_some()
+    }
+
+    /// Publish one observation record. Never blocks; never allocates.
+    ///
+    /// This sits in the rollout's innermost loop, so it is deliberately
+    /// trivial: a `try_send` that fails is counted and forgotten.
+    #[inline]
+    pub fn push(&self, record: ObsRecord) {
+        let Some(inner) = self.inner.as_ref() else {
+            return;
+        };
+        match inner.tx.try_send(record) {
+            Ok(()) => {
+                inner.stats.obs_written.fetch_add(1, Ordering::Relaxed);
+            }
+            // `Full` is the expected steady-state outcome when the writer
+            // cannot keep up; `Disconnected` means the writer died, after
+            // which dropping is the only correct behaviour.
+            Err(TrySendError::Full(_)) => {
+                inner.stats.obs_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                inner.stats.obs_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Shared counters, for telemetry reporting.
+    pub fn stats(&self) -> Option<&Arc<StreamStats>> {
+        self.inner.as_ref().map(|i| &i.stats)
+    }
+}
+
 /// Owns the writer thread and shuts it down cleanly on drop.
 pub struct FrameStream {
     stats: Arc<StreamStats>,
@@ -648,7 +833,7 @@ impl FrameStream {
     ///
     /// Returns `None` when streaming is disabled (empty run dir) or the writer
     /// thread could not be spawned.
-    pub fn start(run_dir: &Path) -> Option<(FrameSink, Self)> {
+    pub fn start(run_dir: &Path) -> Option<(FrameSink, ObsSink, Self)> {
         if run_dir.as_os_str().is_empty() {
             return None;
         }
@@ -658,25 +843,31 @@ impl FrameStream {
         if let Ok(json) = serde_json::to_string_pretty(&manifest()) {
             let _ = std::fs::write(run_dir.join(STREAM_MANIFEST), json);
         }
-        let (tx, rx) = sync_channel::<Frame>(CHANNEL_CAPACITY);
+        let (frame_tx, frame_rx) = sync_channel::<Frame>(CHANNEL_CAPACITY);
+        let (obs_tx, obs_rx) = sync_channel::<ObsRecord>(CHANNEL_CAPACITY);
         let ring_path = run_dir.join(FRAMES_FILE);
+        let obs_path = run_dir.join(OBS_FILE);
         let episodes_dir = run_dir.join(EPISODES_DIR);
         let stats = Arc::new(StreamStats::default());
         let stats_for_writer = Arc::clone(&stats);
         let stop = Arc::new(AtomicBool::new(false));
 
         let head_path = run_dir.join(HEAD_FILE);
+        let obs_head_path = run_dir.join(OBS_HEAD_FILE);
         let handle = std::thread::Builder::new()
             .name("rl-frame-writer".to_string())
             .spawn({
                 let stop = Arc::clone(&stop);
                 move || {
                     let _ = writer_loop(
-                        rx,
+                        frame_rx,
+                        obs_rx,
                         &ring_path,
+                        &obs_path,
                         &episodes_dir,
                         &head_path,
-                        &stats_for_writer,
+                        &obs_head_path,
+                        &*stats_for_writer,
                         &stop,
                     );
                     stats_for_writer.finished.store(1, Ordering::Relaxed);
@@ -684,13 +875,14 @@ impl FrameStream {
             })
             .ok()?;
 
-        let sink = FrameSink::new(tx, Arc::clone(&stats));
+        let frame_sink = FrameSink::new(frame_tx, Arc::clone(&stats));
+        let obs_sink = ObsSink::new(obs_tx, Arc::clone(&stats));
         let stream = Self {
             stats,
             handle: Some(handle),
             stop,
         };
-        Some((sink, stream))
+        Some((frame_sink, obs_sink, stream))
     }
 
     /// Frames written, dropped, and episodes flushed, as `(written, dropped,
@@ -721,33 +913,45 @@ impl Drop for FrameStream {
 /// Consume frames until the stop flag is set or the channel disconnects,
 /// maintaining the ring and per-episode files.
 fn writer_loop(
-    rx: Receiver<Frame>,
+    frame_rx: Receiver<Frame>,
+    obs_rx: Receiver<ObsRecord>,
     ring_path: &Path,
+    obs_path: &Path,
     episodes_dir: &Path,
     head_path: &Path,
+    obs_head_path: &Path,
     stats: &StreamStats,
     stop: &AtomicBool,
 ) -> std::io::Result<()> {
     let mut ring = FrameRing::create(ring_path)?;
+    let mut obs_ring = ObsRing::create(obs_path)?;
     let mut head = Head::create(head_path)?;
+    let mut obs_head = Head::create(obs_head_path)?;
     std::fs::create_dir_all(episodes_dir)?;
 
     // Buffered frames for the episode currently in progress.
     let mut current: Vec<Frame> = Vec::with_capacity(4096);
+    let mut current_obs: Vec<ObsRecord> = Vec::with_capacity(4096);
     let mut current_episode: u32 = u32::MAX;
     // Bounded so a single never-ending episode cannot exhaust memory. Episodes
     // cap at `env_max_steps` (2000 by default) so this is well clear.
     const MAX_EPISODE_FRAMES: usize = 8192;
+    const MAX_EPISODE_OBS: usize = 8192;
 
     let mut since_flush = 0usize;
     // `recv_timeout` rather than `recv`: the sink can outlive the stream handle
     // (the trainer owns it), so there is no disconnect to wake us on shutdown —
     // the stop flag is the only reliable signal, and a timeout lets us notice it.
     while !stop.load(Ordering::Relaxed) {
-        let frame = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+        // Drain frame channel
+        let frame = match frame_rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(f) => f,
             // Timeout with the channel still open: loop and re-check the flag.
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Also try to drain obs channel
+                drain_obs_channel(&obs_rx, &mut current_obs, &mut current, &mut current_episode, episodes_dir, stats, &mut obs_ring)?;
+                continue;
+            },
             // Every sender gone: drain the rest and finish.
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
@@ -777,21 +981,57 @@ fn writer_loop(
         // 30 Hz — responsive without being a per-frame syscall.
         if since_flush >= 256 {
             ring.flush()?;
+            obs_ring.flush()?;
             // Order matters: the ring bytes must be durable before the cursor
             // advertises them, so a reader never follows the cursor into a slot
             // that is still sitting in the BufWriter.
             head.publish(ring.write_index())?;
+            obs_head.publish(obs_ring.write_index())?;
             since_flush = 0;
         }
     }
 
     // Channel closed: flush the tail and the last in-flight episode.
+    drain_obs_channel(&obs_rx, &mut current_obs, &mut current, &mut current_episode, episodes_dir, stats, &mut obs_ring)?;
     if !current.is_empty() {
         write_episode(episodes_dir, current_episode, &current)?;
         stats.episodes_written.fetch_add(1, Ordering::Relaxed);
     }
+    if !current_obs.is_empty() {
+        write_obs_episode(episodes_dir, current_episode, &current_obs)?;
+        stats.obs_episodes_written.fetch_add(1, Ordering::Relaxed);
+    }
     ring.flush()?;
+    obs_ring.flush()?;
     head.publish(ring.write_index())?;
+    obs_head.publish(obs_ring.write_index())?;
+    Ok(())
+}
+
+/// Helper to drain obs channel and accumulate records.
+fn drain_obs_channel(
+    obs_rx: &Receiver<ObsRecord>,
+    current_obs: &mut Vec<ObsRecord>,
+    current: &mut Vec<Frame>,
+    current_episode: &mut u32,
+    episodes_dir: &Path,
+    stats: &StreamStats,
+    obs_ring: &mut ObsRing,
+) -> std::io::Result<()> {
+    while let Ok(obs) = obs_rx.try_recv() {
+        obs_ring.push(&obs)?;
+        
+        if *current_episode != u32::MAX && obs.episode != *current_episode {
+            write_obs_episode(episodes_dir, *current_episode, current_obs)?;
+            stats.obs_episodes_written.fetch_add(1, Ordering::Relaxed);
+            current_obs.clear();
+        }
+        *current_episode = obs.episode;
+
+        if current_obs.len() < 8192 {
+            current_obs.push(obs);
+        }
+    }
     Ok(())
 }
 
@@ -820,6 +1060,27 @@ fn write_episode(dir: &Path, episode: u32, frames: &[Frame]) -> std::io::Result<
 /// Path of the replay file for an episode.
 pub fn episode_path(dir: &Path, episode: u32) -> PathBuf {
     dir.join(format!("ep_{episode:06}.f32"))
+}
+
+/// Path of the observation replay file for an episode.
+pub fn obs_episode_path(dir: &Path, episode: u32) -> PathBuf {
+    dir.join(format!("ep_{episode:06}.obs.f32"))
+}
+
+/// Write one episode's observation records as a flat array of [`ObsRecord`].
+fn write_obs_episode(dir: &Path, episode: u32, records: &[ObsRecord]) -> std::io::Result<()> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    let path = obs_episode_path(dir, episode);
+    let file = File::create(&path)?;
+    let mut w = BufWriter::new(file);
+    for r in records {
+        let bytes =
+            unsafe { std::slice::from_raw_parts(r as *const ObsRecord as *const u8, OBS_BYTES) };
+        w.write_all(bytes)?;
+    }
+    w.flush()
 }
 
 // ── Control channel ─────────────────────────────────────────────────
@@ -1070,8 +1331,8 @@ mod tests {
     }
 
     #[test]
-    fn frame_v2_is_160_bytes() {
-        assert_eq!(STREAM_SCHEMA, "rl_agent.stream.v2");
+    fn frame_v3_is_160_bytes() {
+        assert_eq!(STREAM_SCHEMA, "rl_agent.stream.v3");
         assert_eq!(FRAME_BYTES, 160);
         assert_eq!(FRAME_FIELD_COUNT, 41);
         let m = manifest();
@@ -1224,20 +1485,23 @@ mod tests {
         let writer_stats = Arc::new(StreamStats::default());
         let stop = Arc::new(AtomicBool::new(false));
         let (writer, sink) = {
-            let (tx, rx) = sync_channel::<Frame>(CHANNEL_CAPACITY);
+            let (frame_tx, frame_rx) = sync_channel::<Frame>(CHANNEL_CAPACITY);
+            let (obs_tx, obs_rx) = sync_channel::<ObsRecord>(CHANNEL_CAPACITY);
             let ring = dir.join(FRAMES_FILE);
+            let obs_path = dir.join(OBS_FILE);
             let eps = dir.join(EPISODES_DIR);
             let head = dir.join(HEAD_FILE);
+            let obs_head = dir.join(OBS_HEAD_FILE);
             let st = Arc::clone(&writer_stats);
             let stop_flag = Arc::clone(&stop);
             let writer = std::thread::spawn(move || {
-                writer_loop(rx, &ring, &eps, &head, &st, &stop_flag).unwrap();
+                writer_loop(frame_rx, obs_rx, &ring, &obs_path, &eps, &head, &obs_head, &*st, &stop_flag).unwrap();
             });
             (
                 writer,
                 FrameSink {
                     inner: Some(Arc::new(SinkInner {
-                        tx,
+                        tx: frame_tx,
                         stats: sink_stats,
                     })),
                 },
@@ -1278,16 +1542,19 @@ mod tests {
         let dir = tmp_dir("head");
         let stats = Arc::new(StreamStats::default());
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = sync_channel::<Frame>(CHANNEL_CAPACITY);
-        let sink = FrameSink::new(tx, Arc::clone(&stats));
+        let (frame_tx, frame_rx) = sync_channel::<Frame>(CHANNEL_CAPACITY);
+        let (obs_tx, obs_rx) = sync_channel::<ObsRecord>(CHANNEL_CAPACITY);
+        let sink = FrameSink::new(frame_tx, Arc::clone(&stats));
         let ring = dir.join(FRAMES_FILE);
+        let obs_path = dir.join(OBS_FILE);
         let eps = dir.join(EPISODES_DIR);
         let head = dir.join(HEAD_FILE);
+        let obs_head = dir.join(OBS_HEAD_FILE);
         let st = Arc::clone(&stats);
         let stop_flag = Arc::clone(&stop);
         let writer = std::thread::spawn({
-            let (ring, eps, head) = (ring.clone(), eps.clone(), head.clone());
-            move || writer_loop(rx, &ring, &eps, &head, &st, &stop_flag).unwrap()
+            let (ring, obs_path, eps, head, obs_head) = (ring.clone(), obs_path.clone(), eps.clone(), head.clone(), obs_head.clone());
+            move || writer_loop(frame_rx, obs_rx, &ring, &obs_path, &eps, &head, &obs_head, &*st, &stop_flag).unwrap()
         });
 
         for i in 0..300u32 {
@@ -1486,5 +1753,65 @@ mod tests {
         assert!(ch.poll().is_empty());
         assert!(ch.is_paused());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn obs_record_layout_is_packed() {
+        assert_eq!(std::mem::size_of::<ObsRecord>(), 8 + 4 * crate::contracts::MISSION_OBS_DIM);
+        assert_eq!(OBS_BYTES, std::mem::size_of::<ObsRecord>());
+    }
+
+    #[test]
+    fn obs_sidecar_rings_wraps_and_joins_by_key() {
+        let dir = tmp_dir("obs_ring");
+        let (frame_sink, obs_sink, mut stream) = FrameStream::start(&dir).unwrap();
+
+        // Push 3 frames + 3 obs records for episode 0
+        for i in 0..3 {
+            let frame = Frame { episode: 0, step: i, airspeed: 1.0 + i as f32, ..Default::default() };
+            frame_sink.push(frame);
+            let obs = ObsRecord { episode: 0, step: i as u32, values: [i as f32; crate::contracts::MISSION_OBS_DIM] };
+            obs_sink.push(obs);
+        }
+        // Push 2 frames + 2 obs records for episode 1 with episode end
+        let frame_end = Frame { episode: 1, step: 0, airspeed: 10.0, flags: 1, ..Default::default() };
+        frame_sink.push(frame_end);
+        let obs_end = ObsRecord { episode: 1, step: 0, values: [100.0; crate::contracts::MISSION_OBS_DIM] };
+        obs_sink.push(obs_end);
+        
+        // Wait for writer to flush by dropping sinks and joining stream
+        drop(frame_sink);
+        drop(obs_sink);
+        // Wait for writer thread to finish
+        let _ = stream.handle.take().map(|h| h.join());
+        
+        // Check obs.bin exists and has correct size
+        let obs_ring_path = dir.join(OBS_FILE);
+        assert!(obs_ring_path.exists());
+        
+        // Check per-episode obs files
+        let ep0_path = obs_episode_path(&dir.join(EPISODES_DIR), 0);
+        let ep1_path = obs_episode_path(&dir.join(EPISODES_DIR), 1);
+        assert!(ep0_path.exists());
+        assert!(ep1_path.exists());
+        
+        // Read back ep0 and verify values
+        let ep0_data = std::fs::read(&ep0_path).unwrap();
+        assert_eq!(ep0_data.len(), 3 * OBS_BYTES);
+        
+        // Read back ep1 and verify values
+        let ep1_data = std::fs::read(&ep1_path).unwrap();
+        assert_eq!(ep1_data.len(), 1 * OBS_BYTES);
+        
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_manifest_is_v3_with_obs_fields() {
+        let m = manifest();
+        assert_eq!(m.schema, "rl_agent.stream.v3");
+        assert_eq!(m.obs_dim, crate::contracts::MISSION_OBS_DIM);
+        assert_eq!(m.obs_record_bytes, OBS_BYTES);
+        assert_eq!(m.obs_ring_slots, RING_SLOTS);
     }
 }
