@@ -26,7 +26,17 @@ pub struct ExplainTab {
     /// Outcome of the last export, shown next to the button.
     status: Option<String>,
     /// Pending heatmap computation results.
-    heatmap_rx: Option<mpsc::Receiver<HeatmapResult>>,
+    heatmap_rx: Option<mpsc::Receiver<HeatmapMsg>>,
+    /// Last heatmap failure, shown in the panel.
+    heatmap_error: Option<String>,
+    /// Observation the counterfactual patches are applied to (normalized).
+    counterfactual_base: Option<Vec<f32>>,
+    /// Policy mean before the patches, for a before/after comparison.
+    counterfactual_before: Option<Vec<f32>>,
+    /// Counterfactual failure reason.
+    counterfactual_error: Option<String>,
+    /// Run directory the current selection belongs to.
+    active_run_dir: Option<std::path::PathBuf>,
     /// Currently computing heatmap.
     computing_heatmap: bool,
     /// Heatmap data cache.
@@ -41,19 +51,22 @@ pub struct ExplainTab {
     guidelines_rules: Option<String>,
 }
 
-/// Result of a heatmap computation.
-#[allow(dead_code)]
-struct HeatmapResult {
-    action_dim: usize,
-    data: Vec<Vec<f32>>, // [obs_dim][action_dim]
+/// Result of a heatmap computation, passed from the worker thread.
+///
+/// The engine is loaded inside the worker because Burn tensors are not `Send`,
+/// so a `Result` message is the only thing that crosses the thread boundary.
+enum HeatmapMsg {
+    Ok {
+        data: Vec<Vec<f32>>,
+        feature_names: Vec<String>,
+    },
+    Err(String),
 }
 
-/// Heatmap data for rendering.
-#[allow(dead_code)]
+/// Heatmap data for rendering: one summed-IG cell per (step, action dim).
 struct HeatmapData {
-    data: Vec<Vec<f32>>, // [obs_dim][action_dim]
+    data: Vec<Vec<f32>>,
     feature_names: Vec<String>,
-    action_dim: usize,
 }
 
 impl ExplainTab {
@@ -67,6 +80,11 @@ impl ExplainTab {
             ig_steps: 20,
             status: None,
             heatmap_rx: None,
+            heatmap_error: None,
+            counterfactual_base: None,
+            counterfactual_before: None,
+            counterfactual_error: None,
+            active_run_dir: None,
             computing_heatmap: false,
             heatmap_data: None,
             counterfactual_patches: Vec::new(),
@@ -91,6 +109,7 @@ impl ExplainTab {
     /// holding `None` until the user picks explicitly means the tab starts on
     /// the newest available trace and the first stored episode.
     fn sync_selection(&mut self, run: Option<&RunModel>) {
+        self.active_run_dir = run.map(|r| r.dir.clone());
         if self.selected_iteration.is_none() {
             self.selected_iteration = run.and_then(latest_trace_index);
         }
@@ -274,92 +293,329 @@ impl ExplainTab {
         });
     }
 
-    fn render_heatmap(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
+    fn render_heatmap(&mut self, ui: &mut egui::Ui, _run: Option<&RunModel>) {
         ui.collapsing("Attribution Heatmap (Integrated Gradients)", |ui| {
-            // Disabled with an explicit reason until the inputs exist.
-            if let Some(reason) = heatmap_blocked_reason(run, &self.checkpoint_dir) {
-                ui.label(reason);
-                return;
+            if let Some(err) = &self.heatmap_error {
+                ui.colored_label(egui::Color32::LIGHT_RED, err);
             }
-            if let Some(heatmap) = &self.heatmap_data {
-                let points: Vec<PlotPoints> = heatmap
+            if let Some(h) = &self.heatmap_data {
+                // One cell per (episode step, action dim): the summed IG
+                // attribution of that step for that action.
+                let max = h
                     .data
                     .iter()
-                    .map(|row| {
-                        PlotPoints::new(
-                            row.iter()
-                                .enumerate()
-                                .map(|(j, &v)| [j as f64, v as f64])
-                                .collect(),
-                        )
-                    })
-                    .collect();
-
-                Plot::new("attribution_heatmap")
-                    .view_aspect(2.0)
-                    .show(ui, |plot_ui| {
-                        for (i, pts) in points.iter().enumerate() {
-                            let name = match i {
-                                0 => "Roll",
-                                1 => "Pitch",
-                                2 => "Yaw",
-                                3 => "Throttle",
-                                _ => "Unknown",
+                    .flatten()
+                    .fold(0.0f32, |a, &b| a.max(b.abs()))
+                    .max(1e-6);
+                egui::Grid::new("attribution_heatmap").show(ui, |ui| {
+                    for (i, row) in h.data.iter().enumerate() {
+                        let name = h
+                            .feature_names
+                            .get(i)
+                            .cloned()
+                            .unwrap_or_else(|| format!("f{i}"));
+                        ui.label(name);
+                        for &v in row.iter() {
+                            let t = (v / max).clamp(-1.0, 1.0);
+                            let color = if t >= 0.0 {
+                                egui::Color32::from_rgb(40, (40.0 + 180.0 * t) as u8, 40)
+                            } else {
+                                egui::Color32::from_rgb((40.0 + 180.0 * -t) as u8, 40, 40)
                             };
-                            let color = match i {
-                                0 => egui::Color32::RED,
-                                1 => egui::Color32::GREEN,
-                                2 => egui::Color32::BLUE,
-                                3 => egui::Color32::YELLOW,
-                                _ => egui::Color32::WHITE,
-                            };
-                            let pts_owned: PlotPoints =
-                                (*pts).points().iter().map(|p| [p.x, p.y]).collect();
-                            plot_ui.line(Line::new(name, pts_owned).color(color));
+                            let (_, rect) = ui.allocate_space(egui::vec2(36.0, 16.0));
+                            ui.painter().rect_filled(rect, 2.0, color);
                         }
-                    });
+                        ui.end_row();
+                    }
+                });
             } else if self.computing_heatmap {
-                ui.label("Computing heatmap...");
+                ui.spinner();
+                ui.label("Computing attribution…");
             } else {
-                ui.label("Click 'Compute Heatmap' to generate attribution heatmap.");
+                ui.label("Select an episode with an obs sidecar, then click Compute Heatmap.");
             }
         });
     }
 
     fn render_counterfactual(&mut self, ui: &mut egui::Ui) {
         ui.collapsing("Counterfactual Explorer", |ui| {
+            let names = self.counterfactual_names();
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Zero Wind").clicked() {
-                    self.counterfactual_patches.clear();
-                    self.counterfactual_result = None;
+                if ui.button("Zero control surfaces").clicked() {
+                    self.apply_preset(
+                        &names,
+                        &[
+                            "actual_elevator_deg",
+                            "actual_aileron_deg",
+                            "actual_rudder_deg",
+                        ],
+                        false,
+                    );
                 }
-                if ui.button("Zero AoA").clicked() {
-                    self.counterfactual_patches.clear();
-                    self.counterfactual_result = None;
+                if ui.button("Zero mission features").clicked() {
+                    self.apply_preset(&names, &[], true);
                 }
-                if ui.button("Nominal").clicked() {
+                if ui.button("Reset").clicked() {
                     self.counterfactual_patches.clear();
                     self.counterfactual_result = None;
+                    self.counterfactual_before = None;
                 }
             });
 
-            if let Some(result) = &self.counterfactual_result {
-                ui.label("Policy mean after patches:");
-                ui.horizontal(|ui| {
-                    for (i, &v) in result.iter().enumerate() {
+            if let Some(base) = &self.counterfactual_base {
+                ui.label("Observation from the obs sidecar:");
+                ui.horizontal_wrapped(|ui| {
+                    for (i, &v) in base.iter().take(6).enumerate() {
                         ui.label(format!(
-                            "{}: {:.3}",
-                            ["Roll", "Pitch", "Yaw", "Throttle"][i],
+                            "{}: {:.2}",
+                            names.get(i).cloned().unwrap_or_else(|| format!("f{i}")),
                             v
                         ));
                     }
                 });
-            } else {
-                ui.label("Apply patches to see before/after policy mean.");
+            }
+
+            for (label, values) in [
+                ("before", &self.counterfactual_before),
+                ("after", &self.counterfactual_result),
+            ] {
+                if let Some(values) = values {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("μ {label}:"));
+                        for (i, &v) in values.iter().enumerate() {
+                            ui.label(format!(
+                                "{} {:.3}",
+                                ["roll", "pitch", "yaw", "throttle"][i],
+                                v
+                            ));
+                        }
+                    });
+                }
+            }
+            if let Some(e) = &self.counterfactual_error {
+                ui.colored_label(egui::Color32::LIGHT_RED, e);
             }
         });
     }
 
+    /// Feature names of the loaded episode's observation.
+    fn counterfactual_names(&self) -> Vec<String> {
+        self.counterfactual_base
+            .as_ref()
+            .map(|v| v.len())
+            .map(rl_agent::contracts::feature_names_for)
+            .unwrap_or_default()
+    }
+
+    /// Set the patch set for a preset and recompute the policy mean.
+    fn apply_preset(&mut self, names: &[String], targets: &[&str], zero_mission: bool) {
+        if names.is_empty() {
+            self.counterfactual_error = Some("no stored observation selected".to_string());
+            return;
+        }
+        let mut patches = Vec::new();
+        if zero_mission {
+            for i in rl_agent::contracts::AVIONICS_CHANNELS..names.len() {
+                patches.push((i, 0.0));
+            }
+        } else {
+            for target in targets {
+                if let Some(i) = names.iter().position(|n| n == target) {
+                    patches.push((i, 0.0));
+                }
+            }
+        }
+        self.counterfactual_patches = patches;
+        let Some(base) = self.counterfactual_base.clone() else {
+            self.counterfactual_error = Some("no stored observation selected".to_string());
+            return;
+        };
+        match self.run_counterfactual(&base) {
+            Ok((before, after)) => {
+                self.counterfactual_before = Some(before);
+                self.counterfactual_result = Some(after);
+            }
+            Err(e) => self.counterfactual_error = Some(e),
+        }
+    }
+
+    /// Load the policy once and return both the unpatched and patched means.
+    ///
+    /// A counterfactual is only meaningful against what the policy would have
+    /// done anyway, so both means come from the same engine in one pass.
+    fn run_counterfactual(&mut self, base: &[f32]) -> Result<(Vec<f32>, Vec<f32>), String> {
+        let patches: Vec<(usize, f32)> = self
+            .counterfactual_patches
+            .iter()
+            .map(|(i, v)| (*i, *v as f32))
+            .collect();
+        // The engine is loaded on the calling thread: Burn tensors are not
+        // `Send`, so a counterfactual cannot run on the heatmap worker.
+        let device = rl_agent::backend::cpu_device();
+        let mut engine = rl_agent::explain::Engine::<rl_agent::backend::Cpu>::load(
+            std::path::Path::new(&self.checkpoint_dir),
+            &device,
+            0,
+        )
+        .map_err(|e| e.to_string())?;
+        let before = counterfactual_for(&mut engine, base, &[])?;
+        let after = counterfactual_for(&mut engine, base, &patches)?;
+        Ok((before, after))
+    }
+
+    fn spawn_heatmap_computation(&mut self) {
+        let Some((run_dir, episode)) = self.current_run_and_episode() else {
+            self.heatmap_error = Some("select a run and an episode first".to_string());
+            return;
+        };
+        let records = match crate::flight::obs::load_obs_episode(&run_dir, episode) {
+            Ok(r) if !r.is_empty() => r,
+            Ok(_) => {
+                self.heatmap_error =
+                    Some("the obs sidecar has no records for this episode".to_string());
+                return;
+            }
+            Err(e) => {
+                self.heatmap_error = Some(e);
+                return;
+            }
+        };
+        let baseline = mean_values(&records);
+        let obs: Vec<Vec<f32>> = records.into_iter().map(|r| r.values).collect();
+        self.heatmap_error = None;
+        self.heatmap_data = None;
+        // The counterfactual works on one observation, so the first record of
+        // the episode is the natural base.
+        self.counterfactual_base = obs.first().cloned();
+        self.counterfactual_patches.clear();
+        self.counterfactual_result = None;
+        self.counterfactual_before = None;
+        self.spawn_heatmap_job(
+            std::path::PathBuf::from(&self.checkpoint_dir),
+            obs,
+            baseline,
+            self.action_dim,
+            self.ig_steps,
+        );
+    }
+
+    /// The run directory and episode a heatmap job is being started for.
+    fn current_run_and_episode(&self) -> Option<(std::path::PathBuf, u32)> {
+        // Set by `sync_selection` when the UI renders; the button and the
+        // render share `self`, so this is always populated before use.
+        self.active_run_dir.clone().zip(self.selected_episode)
+    }
+
+    fn spawn_heatmap_job(
+        &mut self,
+        checkpoint_dir: std::path::PathBuf,
+        obs: Vec<Vec<f32>>,
+        baseline: Vec<f32>,
+        action_dim: usize,
+        steps: usize,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.heatmap_rx = Some(rx);
+        self.computing_heatmap = true;
+        std::thread::spawn(move || {
+            let result = (|| -> Result<HeatmapMsg, String> {
+                let device = rl_agent::backend::cpu_device();
+                let mut engine = rl_agent::explain::Engine::<rl_agent::backend::Cpu>::load(
+                    &checkpoint_dir,
+                    &device,
+                    0,
+                )
+                .map_err(|e| e.to_string())?;
+                // feature_names can be shorter than obs_dim for a padded
+                // record, so the labels come from what the engine loaded.
+                let feature_names = engine.feature_names.clone();
+                let action_dim = engine.agent.net_config().action_dim.min(action_dim);
+                let mut data = Vec::with_capacity(obs.len());
+                for o in &obs {
+                    let mut row = Vec::with_capacity(action_dim);
+                    for d in 0..action_dim {
+                        let attr = engine
+                            .normalized_ig(o, d, steps, &baseline)
+                            .map_err(|e| e.to_string())?;
+                        row.push(attr.into_iter().sum::<f32>());
+                    }
+                    data.push(row);
+                }
+                Ok(HeatmapMsg::Ok {
+                    data,
+                    feature_names,
+                })
+            })();
+            let msg = result.unwrap_or_else(HeatmapMsg::Err);
+            let _ = tx.send(msg);
+        });
+    }
+
+    pub fn poll_results(&mut self) {
+        let Some(rx) = &self.heatmap_rx else {
+            return;
+        };
+        // Always clears `computing_heatmap`: a job that reports a failure must
+        // not leave the button wedged forever.
+        match rx.try_recv() {
+            Ok(HeatmapMsg::Ok {
+                data,
+                feature_names,
+            }) => {
+                self.heatmap_data = Some(HeatmapData {
+                    data,
+                    feature_names,
+                });
+                self.heatmap_error = None;
+                self.computing_heatmap = false;
+                self.heatmap_rx = None;
+            }
+            Ok(HeatmapMsg::Err(e)) => {
+                self.heatmap_error = Some(e);
+                self.computing_heatmap = false;
+                self.heatmap_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.heatmap_error = Some("heatmap worker stopped unexpectedly".to_string());
+                self.computing_heatmap = false;
+                self.heatmap_rx = None;
+            }
+        }
+    }
+}
+
+/// Mean observation over an episode, the IG baseline for a single rollout.
+///
+/// The zero vector would also satisfy IG's axioms, but the mean is a null
+/// input the policy actually saw, which makes attributions readable.
+fn mean_values(records: &[crate::flight::obs::ObsRecordOwned]) -> Vec<f32> {
+    let width = records.first().map(|r| r.values.len()).unwrap_or(0);
+    let mut acc = vec![0.0f32; width];
+    for r in records {
+        for (i, &v) in r.values.iter().enumerate() {
+            acc[i] += v;
+        }
+    }
+    let n = records.len().max(1) as f32;
+    for v in &mut acc {
+        *v /= n;
+    }
+    acc
+}
+
+/// Testable wrapper around [`rl_agent::explain::Engine::normalized_counterfactual`].
+///
+/// Patches are in normalized units, which is the space the sidecar stores.
+fn counterfactual_for(
+    engine: &mut rl_agent::explain::Engine<rl_agent::backend::Cpu>,
+    obs_norm: &[f32],
+    patches: &[(usize, f32)],
+) -> Result<Vec<f32>, String> {
+    engine.normalized_counterfactual(obs_norm, patches)
+}
+
+impl ExplainTab {
     fn render_violations(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         ui.collapsing("Conformance Violations", |ui| {
             let Some(run) = run else {
@@ -433,28 +689,6 @@ impl ExplainTab {
                 self.status = Some(format!("Wrote {} and {}", md.display(), html.display()));
             }
             Err(e) => self.status = Some(format!("Export failed: {e}")),
-        }
-    }
-
-    fn spawn_heatmap_computation(&mut self) {
-        // The background computation itself lands with the heatmap panel; the
-        // button is gated on its inputs already being present.
-        self.computing_heatmap = true;
-        self.status = Some("Heatmap: inputs ready, computation not yet wired".to_string());
-    }
-
-    pub fn poll_results(&mut self) {
-        // Poll for heatmap computation results
-        if let Some(rx) = &self.heatmap_rx {
-            if let Ok(result) = rx.try_recv() {
-                self.heatmap_data = Some(HeatmapData {
-                    data: result.data,
-                    feature_names: Vec::new(),
-                    action_dim: result.action_dim,
-                });
-                self.computing_heatmap = false;
-                self.heatmap_rx = None;
-            }
         }
     }
 }
@@ -569,6 +803,67 @@ pub fn write_episode_reports(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heatmap_failure_clears_the_computing_flag_and_reports_the_error() {
+        let dir = std::env::temp_dir().join(format!("explain_missing_ckpt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut tab = ExplainTab::new();
+        tab.spawn_heatmap_job(dir.clone(), vec![vec![0.0; 19]], vec![0.0; 19], 4, 4);
+        assert!(tab.computing_heatmap);
+
+        let start = std::time::Instant::now();
+        while tab.computing_heatmap && start.elapsed() < std::time::Duration::from_secs(10) {
+            tab.poll_results();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!tab.computing_heatmap, "the flag must clear on failure");
+        let err = tab.heatmap_error.clone().expect("error shown");
+        assert!(err.contains("net.json"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_clears_the_flag_on_success() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut tab = ExplainTab::new();
+        tab.computing_heatmap = true;
+        tab.heatmap_rx = Some(rx);
+        tx.send(HeatmapMsg::Ok {
+            data: vec![vec![0.1; 4]; 19],
+            feature_names: vec!["f".into(); 19],
+        })
+        .unwrap();
+        tab.poll_results();
+        assert!(!tab.computing_heatmap);
+        assert!(tab.heatmap_data.is_some());
+    }
+
+    #[test]
+    fn counterfactual_rejects_an_out_of_range_patch() {
+        let device = rl_agent::backend::cpu_device();
+        let ncfg = rl_agent::net::NetConfig {
+            obs_dim: 19,
+            hidden: 8,
+            action_dim: 4,
+            log_std_init: -0.5,
+        };
+        let spec = rl_agent::algo::AlgoSpec::Ppo {
+            config: Default::default(),
+        };
+        let agent = rl_agent::algo::make_algorithm(&spec, &ncfg, 1, &device);
+        let normalizer = rl_agent::normalize::RunningNormalizer::new(19);
+        let mut engine = rl_agent::explain::Engine::<rl_agent::backend::Cpu> {
+            agent,
+            normalizer,
+            feature_names: rl_agent::contracts::feature_names_for(19),
+            obs_dim: 19,
+        };
+        let err = counterfactual_for(&mut engine, &[0.0; 19], &[(99, 0.0)]).unwrap_err();
+        assert!(err.contains("99"), "{err}");
+    }
 
     #[test]
     fn latest_trace_index_picks_the_newest_record_with_a_trace() {
