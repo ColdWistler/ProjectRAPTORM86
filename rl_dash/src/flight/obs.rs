@@ -65,7 +65,17 @@ pub fn read_obs_manifest(run_dir: &Path) -> Result<ObsManifest, String> {
     let ring_slots = json
         .get("obs_ring_slots")
         .and_then(|v| v.as_u64())
-        .unwrap_or(rl_agent::stream::RING_SLOTS as u64) as usize;
+        .unwrap_or(rl_agent::stream::RING_SLOTS as u64)
+        .max(1) as usize;
+    // Reject a stride this reader cannot use here, while it is a value in a
+    // struct, not a divisor: a zero or mismatched stride would otherwise panic
+    // the integer divisions in `decode_records` and `read_obs_ring`.
+    let expected = rl_agent::stream::OBS_BYTES;
+    if record_bytes != expected {
+        return Err(format!(
+            "manifest record stride {record_bytes} does not match this reader's {expected}"
+        ));
+    }
     Ok(ObsManifest {
         obs_dim,
         record_bytes,
@@ -283,7 +293,9 @@ mod tests {
         for i in 0..10u32 {
             bytes.extend(record(0, i, i as f32));
         }
-        let slots = manifest_ring_slots(); // 8
+        // Read the ring size from the manifest this test wrote, rather than repeating
+        // it — the slot count is the writer's, not the reader's, to choose.
+        let slots = read_obs_manifest(&dir).unwrap().ring_slots;
         let whole = rl_agent::stream::OBS_BYTES * slots;
         assert!(bytes.len() > whole);
         let mut ring = vec![0u8; whole];
@@ -331,6 +343,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unusable_stride_is_rejected_where_it_is_read_not_at_the_division() {
+        // A zero stride reaches two integer divisions, and a mismatched one
+        // decodes garbage; both must fail at the manifest.
+        for stride in [0, 1, 4] {
+            let dir = std::env::temp_dir().join(format!(
+                "dash_obs_stride_{}_{}",
+                stride,
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join(MANIFEST_FILE),
+                format!(r#"{{"obs_dim":19,"obs_bytes_per_frame":{stride}}}"#),
+            )
+            .unwrap();
+            let err = read_obs_manifest(&dir).unwrap_err();
+            assert!(err.contains("stride"), "{err}");
+            assert!(err.contains(&stride.to_string()), "{err}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn a_manifest_without_obs_dim_names_it_as_a_pre_v3_run() {
         let dir = std::env::temp_dir().join(format!("dash_obs_v2_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -343,9 +379,5 @@ mod tests {
         let err = read_obs_manifest(&dir).unwrap_err();
         assert!(err.contains("no obs_dim"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn manifest_ring_slots() -> usize {
-        8
     }
 }

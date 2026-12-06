@@ -360,7 +360,7 @@ impl ExplainTab {
         ui.collapsing("Counterfactual Explorer", |ui| {
             let names = self.counterfactual_names();
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Zero control surfaces").clicked() {
+                if ui.button("Zero control surface deflections").clicked() {
                     self.apply_preset(
                         &names,
                         &[
@@ -434,7 +434,16 @@ impl ExplainTab {
         }
         let mut patches = Vec::new();
         if zero_mission {
-            for i in rl_agent::contracts::AVIONICS_CHANNELS..names.len() {
+            let first_mission = rl_agent::contracts::AVIONICS_CHANNELS;
+            if names.len() <= first_mission {
+                // An avionics run has no mission channels to zero; saying so
+                // beats silently comparing the policy against itself.
+                self.counterfactual_error = Some(format!(
+                    "this run has no mission channels ({first_mission} feature names, all avionics)"
+                ));
+                return;
+            }
+            for i in first_mission..names.len() {
                 patches.push((i, 0.0));
             }
         } else {

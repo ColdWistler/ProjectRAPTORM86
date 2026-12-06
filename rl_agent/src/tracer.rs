@@ -115,8 +115,15 @@ pub fn trace_iteration<B: AutodiffBackend<FloatElem = f32>>(
             .enumerate()
             .collect();
 
-        // Sort by absolute value descending
-        attr.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap());
+        // Sort by absolute value descending. `unwrap_or(Equal)` keeps a NaN
+        // attribution (diverged policy) from panicking the trainer — the
+        // sorted order for one NaN pair is undefined, but the run continues
+        // and the non-finite value is visible in the trace.
+        attr.sort_by(|a, b| {
+            b.1.abs()
+                .partial_cmp(&a.1.abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Keep top-k
         if attr.len() > top_k {

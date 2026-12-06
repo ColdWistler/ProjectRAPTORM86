@@ -988,7 +988,6 @@ fn writer_loop(
     let mut current_obs_episode: u32 = u32::MAX;
     // Bounded so a single never-ending episode cannot exhaust memory. Episodes
     // cap at `env_max_steps` (2000 by default) so this is well clear.
-    const MAX_EPISODE_FRAMES: usize = 8192;
 
     let mut since_flush = 0usize;
     // `recv_timeout` rather than `recv`: the sink can outlive the stream handle
@@ -1104,7 +1103,7 @@ fn drain_obs_channel(
         }
         *current_episode = obs.episode;
 
-        if current_obs.len() < 8192 {
+        if current_obs.len() < MAX_EPISODE_FRAMES {
             current_obs.push(obs);
         }
     }
@@ -1132,6 +1131,13 @@ fn write_episode(dir: &Path, episode: u32, frames: &[Frame]) -> std::io::Result<
     }
     w.flush()
 }
+
+/// Cap on the frames and observation records kept for one episode in memory.
+///
+/// Episodes are bounded by `env_max_steps` (2000 by default), so this is well
+/// clear of a normal run; it exists so a misconfigured run that never ends an
+/// episode cannot exhaust memory.
+const MAX_EPISODE_FRAMES: usize = 8192;
 
 /// Path of the replay file for an episode.
 pub fn episode_path(dir: &Path, episode: u32) -> PathBuf {
@@ -1855,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn obs_sidecar_joins_by_episode_and_step_when_records_are_dropped() {
+    fn obs_sidecar_joins_by_episode_and_step_when_a_record_is_missing() {
         let dir = tmp_dir("obs_join");
         let (frame_sink, obs_sink, stream) = FrameStream::start_with_dim(&dir, 19).unwrap();
 
@@ -1866,7 +1872,8 @@ mod tests {
                     step,
                     ..Default::default()
                 });
-                // Deliberately skip (ep 1, step 2) to simulate a lossy channel.
+                // Deliberately never send (ep 1, step 2): a record the producer did not
+                // push, which is what a dropped frame and its obs look like.
                 if !(ep == 1 && step == 2) {
                     let mut values = [0.0f32; crate::contracts::MISSION_OBS_DIM];
                     let v = ep as f32 * 10.0 + step as f32;
