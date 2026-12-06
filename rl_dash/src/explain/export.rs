@@ -108,13 +108,9 @@ fn markdown_to_html(md: &str) -> String {
                 table_header_written = false;
             }
 
-            // Check if this is a separator row (|---|---|)
-            let is_separator = trimmed.contains("---") || trimmed.contains("===");
-
-            if is_separator {
-                // This is a separator row - the previous row was the header
-                // We'll handle this by marking the previous row as header
-                // For now, just skip separator rows
+            // A separator row is made only of dashes and colons in every
+            // cell (Markdown alignment syntax), not merely containing "---".
+            if is_separator_row(trimmed) {
                 i += 1;
                 continue;
             }
@@ -128,6 +124,11 @@ fn markdown_to_html(md: &str) -> String {
 
         // Lists
         if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+            if in_table {
+                html.push_str("</table>\n");
+                in_table = false;
+                table_header_written = false;
+            }
             if !in_list {
                 html.push_str("<ul>\n");
                 in_list = true;
@@ -151,7 +152,19 @@ fn markdown_to_html(md: &str) -> String {
                 html.push_str("</ul>\n");
                 in_list = false;
             }
+            if in_table {
+                html.push_str("</table>\n");
+                in_table = false;
+                table_header_written = false;
+            }
         } else {
+            // A non-table line ends any table immediately, even without a
+            // blank line between them.
+            if in_table {
+                html.push_str("</table>\n");
+                in_table = false;
+                table_header_written = false;
+            }
             if !in_para {
                 html.push_str("<p>");
                 in_para = true;
@@ -176,17 +189,34 @@ fn markdown_to_html(md: &str) -> String {
     html
 }
 
+/// `true` when a table line is a Markdown alignment separator (`|---|---|`).
+///
+/// Every cell must be three or more dashes, optionally wrapped in colons.
+/// Testing only for the substring `---` wrongly eats data rows such as
+/// `| x---y | 2 |`.
+fn is_separator_row(line: &str) -> bool {
+    let cells: Vec<&str> = line
+        .trim()
+        .trim_start_matches('|')
+        .trim_end_matches('|')
+        .split('|')
+        .map(str::trim)
+        .collect();
+    !cells.is_empty()
+        && cells.iter().all(|c| {
+            let c = c.trim_matches(':');
+            c.len() >= 3 && c.chars().all(|ch| ch == '-')
+        })
+}
+
 /// Convert a single table row to HTML.
 ///
 /// Not yet wired into the Export UI (stub), hence allow dead_code.
 #[allow(dead_code)]
 fn table_row_to_html(line: &str, is_header: bool) -> String {
-    let cells: Vec<&str> = line
-        .split('|')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if cells.is_empty() {
+    let inner = line.trim().trim_start_matches('|').trim_end_matches('|');
+    let cells: Vec<&str> = inner.split('|').map(str::trim).collect();
+    if cells.is_empty() || (cells.len() == 1 && cells[0].is_empty()) {
         return String::new();
     }
 
@@ -200,14 +230,50 @@ fn table_row_to_html(line: &str, is_header: bool) -> String {
     row
 }
 
+/// Convert a tiny inline-markdown subset to HTML.
+///
+/// A single left-to-right scan: each marker opens or closes its tag and is
+/// never emitted as text; every actual input character is escaped exactly
+/// once. A tag left open at end of input is closed there so the output is
+/// always balanced.
+///
 /// Not yet wired into the Export UI (stub), hence allow dead_code.
 #[allow(dead_code)]
 fn markdown_inline(text: &str) -> String {
-    // Bold
-    let mut result = text.replace("**", "<strong>").replace("**", "</strong>");
-    result = result.replace("__", "<em>").replace("__", "</em>");
-    result = result.replace("`", "<code>").replace("`", "</code>");
-    html_escape(&result)
+    let mut out = String::new();
+    let mut rest = text;
+    let (mut bold, mut em, mut code) = (false, false, false);
+    while !rest.is_empty() {
+        let (open, close, marker, flag) = if rest.starts_with("**") {
+            ("<strong>", "</strong>", "**", &mut bold)
+        } else if rest.starts_with("__") {
+            ("<em>", "</em>", "__", &mut em)
+        } else if rest.starts_with('`') {
+            ("<code>", "</code>", "`", &mut code)
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push_str(&html_escape(&ch.to_string()));
+            rest = &rest[ch.len_utf8()..];
+            continue;
+        };
+        if *flag {
+            out.push_str(close);
+        } else {
+            out.push_str(open);
+        }
+        *flag = !*flag;
+        rest = &rest[marker.len()..];
+    }
+    if bold {
+        out.push_str("</strong>");
+    }
+    if em {
+        out.push_str("</em>");
+    }
+    if code {
+        out.push_str("</code>");
+    }
+    out
 }
 
 /// Generate SVG bar chart for attribution values.
@@ -215,44 +281,43 @@ fn markdown_inline(text: &str) -> String {
 /// Not yet wired into the Export UI (stub), hence allow dead_code.
 #[allow(dead_code)]
 pub fn svg_bars(values: &[f32], labels: &[String]) -> String {
-    if values.is_empty() || labels.is_empty() {
+    if values.is_empty() {
         return String::new();
     }
-
-    let max_val = values
-        .iter()
-        .fold(f32::NEG_INFINITY, |a, &b| a.max(b))
-        .max(1e-6);
+    // Scale by the largest magnitude so a negative attribution is as visible
+    // as a positive one, and draw it from the zero line leftwards.
+    let max_abs = values.iter().fold(0.0f32, |a, &b| a.max(b.abs())).max(1e-6);
     let bar_height = 20;
     let bar_gap = 5;
     let label_width = 100;
     let chart_width = 400;
     let total_height = (bar_height + bar_gap) * values.len() as u32;
 
-    let mut svg = String::new();
-    svg.push_str(&format!(
+    let mut svg = format!(
         "<svg width=\"{}\" height=\"{}\" xmlns=\"http://www.w3.org/2000/svg\">\n",
         chart_width + label_width,
         total_height
-    ));
-
-    for (i, (&val, label)) in values.iter().zip(labels.iter()).enumerate() {
+    );
+    for (i, &val) in values.iter().enumerate() {
+        let label = labels.get(i).cloned().unwrap_or_else(|| format!("f{i}"));
         let y = (i as u32) * (bar_height + bar_gap);
-        let bar_width = ((val / max_val.max(1e-6)) * chart_width as f32) as u32;
-
+        let width = ((val.abs() / max_abs) * chart_width as f32) as u32;
+        let x = if val < 0.0 {
+            label_width + chart_width - width
+        } else {
+            label_width
+        };
+        let fill = if val < 0.0 { "tomato" } else { "steelblue" };
         svg.push_str(&format!(
             "<text x=\"5\" y=\"{}\" font-family=\"monospace\" font-size=\"12\" fill=\"black\">{}</text>\n",
-            y + bar_height - 4, html_escape(label)
+            y + bar_height - 4,
+            html_escape(&label)
         ));
         svg.push_str(&format!(
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"steelblue\"/>\n",
-            label_width,
-            y,
-            bar_width,
+            "<rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{}\" fill=\"{fill}\"/>\n",
             bar_height - 2
         ));
     }
-
     svg.push_str("</svg>\n");
     svg
 }
@@ -296,5 +361,71 @@ mod tests {
         assert!(html.contains("<ul>"));
         assert!(html.contains("<li>Item 1</li>"));
         assert!(html.contains("<li>Item 2</li>"));
+    }
+
+    #[test]
+    fn inline_markup_is_emitted_as_tags_not_escaped_text() {
+        let html = markdown_to_html("- **Steps**: 12 and `code` and __em__");
+        assert!(html.contains("<strong>Steps</strong>"), "{html}");
+        assert!(html.contains("<code>code</code>"), "{html}");
+        assert!(html.contains("<em>em</em>"), "{html}");
+        assert!(!html.contains("&lt;strong&gt;"), "{html}");
+    }
+
+    #[test]
+    fn unmatched_inline_marker_leaves_balanced_output() {
+        let html = markdown_to_html("a **b");
+        assert_eq!(
+            html.matches("<strong>").count(),
+            html.matches("</strong>").count(),
+            "{html}"
+        );
+        assert!(html.contains('b'), "{html}");
+        assert!(!html.contains("&lt;strong&gt;"), "{html}");
+    }
+
+    #[test]
+    fn blank_line_closes_a_table() {
+        let html = markdown_to_html("| A | B |\n|---|---|\n| 1 | 2 |\n\nafter");
+        let table_end = html.find("</table>").expect("table closed");
+        let para = html.find("<p>after</p>").expect("paragraph after table");
+        assert!(table_end < para, "{html}");
+        assert!(
+            !html[..table_end].contains("<p>"),
+            "paragraph leaked into table: {html}"
+        );
+    }
+
+    #[test]
+    fn separator_row_is_only_dashes_and_colons() {
+        let html = markdown_to_html("| A | B |\n|---|---|\n| x---y | 2 |");
+        assert!(html.contains("<td>x---y</td>"), "{html}");
+    }
+
+    #[test]
+    fn empty_cells_keep_their_column_slot() {
+        let html = markdown_to_html("| A | B | C |\n|---|---|---|\n| 1 |  | 3 |");
+        assert!(html.contains("<td>1</td>"), "{html}");
+        assert!(html.contains("<td></td>"), "{html}");
+        assert!(html.contains("<td>3</td>"), "{html}");
+    }
+
+    #[test]
+    fn svg_bars_handles_negative_values_and_mismatched_lengths() {
+        let svg = svg_bars(&[1.0, -1.0], &["up".to_string(), "down".to_string()]);
+        assert!(svg.contains("<svg"));
+        assert!(svg.contains("<rect"), "{svg}");
+        assert!(svg.contains("steelblue"));
+        assert!(
+            svg.contains("tomato"),
+            "negative bar needs a distinct fill: {svg}"
+        );
+
+        let svg = svg_bars(&[1.0, 2.0, 3.0], &["a".to_string()]);
+        assert!(svg.contains("a"));
+        assert!(
+            svg.contains("f1"),
+            "missing label should be synthesized: {svg}"
+        );
     }
 }
