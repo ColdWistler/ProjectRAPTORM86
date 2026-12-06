@@ -3,17 +3,11 @@
 use crate::flight::wire::Sample;
 
 /// Report generated for an episode.
-///
-/// Not yet wired into the Export UI (stub), hence allow dead_code.
-#[allow(dead_code)]
 pub struct EpisodeReport {
     pub markdown: String,
 }
 
 /// Build a decision-audit report for an episode.
-///
-/// Not yet wired into the Export UI (stub), hence allow dead_code.
-#[allow(dead_code)]
 pub fn build_episode_report(
     title: &str,
     frames: &[Sample],

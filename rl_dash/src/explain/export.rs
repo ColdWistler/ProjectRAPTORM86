@@ -1,9 +1,6 @@
 //! Export utilities for decision-audit reports.
 
 /// Convert a markdown report to standalone HTML.
-///
-/// Not yet wired into the Export UI buttons (stub), hence allow dead_code.
-#[allow(dead_code)]
 pub fn to_html(md: &str, title: &str) -> String {
     let mut html = String::new();
     html.push_str("<!DOCTYPE html>\n<html>\n<head>\n");
@@ -19,9 +16,6 @@ pub fn to_html(md: &str, title: &str) -> String {
 }
 
 /// Default CSS styles for the HTML export.
-///
-/// Not yet wired into the Export UI (stub), hence allow dead_code.
-#[allow(dead_code)]
 const DEFAULT_STYLE: &str = r#"
 body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }
 h1, h2, h3 { color: #1a1a2e; }
@@ -37,9 +31,6 @@ img { max-width: 100%; height: auto; }
 "#;
 
 /// Simple HTML escaping.
-///
-/// Not yet wired into the Export UI (stub), hence allow dead_code.
-#[allow(dead_code)]
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -49,9 +40,6 @@ fn html_escape(s: &str) -> String {
 }
 
 /// Convert markdown to HTML (subset: headings, tables, lists, paragraphs).
-///
-/// Not yet wired into the Export UI (stub), hence allow dead_code.
-#[allow(dead_code)]
 fn markdown_to_html(md: &str) -> String {
     let mut html = String::new();
     let mut in_list = false;
@@ -210,9 +198,6 @@ fn is_separator_row(line: &str) -> bool {
 }
 
 /// Convert a single table row to HTML.
-///
-/// Not yet wired into the Export UI (stub), hence allow dead_code.
-#[allow(dead_code)]
 fn table_row_to_html(line: &str, is_header: bool) -> String {
     let inner = line.trim().trim_start_matches('|').trim_end_matches('|');
     let cells: Vec<&str> = inner.split('|').map(str::trim).collect();
@@ -231,7 +216,6 @@ fn table_row_to_html(line: &str, is_header: bool) -> String {
 }
 
 /// Convert a tiny inline-markdown subset to HTML.
-///
 /// A single left-to-right scan: each marker opens or closes its tag and is
 /// never emitted as text; every actual input character is escaped exactly
 /// once. A tag left open at end of input is closed there so the output is

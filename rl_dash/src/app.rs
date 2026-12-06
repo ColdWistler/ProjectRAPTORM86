@@ -478,20 +478,19 @@ impl DashApp {
 
     /// Explain tab — decision trace rationale, attribution heatmaps, counterfactuals, violations.
     pub(crate) fn explain_panel(&mut self, ui: &mut egui::Ui) {
-        // Get the active run
-        let active_key = self
-            .active_group
-            .clone()
-            .unwrap_or_else(|| self.runs.keys().next().cloned().unwrap_or_default());
-        let run = self.runs.get(&active_key);
-        let run_dir = run.map(|r| r.dir.clone());
+        // `active_group` is a model label (the default grouping mode is
+        // Model), which is not a run id — resolving a run through it left the
+        // Explain tab empty for most users. The visible run is the newest one
+        // in the active group.
+        let active_id = self.active_run_ids().last().cloned();
+        let run = active_id.as_ref().and_then(|id| self.runs.get(id));
 
         if self.explain_tab.is_none() {
             self.explain_tab = Some(crate::explain::ExplainTab::new());
         }
 
         if let Some(explain_tab) = &mut self.explain_tab {
-            explain_tab.ui(ui, run, run_dir.as_deref(), &[]);
+            explain_tab.ui(ui, run);
             explain_tab.poll_results();
         }
     }
