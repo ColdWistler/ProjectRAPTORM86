@@ -1,112 +1,169 @@
-//! A tiny run with tracing + guidelines must emit v2 keys in metrics.jsonl.
-use rl_agent::algo::AlgoSpec;
-use rl_agent::guidelines::load_guidelines;
-use rl_agent::net::NetConfig;
-use rl_agent::ppo::PpoConfig;
-use rl_agent::tracer::TraceConfig;
-use rl_agent::trainer::TrainerConfig;
-use std::fs;
+//! End-to-end: a CLI training run writes telemetry v2 trace/conformance keys,
+//! and `--no-trace` writes a v1-shaped record.
 
-fn make_tiny_config() -> (TrainerConfig, NetConfig, AlgoSpec, String) {
-    let tcfg = TrainerConfig {
-        iterations: 1,
-        rollout_steps: 32,
-        env_max_steps: 100,
-        env_dt: 1.0 / 30.0,
-        imitate_episodes: 0,
-        dagger_rounds: 0,
-        freeze_normalizer: false,
-        seed: 42,
-        save_every: 0,
-        print_every: 0,
-        eval_episodes: 0,
-        eval_every: 0,
-        checkpoint_dir: "checkpoints".to_string(),
-        decision_trace: TraceConfig {
-            enabled: true,
-            sample_steps: 5,
-            top_k: 5,
-        },
-    };
-    let ncfg = NetConfig {
-        obs_dim: 19,
-        hidden: 16,
-        action_dim: 4,
-        log_std_init: -0.5,
-    };
-    let spec = AlgoSpec::Ppo {
-        config: PpoConfig::default(),
-    };
-    let config_path = "aircraft.toml".to_string();
-    (tcfg, ncfg, spec, config_path)
+use std::process::Command;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_rl_agent")
+}
+
+fn config_path() -> String {
+    if std::path::Path::new("aircraft.toml").exists() {
+        "aircraft.toml".into()
+    } else {
+        "../aircraft.toml".into()
+    }
+}
+
+fn run_dir(tag: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("raptor-trace-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    p
+}
+
+fn find_run_dir(root: &std::path::Path) -> std::path::PathBuf {
+    for entry in std::fs::read_dir(root).expect("run root") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() && path.join("metrics.jsonl").exists() {
+            return path;
+        }
+    }
+    panic!("no run dir under {}", root.display());
 }
 
 #[test]
 fn training_run_emits_trace_and_conformance() {
-    // 1. Write a guidelines TOML with one rule that WILL fire
-    let temp_dir = std::env::temp_dir().join(format!("trace_test_{}", std::process::id()));
-    fs::create_dir_all(&temp_dir).unwrap();
-    let guidelines_path = temp_dir.join("guidelines.toml");
-    fs::write(
-        &guidelines_path,
+    let root = run_dir("on");
+    let guidelines = root.join("guidelines.toml");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        &guidelines,
         r#"
 [[rule]]
 id = "always-fire"
 severity = "warning"
 description = "Always fire for testing"
-all = [
-  { metric = "airspeed", op = "greater", value = 0.0 },
-]
+all = [{ metric = "airspeed", op = "greater", value = 0.0 }]
 "#,
     )
     .unwrap();
 
-    let _ = make_tiny_config();
+    let out = Command::new(bin())
+        .args([
+            "--mode",
+            "train",
+            "--algo",
+            "ppo",
+            "--backend",
+            "cpu",
+            "--iterations",
+            "1",
+            "--rollout",
+            "32",
+            "--env-max-steps",
+            "32",
+            "--seed",
+            "42",
+            "--telemetry",
+            "on",
+            "--stream",
+            "off",
+            "--trace-samples",
+            "3",
+            "--trace-top-k",
+            "3",
+            "--run-dir",
+        ])
+        .arg(&root)
+        .arg("--checkpoint")
+        .arg(root.join("ckpt"))
+        .arg("--guidelines")
+        .arg(&guidelines)
+        .arg("--config")
+        .arg(config_path())
+        .output()
+        .expect("run rl_agent");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
 
-    // We need to run the training in-process. Since we can't easily call the
-    // private run_with_env, we'll check that the CLI with these flags produces
-    // the expected output. For now, let's test the components directly.
+    let dir = find_run_dir(&root);
+    let text = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
+    let line: serde_json::Value =
+        serde_json::from_str(text.lines().next().expect("record")).unwrap();
 
-    // Test that guidelines load and evaluate
-    let guidelines = load_guidelines(&guidelines_path).unwrap();
-    assert_eq!(guidelines.rules.len(), 1);
-    assert_eq!(guidelines.rules[0].id, "always-fire");
+    let trace = line.get("decision_trace").expect("decision_trace present");
+    assert!(trace["sample_steps"].as_array().map(Vec::len).unwrap_or(0) <= 3);
+    assert_eq!(
+        trace["sample_steps"].as_array().map(Vec::len),
+        trace["topk_features"].as_array().map(Vec::len)
+    );
+    assert!(line.get("conformance").is_some(), "conformance present");
+    let violations = line["conformance"]["violations_per_rule"]
+        .as_array()
+        .expect("per-rule");
+    assert!(
+        violations.iter().any(|v| v[0] == "always-fire"),
+        "{violations:?}"
+    );
 
-    // Create a frame that will trigger the rule
-    let frame = rl_agent::stream::Frame {
-        airspeed: 50.0,
-        ..Default::default()
-    };
-    let violations = guidelines.evaluate(&frame);
-    assert_eq!(violations.len(), 1);
-    assert_eq!(violations[0].id, "always-fire");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("run.json")).unwrap()).unwrap();
+    assert_eq!(
+        manifest["feature_names"].as_array().map(Vec::len),
+        Some(rl_agent::AVIONICS_OBS_DIM),
+    );
 
-    // Cleanup
-    let _ = fs::remove_dir_all(&temp_dir);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
-fn no_trace_flag_keeps_v1_shape() {
-    let tcfg = TrainerConfig {
-        iterations: 1,
-        rollout_steps: 32,
-        env_max_steps: 100,
-        env_dt: 1.0 / 30.0,
-        imitate_episodes: 0,
-        dagger_rounds: 0,
-        freeze_normalizer: false,
-        seed: 42,
-        save_every: 0,
-        print_every: 0,
-        eval_episodes: 0,
-        eval_every: 0,
-        checkpoint_dir: "checkpoints".to_string(),
-        decision_trace: TraceConfig {
-            enabled: false,
-            sample_steps: 5,
-            top_k: 5,
-        },
-    };
-    // The trace config when disabled should not emit decision_trace keys
-    assert!(!tcfg.decision_trace.enabled);
+fn no_trace_run_omits_the_v2_keys() {
+    let root = run_dir("off");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let out = Command::new(bin())
+        .args([
+            "--mode",
+            "train",
+            "--algo",
+            "ppo",
+            "--backend",
+            "cpu",
+            "--iterations",
+            "1",
+            "--rollout",
+            "32",
+            "--env-max-steps",
+            "32",
+            "--seed",
+            "42",
+            "--telemetry",
+            "on",
+            "--stream",
+            "off",
+            "--no-trace",
+            "--guidelines",
+            "",
+            "--run-dir",
+        ])
+        .arg(&root)
+        .arg("--checkpoint")
+        .arg(root.join("ckpt"))
+        .arg("--config")
+        .arg(config_path())
+        .output()
+        .expect("run rl_agent");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+
+    let dir = find_run_dir(&root);
+    let text = std::fs::read_to_string(dir.join("metrics.jsonl")).unwrap();
+    let line: serde_json::Value =
+        serde_json::from_str(text.lines().next().expect("record")).unwrap();
+    assert!(line.get("decision_trace").is_none(), "{line}");
+    assert!(line.get("conformance").is_none(), "{line}");
+
+    let _ = std::fs::remove_dir_all(&root);
 }

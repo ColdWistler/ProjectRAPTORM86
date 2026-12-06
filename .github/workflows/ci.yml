@@ -29,3 +29,7 @@ jobs:
         run: cargo test -p rl_dash -q
       - name: Test rl_agent
         run: cargo test -p rl_agent -q
+      - name: Clippy rl_agent explain
+        run: cargo clippy -p rl_agent --all-targets --features explain -- -D warnings
+      - name: Test rl_agent explain
+        run: cargo test -p rl_agent --features explain -q

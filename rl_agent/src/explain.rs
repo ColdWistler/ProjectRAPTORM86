@@ -68,9 +68,18 @@ mod imp {
             })
         }
 
-        /// grad×input of the taken-action target, w.r.t. the normalized obs.
+        /// grad×input of action dimension `dim`'s policy mean, w.r.t. the
+        /// normalized observation. For PPO/A2C/SAC/TD3 the target is
+        /// `μ_dim(obs)`; for D3QN it is `Q(s, argmax Q)`. A fixed action is
+        /// not passed into `explain_forward` because `log π(μ|s)` is constant
+        /// in the observation for a Gaussian policy, making its gradient zero.
         /// Returns len == obs_dim, signed.
-        pub fn saliency(&mut self, obs_raw: &[f32]) -> Vec<f32> {
+        pub fn saliency(&mut self, obs_raw: &[f32], dim: usize) -> Vec<f32> {
+            assert!(
+                dim < self.agent.net_config().action_dim,
+                "saliency dim {dim} out of range for action_dim {}",
+                self.agent.net_config().action_dim
+            );
             let normalized = self.normalizer.normalize_f32(obs_raw);
             let obs_dim = normalized.len();
 
@@ -78,14 +87,9 @@ mod imp {
                 .reshape([1, obs_dim])
                 .require_grad();
 
-            // Use the policy's deterministic action (mean) as the action for attribution
-            let action_arr: [f32; 4] = [0.0; 4];
-            let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), self.agent.device())
-                .reshape([1, 4]);
+            let scalar = self.agent.explain_dim_scalar(obs_t.clone(), dim);
 
-            let out: ExplainOut<B> = self.agent.explain_forward(obs_t.clone(), action_t);
-
-            let grads = out.scalar.backward();
+            let grads = scalar.backward();
             let g = obs_t.grad(&grads).expect("grad must exist");
             let grad_vec: Vec<f32> = g.into_data().to_vec::<f32>().expect("grad f32");
 
@@ -194,6 +198,8 @@ mod tests {
     use crate::net::NetConfig;
     #[cfg(feature = "explain")]
     use crate::ppo::PpoConfig;
+    #[cfg(feature = "explain")]
+    use burn::tensor::Tensor;
 
     #[cfg(feature = "explain")]
     fn make_test_agent() -> Box<dyn crate::algo::Algorithm<Cpu>> {
@@ -232,44 +238,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
+    #[cfg(feature = "explain")]
+    fn dim_value(
+        agent: &mut dyn crate::algo::Algorithm<Cpu>,
+        normalizer: &crate::normalize::RunningNormalizer,
+        obs_raw: &[f32],
+        dim: usize,
+    ) -> f32 {
+        let n = normalizer.normalize_f32(obs_raw);
+        let device = crate::backend::cpu_device();
+        let t = Tensor::<Cpu, 1>::from_floats(n.as_slice(), &device).reshape([1, n.len()]);
+        agent.explain_dim_scalar(t, dim).into_scalar()
+    }
+
     #[test]
     #[cfg(feature = "explain")]
     fn saliency_matches_finite_difference_on_one_channel() {
-        let agent = make_test_agent();
+        let device = crate::backend::cpu_device();
+        let net_cfg = NetConfig {
+            obs_dim: 19,
+            hidden: 8,
+            action_dim: 4,
+            log_std_init: -0.5,
+        };
+        let spec = AlgoSpec::Ppo {
+            config: PpoConfig::default(),
+        };
+        let agent = make_algorithm(&spec, &net_cfg, 42, &device);
         let normalizer = crate::normalize::RunningNormalizer::new(19);
         let mut engine = Engine {
             agent,
-            normalizer,
+            normalizer: normalizer.clone(),
             feature_names: crate::contracts::feature_names_for(19),
             obs_dim: 19,
         };
 
-        let obs_raw = vec![0.1f32; 19];
-        let saliency = engine.saliency(&obs_raw);
+        let dim = 1usize;
+        let obs = vec![0.1f32; 19];
+        let analytic = engine.saliency(&obs, dim);
+        let normalized = normalizer.normalize_f32(&obs);
+        let h = 1e-2f32;
 
-        // Check that all values are finite
-        assert!(saliency.iter().all(|v| v.is_finite()));
-        assert_eq!(saliency.len(), 19);
+        for i in 0..obs.len() {
+            let mut plus = obs.clone();
+            let mut minus = obs.clone();
+            plus[i] += h;
+            minus[i] -= h;
+            let f_plus = dim_value(engine.agent.as_mut(), &normalizer, &plus, dim);
+            let f_minus = dim_value(engine.agent.as_mut(), &normalizer, &minus, dim);
+            let numeric = ((f_plus - f_minus) / (2.0 * h)) * normalized[i];
+            assert!(
+                (analytic[i] - numeric).abs() <= 1e-2 * (1.0 + numeric.abs()),
+                "channel {i}: analytic {} vs numeric {}",
+                analytic[i],
+                numeric
+            );
+        }
     }
 
     #[test]
     #[cfg(feature = "explain")]
     fn integrated_gradients_satisfies_completeness() {
-        let agent = make_test_agent();
+        let device = crate::backend::cpu_device();
+        let net_cfg = NetConfig {
+            obs_dim: 19,
+            hidden: 8,
+            action_dim: 4,
+            log_std_init: -0.5,
+        };
+        let spec = AlgoSpec::Ppo {
+            config: PpoConfig::default(),
+        };
+        let agent = make_algorithm(&spec, &net_cfg, 42, &device);
         let normalizer = crate::normalize::RunningNormalizer::new(19);
         let mut engine = Engine {
             agent,
-            normalizer,
+            normalizer: normalizer.clone(),
             feature_names: crate::contracts::feature_names_for(19),
             obs_dim: 19,
         };
 
-        let obs_raw = vec![0.1f32; 19];
-        let baseline_raw = vec![0.0f32; 19];
-        let attr = engine.integrated_gradients(&obs_raw, 1, 64, &baseline_raw);
-
-        assert!(attr.iter().all(|v| v.is_finite()));
-        assert_eq!(attr.len(), 19);
+        let dim = 1usize;
+        let obs = vec![0.1f32; 19];
+        let baseline = vec![0.0f32; 19];
+        let attr = engine.integrated_gradients(&obs, dim, 64, &baseline);
+        let sum: f32 = attr.iter().sum();
+        let f_obs = dim_value(engine.agent.as_mut(), &normalizer, &obs, dim);
+        let f_base = dim_value(engine.agent.as_mut(), &normalizer, &baseline, dim);
+        let delta = f_obs - f_base;
+        assert!(
+            (sum - delta).abs() <= 1e-2 * (1.0 + delta.abs()),
+            "IG sum {sum} vs F(obs)-F(base) {delta}"
+        );
     }
 
     #[test]
@@ -283,12 +343,16 @@ mod tests {
             feature_names: crate::contracts::feature_names_for(19),
             obs_dim: 19,
         };
-
-        let obs_raw = vec![0.1f32; 19];
-        let patches = vec![(crate::contracts::OBS_BARO_ALTITUDE, 1000.0)];
-        let mu = engine.counterfactual(&obs_raw, &patches);
-
-        assert_eq!(mu.len(), 4);
-        assert!(mu.iter().all(|v| v.is_finite()));
+        let obs = vec![0.1f32; 19];
+        let baseline = engine.counterfactual(&obs, &[]);
+        let patched = engine.counterfactual(&obs, &[(crate::contracts::OBS_BARO_ALTITUDE, 1000.0)]);
+        assert_eq!(patched.len(), 4);
+        assert!(patched.iter().all(|v| v.is_finite()));
+        let l1: f32 = baseline
+            .iter()
+            .zip(&patched)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(l1 > 1e-6, "a 1000 m patch must move the policy mean");
     }
 }

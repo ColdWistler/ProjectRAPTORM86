@@ -208,6 +208,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "eval-every",
     "expert-map",
     "gamma",
+    "guidelines",
     "hidden",
     "hysteresis",
     "imitate-episodes",
