@@ -5,6 +5,7 @@
 //! This module decodes those files at the published layout and draws them
 //! with egui's painter — no GPU pipeline, no extra dependencies.
 
+pub mod obs;
 pub mod reader;
 pub mod tab;
 pub mod view;
