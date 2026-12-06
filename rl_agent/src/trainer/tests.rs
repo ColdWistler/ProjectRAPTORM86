@@ -199,6 +199,43 @@ fn tiny_tcfg() -> TrainerConfig {
 }
 
 #[test]
+fn observer_writes_the_normalized_obs_sidecar_for_every_frame() {
+    let mut obs = TrainObserver::pending(true, false);
+    let run_dir = trained_with_observer(&mut obs, tiny_tcfg());
+    // Drop so the writer flushes the tail and the obs episode files.
+    drop(obs);
+
+    let obs_path = run_dir.join(crate::stream::OBS_FILE);
+    let head_path = run_dir.join(crate::stream::OBS_HEAD_FILE);
+    let bytes = std::fs::read(&obs_path).expect("obs.bin");
+    assert_eq!(
+        bytes.len(),
+        crate::stream::RING_SLOTS * crate::stream::OBS_BYTES,
+        "the obs ring must be the manifest's fixed size"
+    );
+    let head = u64::from_le_bytes(std::fs::read(&head_path).unwrap()[..8].try_into().unwrap());
+    assert!(head > 0, "the writer never published obs records");
+
+    let manifest: crate::stream::StreamManifest = serde_json::from_str(
+        &std::fs::read_to_string(run_dir.join(crate::stream::STREAM_MANIFEST)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest.obs_dim, AVIONICS_OBS_DIM);
+    assert_eq!(manifest.obs_bytes_per_frame, crate::stream::OBS_BYTES);
+
+    let episodes = run_dir.join(crate::stream::EPISODES_DIR);
+    let mut obs_eps: Vec<_> = std::fs::read_dir(&episodes)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("f32"))
+        .filter(|p| p.file_name().unwrap().to_string_lossy().contains(".obs."))
+        .collect();
+    obs_eps.sort();
+    assert!(!obs_eps.is_empty(), "no per-episode obs file was written");
+}
+
+#[test]
 fn observer_writes_a_frame_ring_the_trainer_actually_filled() {
     let mut obs = TrainObserver::pending(true, false);
     let run_dir = trained_with_observer(&mut obs, tiny_tcfg());
@@ -310,6 +347,9 @@ fn observer_episodes_directory_holds_replay_files() {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "f32"))
+        // The obs sidecar writes `ep_<n>.obs.f32` alongside each frame file;
+        // this test asserts on the frame replay only.
+        .filter(|p| !p.file_name().unwrap().to_string_lossy().contains(".obs."))
         .collect();
     assert_eq!(
         files.len(),

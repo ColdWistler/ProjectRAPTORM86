@@ -94,9 +94,9 @@ pub struct ConformanceSummary {
 
 Same writer thread, same bounded-channel pattern as frames:
 
-- `obs.bin` — ring, same `RING_SLOTS` count, stride = `obs_dim × 4` bytes, holding the **post-normalization observation actually fed to the policy** at each streamed step.
+- `obs.bin` — ring, same `RING_SLOTS` count, fixed-width records of `obs_bytes_per_frame` bytes (`8 + 4 × MISSION_OBS_DIM` today), holding the **post-normalization observation actually fed to the policy** at each streamed step. Only the first `obs_dim` `f32`s of each record are meaningful; the rest are zero padding so the record width stays fixed across avionics (19) and mission (35) runs.
 - Per-episode replay: `episodes/ep_<n>.obs.f32` alongside the existing `ep_<n>.f32`, same frame count/order.
-- `stream.json` (v3) gains: `obs_dim`, `obs_bytes_per_frame`, `obs_ring_slots`. Readers without obs support ignore it; readers validate strides before use.
+- `stream.json` (v3) gains: `obs_dim`, `obs_bytes_per_frame`, `obs_ring_slots`. Readers without obs support ignore it; readers validate strides before use. Use `obs_bytes_per_frame` as the record stride — not `obs_dim × 4`, which understates a padded record. Pre-remediation runs may instead carry the legacy key `obs_record_bytes` with the same meaning; readers should accept both.
 - **Honest caveat:** exact retroactive heavy attribution requires `obs.bin`; runs recorded before this feature have no stored obs → the Explain tab shows Quick Rationale + conformance only, and offers env re-simulation as a future option (deterministic env + recorded actions in frames make replay feasible, but it is explicitly out of scope for v1).
 
 ### 5.3 Trainer-Side Lightweight Trace + Conformance

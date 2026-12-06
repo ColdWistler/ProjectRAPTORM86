@@ -333,6 +333,23 @@ impl Default for ObsRecord {
     }
 }
 
+impl ObsRecord {
+    /// Decode one record from an [`OBS_BYTES`]-length slice.
+    ///
+    /// The counterpart to the raw-slice writes in [`ObsRing`] and
+    /// [`write_obs_episode`], so readers in tests and tools parse records the
+    /// exact same way the file was produced.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != OBS_BYTES {
+            return None;
+        }
+        // SAFETY: `ObsRecord` is `#[repr(C)]` over a `u32`, another `u32` and
+        // an array of `f32` — no padding, no pointers, no invalid bit patterns.
+        // `read_unaligned` removes the alignment requirement on `bytes`.
+        Some(unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const ObsRecord) })
+    }
+}
+
 /// Bytes per observation record on disk, derived from [`ObsRecord`]'s layout.
 pub const OBS_BYTES: usize = std::mem::size_of::<ObsRecord>();
 
@@ -547,10 +564,17 @@ pub struct StreamManifest {
     /// Emitted rather than assumed so a reader can assert its own table
     /// against the writer's instead of trusting a duplicated constant.
     pub field_offsets: Vec<u16>,
-    /// Dimension of observation vector (for v3+).
+    /// Dimension of the meaningful prefix of each observation record (for
+    /// v3+). Records are always [`OBS_BYTES`] wide; only the first `obs_dim`
+    /// `f32`s carry the policy's input.
     pub obs_dim: usize,
     /// Bytes per observation record (for v3+).
-    pub obs_record_bytes: usize,
+    ///
+    /// Named `obs_bytes_per_frame` per spec §5.2. The legacy
+    /// `obs_record_bytes` spelling is accepted when reading a pre-remediation
+    /// run.
+    #[serde(alias = "obs_record_bytes")]
+    pub obs_bytes_per_frame: usize,
     /// Slots in the observation ring (for v3+).
     pub obs_ring_slots: usize,
 }
@@ -619,17 +643,24 @@ const _: () = assert!(
     "the last field must end exactly at FRAME_BYTES"
 );
 
-/// The manifest this binary writes.
-pub fn manifest() -> StreamManifest {
+/// The manifest this binary writes for a run with `obs_dim` observation
+/// channels.
+pub fn manifest_with_dim(obs_dim: usize) -> StreamManifest {
     StreamManifest {
         schema: STREAM_SCHEMA.to_string(),
         frame_bytes: FRAME_BYTES,
         ring_slots: RING_SLOTS,
         field_offsets: FRAME_FIELD_OFFSETS.to_vec(),
-        obs_dim: crate::contracts::MISSION_OBS_DIM,
-        obs_record_bytes: OBS_BYTES,
+        obs_dim,
+        obs_bytes_per_frame: OBS_BYTES,
         obs_ring_slots: RING_SLOTS,
     }
+}
+
+/// Backwards-compatible default used by tests/tools that do not know the run's
+/// observation width.
+pub fn manifest() -> StreamManifest {
+    manifest_with_dim(crate::contracts::MISSION_OBS_DIM)
 }
 
 /// Read a run's stream manifest, if it has one.
@@ -832,16 +863,29 @@ pub struct FrameStream {
 impl FrameStream {
     /// Start the writer thread for a run directory.
     ///
+    /// Assumes the mission-width observation layout ([`crate::contracts::MISSION_OBS_DIM`]).
+    /// Use [`FrameStream::start_with_dim`] when the run's observation width is
+    /// known, so the manifest advertises the real `obs_dim`.
+    ///
     /// Returns `None` when streaming is disabled (empty run dir) or the writer
     /// thread could not be spawned.
     pub fn start(run_dir: &Path) -> Option<(FrameSink, ObsSink, Self)> {
+        Self::start_with_dim(run_dir, crate::contracts::MISSION_OBS_DIM)
+    }
+
+    /// Start the writer thread for a run directory whose observations are
+    /// `obs_dim` channels wide.
+    ///
+    /// Returns `None` when streaming is disabled (empty run dir) or the writer
+    /// thread could not be spawned.
+    pub fn start_with_dim(run_dir: &Path, obs_dim: usize) -> Option<(FrameSink, ObsSink, Self)> {
         if run_dir.as_os_str().is_empty() {
             return None;
         }
         // Published before any frame exists, so a viewer can validate the
         // layout the instant the run directory appears. Best-effort: a run
         // whose manifest could not be written is still worth streaming.
-        if let Ok(json) = serde_json::to_string_pretty(&manifest()) {
+        if let Ok(json) = serde_json::to_string_pretty(&manifest_with_dim(obs_dim)) {
             let _ = std::fs::write(run_dir.join(STREAM_MANIFEST), json);
         }
         let (frame_tx, frame_rx) = sync_channel::<Frame>(CHANNEL_CAPACITY);
@@ -939,6 +983,9 @@ fn writer_loop(
     let mut current: Vec<Frame> = Vec::with_capacity(4096);
     let mut current_obs: Vec<ObsRecord> = Vec::with_capacity(4096);
     let mut current_episode: u32 = u32::MAX;
+    // Observations are drained independently of frames, so a dropped frame
+    // must not decide which obs episode is in flight.
+    let mut current_obs_episode: u32 = u32::MAX;
     // Bounded so a single never-ending episode cannot exhaust memory. Episodes
     // cap at `env_max_steps` (2000 by default) so this is well clear.
     const MAX_EPISODE_FRAMES: usize = 8192;
@@ -957,7 +1004,7 @@ fn writer_loop(
                 drain_obs_channel(
                     &obs_rx,
                     &mut current_obs,
-                    &mut current_episode,
+                    &mut current_obs_episode,
                     episodes_dir,
                     stats,
                     &mut obs_ring,
@@ -968,6 +1015,17 @@ fn writer_loop(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
         ring.push(&frame)?;
+        // Drain observations every frame. Waiting for a channel timeout would
+        // let an 8192-slot channel fill and silently drop records during a
+        // burst, even though the writer is healthy.
+        drain_obs_channel(
+            &obs_rx,
+            &mut current_obs,
+            &mut current_obs_episode,
+            episodes_dir,
+            stats,
+            &mut obs_ring,
+        )?;
         since_flush += 1;
 
         if current_episode != u32::MAX && frame.episode != current_episode {
@@ -1007,7 +1065,7 @@ fn writer_loop(
     drain_obs_channel(
         &obs_rx,
         &mut current_obs,
-        &mut current_episode,
+        &mut current_obs_episode,
         episodes_dir,
         stats,
         &mut obs_ring,
@@ -1017,7 +1075,7 @@ fn writer_loop(
         stats.episodes_written.fetch_add(1, Ordering::Relaxed);
     }
     if !current_obs.is_empty() {
-        write_obs_episode(episodes_dir, current_episode, &current_obs)?;
+        write_obs_episode(episodes_dir, current_obs_episode, &current_obs)?;
         stats.obs_episodes_written.fetch_add(1, Ordering::Relaxed);
     }
     ring.flush()?;
@@ -1797,66 +1855,57 @@ mod tests {
     }
 
     #[test]
-    fn obs_sidecar_rings_wraps_and_joins_by_key() {
-        let dir = tmp_dir("obs_ring");
-        let (frame_sink, obs_sink, mut stream) = FrameStream::start(&dir).unwrap();
+    fn obs_sidecar_joins_by_episode_and_step_when_records_are_dropped() {
+        let dir = tmp_dir("obs_join");
+        let (frame_sink, obs_sink, stream) = FrameStream::start_with_dim(&dir, 19).unwrap();
 
-        // Push 3 frames + 3 obs records for episode 0
-        for i in 0..3 {
-            let frame = Frame {
-                episode: 0,
-                step: i,
-                airspeed: 1.0 + i as f32,
-                ..Default::default()
-            };
-            frame_sink.push(frame);
-            let obs = ObsRecord {
-                episode: 0,
-                step: i,
-                values: [i as f32; crate::contracts::MISSION_OBS_DIM],
-            };
-            obs_sink.push(obs);
+        for ep in 0..2u32 {
+            for step in 0..4u32 {
+                frame_sink.push(Frame {
+                    episode: ep,
+                    step,
+                    ..Default::default()
+                });
+                // Deliberately skip (ep 1, step 2) to simulate a lossy channel.
+                if !(ep == 1 && step == 2) {
+                    let mut values = [0.0f32; crate::contracts::MISSION_OBS_DIM];
+                    let v = ep as f32 * 10.0 + step as f32;
+                    values[..19].fill(v);
+                    obs_sink.push(ObsRecord {
+                        episode: ep,
+                        step,
+                        values,
+                    });
+                }
+            }
         }
-        // Push 2 frames + 2 obs records for episode 1 with episode end
-        let frame_end = Frame {
-            episode: 1,
-            step: 0,
-            airspeed: 10.0,
-            flags: 1,
-            ..Default::default()
-        };
-        frame_sink.push(frame_end);
-        let obs_end = ObsRecord {
-            episode: 1,
-            step: 0,
-            values: [100.0; crate::contracts::MISSION_OBS_DIM],
-        };
-        obs_sink.push(obs_end);
-
-        // Wait for writer to flush by dropping sinks and joining stream
         drop(frame_sink);
         drop(obs_sink);
-        // Wait for writer thread to finish
-        let _ = stream.handle.take().map(|h| h.join());
+        drop(stream);
 
-        // Check obs.bin exists and has correct size
-        let obs_ring_path = dir.join(OBS_FILE);
-        assert!(obs_ring_path.exists());
-
-        // Check per-episode obs files
-        let ep0_path = obs_episode_path(&dir.join(EPISODES_DIR), 0);
-        let ep1_path = obs_episode_path(&dir.join(EPISODES_DIR), 1);
-        assert!(ep0_path.exists());
-        assert!(ep1_path.exists());
-
-        // Read back ep0 and verify values
-        let ep0_data = std::fs::read(&ep0_path).unwrap();
-        assert_eq!(ep0_data.len(), 3 * OBS_BYTES);
-
-        // Read back ep1 and verify values
-        let ep1_data = std::fs::read(&ep1_path).unwrap();
-        assert_eq!(ep1_data.len(), OBS_BYTES);
-
+        let bytes = std::fs::read(dir.join(OBS_FILE)).unwrap();
+        let head = u64::from_le_bytes(
+            std::fs::read(dir.join(OBS_HEAD_FILE)).unwrap()[..8]
+                .try_into()
+                .unwrap(),
+        );
+        let n = head as usize;
+        assert_eq!(n, 7, "one record was dropped");
+        let mut joined = std::collections::BTreeMap::new();
+        for i in 0..n {
+            let off = (i % RING_SLOTS) * OBS_BYTES;
+            let rec = ObsRecord::decode(&bytes[off..off + OBS_BYTES]).unwrap();
+            joined.insert((rec.episode, rec.step), rec.values[0]);
+        }
+        for ep in 0..2u32 {
+            for step in 0..4u32 {
+                let expected = ep as f32 * 10.0 + step as f32;
+                match joined.get(&(ep, step)) {
+                    Some(v) => assert_eq!(*v, expected, "wrong record at ({ep},{step})"),
+                    None => assert_eq!((ep, step), (1, 2), "only the dropped key may be missing"),
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1865,7 +1914,7 @@ mod tests {
         let m = manifest();
         assert_eq!(m.schema, "rl_agent.stream.v3");
         assert_eq!(m.obs_dim, crate::contracts::MISSION_OBS_DIM);
-        assert_eq!(m.obs_record_bytes, OBS_BYTES);
+        assert_eq!(m.obs_bytes_per_frame, OBS_BYTES);
         assert_eq!(m.obs_ring_slots, RING_SLOTS);
     }
 }

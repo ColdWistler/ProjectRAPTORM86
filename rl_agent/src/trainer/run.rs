@@ -313,7 +313,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
     // it here rather than before the run means the stream always lands in the
     // same directory the manifest describes — no predicted run id.
     if let Some(w) = tele.as_ref() {
-        obs.bind(w.run_dir())?;
+        obs.bind(w.run_dir(), ncfg.obs_dim)?;
     }
 
     let mut obs_vec = env.reset();
@@ -514,6 +514,17 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
 
                     if streaming {
                         obs.frames.push(frame);
+                        // The exact vector the policy consumed, not a
+                        // re-normalized copy: `norm` was frozen for this
+                        // rollout, so it is what the action was chosen from.
+                        let mut values = [0.0f32; crate::contracts::MISSION_OBS_DIM];
+                        let n = norm.len().min(values.len());
+                        values[..n].copy_from_slice(&norm[..n]);
+                        obs.obs.push(crate::stream::ObsRecord {
+                            episode: episode_id,
+                            step: step as u32,
+                            values,
+                        });
                     }
                 }
             }

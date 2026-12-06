@@ -19,6 +19,8 @@ use std::path::Path;
 pub struct TrainObserver {
     /// Where per-step flight frames are published.
     pub frames: crate::stream::FrameSink,
+    /// Post-normalization observations for the v3 sidecar.
+    pub obs: crate::stream::ObsSink,
     /// GUI→trainer command channel, polled once per iteration.
     pub control: crate::stream::ControlChannel,
     /// Writer thread handle. `None` when streaming is off or not yet bound.
@@ -44,6 +46,7 @@ impl TrainObserver {
     pub fn disabled() -> Self {
         Self {
             frames: crate::stream::FrameSink::disabled(),
+            obs: crate::stream::ObsSink::disabled(),
             control: crate::stream::ControlChannel::disabled(),
             stream: None,
             wants_frames: false,
@@ -65,18 +68,19 @@ impl TrainObserver {
     /// Called by the trainer immediately after telemetry opens the run, since
     /// that is the first moment the directory exists. Binding twice is a no-op,
     /// so an already-live observer is safe to pass in.
-    pub fn bind(&mut self, run_dir: &std::path::Path) -> std::io::Result<()> {
+    pub fn bind(&mut self, run_dir: &std::path::Path, obs_dim: usize) -> std::io::Result<()> {
         if self.frames.is_enabled() || run_dir.as_os_str().is_empty() {
             return Ok(());
         }
         if self.wants_frames {
             // Degrade to no streaming rather than failing the run: observation
             // must never be the reason training cannot start.
-            if let Some((sink, obs_sink, stream)) = crate::stream::FrameStream::start(run_dir) {
+            if let Some((sink, obs_sink, stream)) =
+                crate::stream::FrameStream::start_with_dim(run_dir, obs_dim)
+            {
                 self.frames = sink;
+                self.obs = obs_sink;
                 self.stream = Some(stream);
-                // Note: obs_sink is not used yet; it will be integrated in a future step
-                let _ = obs_sink;
             }
         }
         if self.wants_control {
