@@ -86,7 +86,8 @@ const METRIC_WHITELIST: &[&str] = &[
 
 /// Parse and validate a guidelines TOML file.
 pub fn load_guidelines(path: &Path) -> Result<Guidelines, Box<dyn std::error::Error>> {
-    let content = std::fs::read_to_string(path)?;
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("guidelines {}: {e}", path.display()))?;
     let guidelines: Guidelines = toml::from_str(&content)?;
 
     // Validate each rule
@@ -330,5 +331,15 @@ all = []
         let err = load_guidelines(&p).unwrap_err();
         assert!(err.to_string().contains("empty-rule"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_guidelines_error_names_the_path() {
+        let missing = std::path::Path::new("/definitely/not/here/rules.toml");
+        let err = load_guidelines(missing).unwrap_err().to_string();
+        assert!(
+            err.contains("/definitely/not/here/rules.toml"),
+            "got: {err}"
+        );
     }
 }

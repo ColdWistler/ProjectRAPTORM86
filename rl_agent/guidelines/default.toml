@@ -1,6 +1,6 @@
 # Default conformance guidelines for ProjectRAPTORM86
 # These are loaded automatically when no --guidelines path is provided.
-# Disable with --guidelines "" or by not enabling the feature.
+# Disable with `--guidelines ""`.
 
 [[rule]]
 id = "bank-near-terrain"

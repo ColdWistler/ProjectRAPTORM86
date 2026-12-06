@@ -97,6 +97,10 @@ TELEMETRY (train mode):
   --name LABEL          optional human label for this run        (default none)
                         (embedded in the run id, e.g. ..._ppo_seed42_smoke)
   --guidelines PATH     TOML file with conformance rules         (default: guidelines/default.toml if exists)
+                        use --guidelines \"\" to disable rules entirely
+  --no-trace            disable per-iteration decision tracing   (default tracing on)
+  --trace-samples N     rollout steps sampled per iteration      (default 5)
+  --trace-top-k K       salient features kept per sample         (default 5)
 
 LIVE OBSERVATION (train mode):
   While training, the run directory is also a live observation surface. Frames
@@ -109,10 +113,13 @@ LIVE OBSERVATION (train mode):
                                                       (default on, needs telemetry)
 
   Artifacts written into runs/<run_id>/:
-    stream.json          frame layout (schema rl_agent.stream.v2, stride, offsets)
+    stream.json          frame layout (schema rl_agent.stream.v3, stride, offsets)
     frames.bin           fixed-size ring of recent steps (~10 MiB, overwritten)
     stream_head.bin      little-endian u64 write cursor into frames.bin
+    obs.bin              fixed-size ring of post-normalization observations
+    obs_head.bin         little-endian u64 write cursor into obs.bin
     episodes/ep_N.f32    one file per completed episode, for replay
+    episodes/ep_N.obs.f32  observations for that episode, keyed (episode, step)
     control/inbox/       drop cmd_<seq>.json here to steer the run
     control/outbox/      trainer writes ack_<seq>.json for each command
 
@@ -216,6 +223,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "mode",
     "model",
     "name",
+    "no-trace",
     "out",
     "policy-delay",
     "polyak-tau",
@@ -229,12 +237,18 @@ const KNOWN_FLAGS: &[&str] = &[
     "specialization",
     "stream",
     "telemetry",
+    "trace-samples",
+    "trace-top-k",
     "value-coef",
 ];
 
 fn parse_args() -> HashMap<String, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from<I: IntoIterator<Item = String>>(args: I) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let mut it = std::env::args().skip(1);
+    let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         if arg == "--help" || arg == "-h" {
             print!("{USAGE}");
@@ -245,6 +259,10 @@ fn parse_args() -> HashMap<String, String> {
                 if !KNOWN_FLAGS.contains(&key) {
                     eprintln!("rl_agent: unknown flag --{key}");
                     std::process::exit(2);
+                }
+                if key == "no-trace" {
+                    out.insert(key.to_string(), "on".to_string());
+                    continue;
                 }
                 match it.next() {
                     Some(value) => {
@@ -381,16 +399,19 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
             let telemetry = build_telemetry_config(args)?;
             let mut observer = build_observer(args, &telemetry)?;
 
-            // Load guidelines if provided
-            let guidelines = if let Some(path) = args.get("guidelines") {
-                Some(load_guidelines(std::path::Path::new(path))?)
-            } else {
-                // Default: try to load guidelines/default.toml if it exists
-                let default_path = std::path::Path::new("guidelines/default.toml");
-                if default_path.exists() {
-                    Some(load_guidelines(default_path)?)
-                } else {
-                    None
+            // Load guidelines if provided. An empty path explicitly disables
+            // them; an explicit missing path is an error, not a silent disable.
+            let guidelines = match args.get("guidelines").map(String::as_str) {
+                Some("") => None,
+                Some(path) => Some(load_guidelines(std::path::Path::new(path))?),
+                None => {
+                    // Default: try to load guidelines/default.toml if it exists
+                    let default_path = std::path::Path::new("guidelines/default.toml");
+                    if default_path.exists() {
+                        Some(load_guidelines(default_path)?)
+                    } else {
+                        None
+                    }
                 }
             };
 
@@ -570,6 +591,27 @@ fn build_trainer_config(
     cfg.eval_episodes = get_num(args, "eval-episodes", cfg.eval_episodes)?;
     if let Some(dir) = args.get("checkpoint") {
         cfg.checkpoint_dir = dir.clone();
+    }
+    if args.contains_key("no-trace") {
+        cfg.decision_trace.enabled = false;
+    }
+    if let Some(v) = args.get("trace-samples") {
+        let n: usize = v
+            .parse()
+            .map_err(|_| format!("--trace-samples expects an integer, got `{v}`"))?;
+        if n == 0 {
+            return Err("--trace-samples must be >= 1".into());
+        }
+        cfg.decision_trace.sample_steps = n;
+    }
+    if let Some(v) = args.get("trace-top-k") {
+        let k: usize = v
+            .parse()
+            .map_err(|_| format!("--trace-top-k expects an integer, got `{v}`"))?;
+        if k == 0 {
+            return Err("--trace-top-k must be >= 1".into());
+        }
+        cfg.decision_trace.top_k = k;
     }
     Ok(cfg)
 }
@@ -841,4 +883,54 @@ fn build_mission_config(
         cfg.max_steps = default_max_steps;
     }
     Ok(cfg)
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn args(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn no_trace_is_valueless_and_trace_numbers_parse() {
+        let parsed = parse_args_from(
+            [
+                "--no-trace",
+                "--trace-samples",
+                "2",
+                "--trace-top-k",
+                "3",
+                "--rollout",
+                "8",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        assert_eq!(parsed.get("no-trace").map(String::as_str), Some("on"));
+        assert_eq!(parsed.get("rollout").map(String::as_str), Some("8"));
+
+        let cfg = build_trainer_config(&args(&[
+            ("no-trace", "on"),
+            ("trace-samples", "2"),
+            ("trace-top-k", "3"),
+        ]))
+        .unwrap();
+        assert!(!cfg.decision_trace.enabled);
+        assert_eq!(cfg.decision_trace.sample_steps, 2);
+        assert_eq!(cfg.decision_trace.top_k, 3);
+    }
+
+    #[test]
+    fn usage_names_the_written_stream_schema() {
+        assert!(USAGE.contains("rl_agent.stream.v3"), "USAGE must name v3");
+        assert!(USAGE.contains("--no-trace"));
+        assert!(USAGE.contains("--trace-samples"));
+        assert!(USAGE.contains("--trace-top-k"));
+    }
 }
