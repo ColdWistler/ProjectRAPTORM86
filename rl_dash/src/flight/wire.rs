@@ -1,14 +1,25 @@
 //! Wire-format contract for `rl_agent` flight frames.
 //!
-//! The dashboard cannot depend on `rl_agent` (it is a separate binary with a
-//! deliberately small dependency set), so the v2 layout is mirrored here. The
-//! writer publishes `stream.json`; [`validate_manifest`] cross-checks that
-//! manifest against this table before a single frame is decoded, turning a
-//! layout drift into a readable error instead of an aircraft in a physically
-//! impossible attitude.
+//! The dashboard keeps its own copy of the frame layout rather than depending
+//! on `rl_agent` (a separate binary with a deliberately small dependency set),
+//! so the schema string is mirrored here. The writer publishes `stream.json`;
+//! [`validate_manifest`] cross-checks that manifest against this table before a
+//! single frame is decoded, turning a layout drift into a readable error
+//! instead of an aircraft in a physically impossible attitude.
 
-/// Schema this reader understands. Mirrors `rl_agent::stream::STREAM_SCHEMA`.
-pub const EXPECTED_SCHEMA: &str = "rl_agent.stream.v2";
+/// The newest stream schema this reader understands. The writer's schema is
+/// authoritative; see [`SUPPORTED_SCHEMAS`] for the full accepted set.
+///
+/// Test-only: fixture builders publish this schema, while production decoding
+/// only cares about [`SUPPORTED_SCHEMAS`].
+#[cfg(test)]
+pub const EXPECTED_SCHEMA: &str = "rl_agent.stream.v3";
+
+/// Schemas this reader understands.
+///
+/// The 160-byte frame layout is identical in v2 and v3; v3 only adds the
+/// observation sidecar, so a v2 reader can still render v3 frames.
+pub const SUPPORTED_SCHEMAS: &[&str] = &["rl_agent.stream.v2", "rl_agent.stream.v3"];
 
 /// Bytes per frame. Mirrors `rl_agent::stream::FRAME_BYTES`.
 pub const FRAME_BYTES: usize = 160;
@@ -184,10 +195,11 @@ pub struct Manifest {
 
 /// Check a run's manifest against the layout this build understands.
 pub fn validate_manifest(m: &Manifest) -> Result<(), String> {
-    if m.schema != EXPECTED_SCHEMA {
+    if !SUPPORTED_SCHEMAS.contains(&m.schema.as_str()) {
         return Err(format!(
             "stream schema is {} but this viewer reads {}",
-            m.schema, EXPECTED_SCHEMA
+            m.schema,
+            SUPPORTED_SCHEMAS.join(" or ")
         ));
     }
     if m.frame_bytes != FRAME_BYTES {
@@ -343,7 +355,7 @@ mod tests {
 
     fn manifest() -> Manifest {
         Manifest {
-            schema: EXPECTED_SCHEMA.to_string(),
+            schema: "rl_agent.stream.v2".to_string(),
             frame_bytes: FRAME_BYTES,
             ring_slots: RING_SLOTS,
             field_offsets: FIELD_OFFSETS.to_vec(),
@@ -353,6 +365,32 @@ mod tests {
     #[test]
     fn accepts_a_v2_manifest() {
         assert_eq!(validate_manifest(&manifest()), Ok(()));
+    }
+
+    #[test]
+    fn accepts_both_v2_and_v3_manifests() {
+        let base = Manifest {
+            schema: String::new(),
+            frame_bytes: FRAME_BYTES,
+            ring_slots: RING_SLOTS,
+            field_offsets: FIELD_OFFSETS.to_vec(),
+        };
+        for schema in ["rl_agent.stream.v2", "rl_agent.stream.v3"] {
+            let m = Manifest {
+                schema: schema.into(),
+                ..base.clone()
+            };
+            validate_manifest(&m).unwrap_or_else(|e| panic!("{schema} rejected: {e}"));
+        }
+        let unknown = Manifest {
+            schema: "rl_agent.stream.v9".into(),
+            ..base.clone()
+        };
+        let err = validate_manifest(&unknown).unwrap_err();
+        assert!(
+            err.contains("v9") && err.contains("v2") && err.contains("v3"),
+            "{err}"
+        );
     }
 
     #[test]

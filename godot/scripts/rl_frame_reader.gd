@@ -21,8 +21,9 @@ const FRAMES_FILE := "frames.bin"
 const HEAD_FILE := "stream_head.bin"
 const MANIFEST_FILE := "stream.json"
 
-## Schema this reader understands. Must match `rl_agent::stream::STREAM_SCHEMA`.
-const EXPECTED_SCHEMA := "rl_agent.stream.v2"
+## Schemas this reader understands. v3 adds only the observation sidecar;
+## the 160-byte frame layout below is identical to v2.
+const SUPPORTED_SCHEMAS := ["rl_agent.stream.v2", "rl_agent.stream.v3"]
 
 ## Bytes per frame record.
 const FRAME_BYTES := 160
@@ -139,8 +140,8 @@ func attach(run_dir: String) -> bool:
 
 	var man: Dictionary = parsed
 	var schema := str(man.get("schema") if man.has("schema") else "")
-	if schema != EXPECTED_SCHEMA:
-		error = "layout %s, this viewer reads %s" % [schema, EXPECTED_SCHEMA]
+	if not SUPPORTED_SCHEMAS.has(schema):
+		error = "layout %s, this viewer reads %s" % [schema, ", ".join(SUPPORTED_SCHEMAS)]
 		return false
 
 	var frame_bytes := int(man.get("frame_bytes") if man.has("frame_bytes") else 0)
