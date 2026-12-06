@@ -423,6 +423,17 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         let mut env_stats = EnvStats::default();
         // Trace samples collected during rollout (for post-rollout attribution)
         let mut trace_samples: Vec<Sample> = Vec::new();
+        // Steps to trace this rollout. Precomputed so the hot loop only advances
+        // a cursor, and so `rollout_steps < sample_steps` cannot divide by zero.
+        let sample_indices = if telemetry_on && tcfg.decision_trace.enabled {
+            crate::tracer::trace_sample_indices(
+                tcfg.rollout_steps,
+                tcfg.decision_trace.sample_steps,
+            )
+        } else {
+            Vec::new()
+        };
+        let mut next_sample = 0usize;
         // Conformance violations: (step, rule_id)
         let mut violations: Vec<(u32, String)> = Vec::new();
         // Per-rule violation counts
@@ -455,8 +466,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
             // `try_send` is non-blocking, so the streaming cost is one atomic
             // increment in the common case, or a dropped frame when the
             // writer falls behind. Training throughput never waits on the GUI.
-            let needs_frame =
-                streaming || telemetry_on || guidelines.is_some() || tcfg.decision_trace.enabled;
+            let needs_frame = streaming || telemetry_on;
             if needs_frame {
                 if let Some(ff) = env.frame() {
                     if telemetry_on {
@@ -482,25 +492,24 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                     }
 
                     // Evaluate conformance guidelines
-                    if let Some(ref g) = guidelines {
-                        let violated = g.evaluate(&frame);
-                        for rule in violated {
-                            violations.push((step as u32, rule.id.clone()));
-                            *violations_per_rule.entry(rule.id.clone()).or_insert(0) += 1;
+                    if telemetry_on {
+                        if let Some(ref g) = guidelines {
+                            let violated = g.evaluate(&frame);
+                            for rule in violated {
+                                violations.push((step as u32, rule.id.clone()));
+                                *violations_per_rule.entry(rule.id.clone()).or_insert(0) += 1;
+                            }
                         }
                     }
 
                     // Collect trace samples for decision tracing
-                    if tcfg.decision_trace.enabled {
-                        let stride = tcfg.rollout_steps / tcfg.decision_trace.sample_steps.max(1);
-                        let is_sample = step % stride == 0 || step == tcfg.rollout_steps - 1;
-                        if is_sample {
-                            trace_samples.push(Sample {
-                                step: step as u32,
-                                obs_raw: obs_f32.clone(),
-                                action: action.clone(),
-                            });
-                        }
+                    if next_sample < sample_indices.len() && step == sample_indices[next_sample] {
+                        trace_samples.push(Sample {
+                            step: step as u32,
+                            obs_raw: obs_f32.clone(),
+                            action: action.clone(),
+                        });
+                        next_sample += 1;
                     }
 
                     if streaming {
@@ -587,6 +596,21 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         }
 
         let final_obs = final_obs.expect("rollout_steps > 0 guarantees one transition");
+
+        // The trace describes the policy that acted, so it must run before
+        // `agent.update` mutates the weights. It only feeds telemetry, so skip
+        // it entirely when telemetry is off.
+        let decision_trace =
+            if telemetry_on && tcfg.decision_trace.enabled && !trace_samples.is_empty() {
+                Some(trace_iteration(
+                    agent.as_mut(),
+                    &frozen,
+                    &trace_samples,
+                    tcfg.decision_trace.top_k,
+                ))
+            } else {
+                None
+            };
 
         // ---- 2. Values + GAE (on-policy only) ----
         // An off-policy algorithm builds its own targets from its replay
@@ -708,18 +732,9 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                     (None, None, None, None)
                 };
 
-            // ---- Post-rollout: decision trace and conformance ----
-            let decision_trace = if tcfg.decision_trace.enabled && !trace_samples.is_empty() {
-                Some(trace_iteration(
-                    agent.as_mut(),
-                    &frozen,
-                    &trace_samples,
-                    tcfg.decision_trace.top_k,
-                ))
-            } else {
-                None
-            };
-
+            // ---- Post-rollout: conformance summary ----
+            // The decision trace was computed before the update (it explains
+            // the policy that acted); only the rule summary is built here.
             let conformance = if let Some(ref g) = guidelines {
                 let rules_checked = g.rules.len() as u32;
                 let mut violations_per_rule_vec: Vec<(String, u32)> =

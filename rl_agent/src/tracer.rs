@@ -43,6 +43,19 @@ impl Default for TraceConfig {
     }
 }
 
+/// Indices of the rollout steps to trace.
+///
+/// Exactly `min(sample_steps, rollout_steps)` indices, evenly spread with
+/// integer arithmetic and no divisor smaller than 1. The old
+/// `step % (rollout / samples)` form panicked whenever `rollout < samples`.
+pub fn trace_sample_indices(rollout_steps: usize, sample_steps: usize) -> Vec<usize> {
+    let n = sample_steps.min(rollout_steps);
+    if n == 0 {
+        return Vec::new();
+    }
+    (0..n).map(|k| k * rollout_steps / n).collect()
+}
+
 /// Trace one iteration's decision process by sampling rollout steps.
 ///
 /// For each sample: normalize obs, run `agent.explain_forward`, compute
@@ -190,5 +203,19 @@ mod tests {
 
         let trace = trace_iteration(agent.as_mut(), &normalizer, &samples, 2);
         assert_eq!(trace.topk_features[0].len(), 2);
+    }
+
+    #[test]
+    fn sample_indices_are_exact_count_and_in_range() {
+        assert_eq!(trace_sample_indices(2048, 5).len(), 5);
+        assert_eq!(trace_sample_indices(4, 5), vec![0, 1, 2, 3]);
+        assert_eq!(trace_sample_indices(32, 1), vec![0]);
+        assert!(trace_sample_indices(0, 5).is_empty());
+        for (rollout, samples) in [(2048, 5), (64, 5), (7, 3), (4, 5)] {
+            let idx = trace_sample_indices(rollout, samples);
+            assert_eq!(idx.len(), samples.min(rollout));
+            assert!(idx.iter().all(|&i| i < rollout));
+            assert!(idx.windows(2).all(|w| w[0] < w[1]));
+        }
     }
 }

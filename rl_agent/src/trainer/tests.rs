@@ -748,3 +748,194 @@ fn loads_legacy_ppo_checkpoint_without_algo_json() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+use crate::algo::{Algorithm, ExplainOut, UpdateBatch, UpdateStats};
+use std::sync::Mutex;
+
+struct SpyAlgo {
+    inner: Box<dyn Algorithm<Cpu>>,
+    log: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl Algorithm<Cpu> for SpyAlgo {
+    fn id(&self) -> &'static str {
+        self.inner.id()
+    }
+    fn net_config(&self) -> &NetConfig {
+        self.inner.net_config()
+    }
+    fn spec(&self) -> AlgoSpec {
+        self.inner.spec()
+    }
+    fn td_params(&self) -> (f32, f32) {
+        self.inner.td_params()
+    }
+    fn act(&mut self, obs: &[f32]) -> (Vec<f32>, f32) {
+        self.inner.act(obs)
+    }
+    fn deterministic_action(&self, obs: &[f32]) -> Vec<f32> {
+        self.inner.deterministic_action(obs)
+    }
+    fn value_single(&self, obs: &[f32]) -> f32 {
+        self.inner.value_single(obs)
+    }
+    fn value_all(&self, obs: &[f32]) -> Vec<f32> {
+        self.inner.value_all(obs)
+    }
+    fn update(&mut self, batch: &UpdateBatch) -> UpdateStats {
+        self.log.lock().unwrap().push("update");
+        self.inner.update(batch)
+    }
+    fn imitate(&mut self, o: &[f32], t: &[f32], e: usize, m: usize) -> Option<f32> {
+        self.inner.imitate(o, t, e, m)
+    }
+    fn is_off_policy(&self) -> bool {
+        self.inner.is_off_policy()
+    }
+    fn observe_transition(&mut self, t: &crate::buffer::Transition) {
+        self.inner.observe_transition(t)
+    }
+    fn gradient_steps_per_env_step(&self) -> f32 {
+        self.inner.gradient_steps_per_env_step()
+    }
+    fn set_normalizer(&mut self, n: RunningNormalizer) {
+        self.inner.set_normalizer(n)
+    }
+    fn save_weights(&self, dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        self.inner.save_weights(dir)
+    }
+    fn load_weights(
+        &mut self,
+        dir: &Path,
+        device: &burn::backend::ndarray::NdArrayDevice,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.inner.load_weights(dir, device)
+    }
+    fn explain_forward(
+        &mut self,
+        obs: burn::tensor::Tensor<Cpu, 2>,
+        action: burn::tensor::Tensor<Cpu, 2>,
+    ) -> ExplainOut<Cpu> {
+        self.log.lock().unwrap().push("trace");
+        self.inner.explain_forward(obs, action)
+    }
+    fn explain_dim_scalar(
+        &mut self,
+        obs: burn::tensor::Tensor<Cpu, 2>,
+        dim: usize,
+    ) -> burn::tensor::Tensor<Cpu, 1> {
+        self.inner.explain_dim_scalar(obs, dim)
+    }
+    fn device(&self) -> &burn::backend::ndarray::NdArrayDevice {
+        self.inner.device()
+    }
+}
+
+#[test]
+fn rollout_shorter_than_sample_steps_does_not_panic() {
+    let device = crate::backend::cpu_device();
+    let mut tcfg = tiny_tcfg();
+    tcfg.iterations = 1;
+    tcfg.rollout_steps = 4;
+    tcfg.env_max_steps = 4;
+    tcfg.decision_trace = TraceConfig {
+        enabled: true,
+        sample_steps: 5,
+        top_k: 5,
+    };
+    let ncfg = NetConfig {
+        obs_dim: AVIONICS_OBS_DIM,
+        hidden: 16,
+        action_dim: ACTION_DIM,
+        log_std_init: -0.5,
+    };
+    let spec = AlgoSpec::Ppo {
+        config: PpoConfig::default(),
+    };
+    let mut env = AvionicsEnv::new(&config_path(), tcfg.env_dt, tcfg.env_max_steps).unwrap();
+    run_with_env::<Cpu>(
+        &tcfg,
+        &crate::telemetry::TelemetryConfig::disabled(),
+        &ncfg,
+        &spec,
+        &device,
+        None,
+        &mut env,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &mut TrainObserver::disabled(),
+    )
+    .expect("a short rollout must not divide by zero");
+}
+
+#[test]
+fn decision_trace_runs_before_the_update() {
+    let device = crate::backend::cpu_device();
+    let mut tcfg = tiny_tcfg();
+    tcfg.iterations = 1;
+    tcfg.rollout_steps = 32;
+    tcfg.env_max_steps = 32;
+    tcfg.decision_trace = TraceConfig {
+        enabled: true,
+        sample_steps: 3,
+        top_k: 3,
+    };
+    let ncfg = NetConfig {
+        obs_dim: AVIONICS_OBS_DIM,
+        hidden: 16,
+        action_dim: ACTION_DIM,
+        log_std_init: -0.5,
+    };
+    let spec = AlgoSpec::Ppo {
+        config: PpoConfig::default(),
+    };
+    let inner: Box<dyn Algorithm<Cpu>> = crate::algo::make_algorithm(&spec, &ncfg, 7, &device);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let spy: Box<dyn Algorithm<Cpu>> = Box::new(SpyAlgo {
+        inner,
+        log: log.clone(),
+    });
+
+    let root = scratch("order");
+    let tele = crate::telemetry::TelemetryConfig {
+        run_root: root.to_str().unwrap().to_string(),
+        name: Some("order".into()),
+    };
+    let mut env = AvionicsEnv::new(&config_path(), tcfg.env_dt, tcfg.env_max_steps).unwrap();
+    run_with_env::<Cpu>(
+        &tcfg,
+        &tele,
+        &ncfg,
+        &spec,
+        &device,
+        Some(spy),
+        &mut env,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &mut TrainObserver::disabled(),
+    )
+    .expect("spy run should succeed");
+
+    let events = log.lock().unwrap();
+    let trace = events
+        .iter()
+        .position(|e| *e == "trace")
+        .expect("trace called");
+    let update = events
+        .iter()
+        .position(|e| *e == "update")
+        .expect("update called");
+    assert!(
+        trace < update,
+        "trace must run before update, got {events:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
