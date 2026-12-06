@@ -55,7 +55,7 @@ pub fn trace_iteration<B: AutodiffBackend<FloatElem = f32>>(
     top_k: usize,
 ) -> DecisionTrace {
     let device = agent.device().clone();
-    
+
     let mut sample_steps = Vec::with_capacity(samples.len());
     let mut topk_features = Vec::with_capacity(samples.len());
     let mut entropy_per_step = Vec::with_capacity(samples.len());
@@ -86,7 +86,7 @@ pub fn trace_iteration<B: AutodiffBackend<FloatElem = f32>>(
         // Attribution = grad * input (normalized)
         let mut attr: Vec<(usize, f32)> = grad_vec
             .into_iter()
-            .zip(normalized.into_iter())
+            .zip(normalized)
             .map(|(grad, inp)| grad * inp)
             .enumerate()
             .collect();
@@ -117,7 +117,7 @@ pub fn trace_iteration<B: AutodiffBackend<FloatElem = f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::algo::{AlgoSpec, make_algorithm};
+    use crate::algo::{make_algorithm, AlgoSpec};
     use crate::backend::Cpu;
     use crate::net::NetConfig;
     use crate::normalize::RunningNormalizer;
@@ -132,7 +132,9 @@ mod tests {
             log_std_init: -0.5,
         };
         make_algorithm(
-            &AlgoSpec::Ppo { config: PpoConfig::default() },
+            &AlgoSpec::Ppo {
+                config: PpoConfig::default(),
+            },
             &net_cfg,
             42,
             &device,
@@ -161,12 +163,14 @@ mod tests {
         assert_eq!(trace.sample_steps.len(), 3);
         assert_eq!(trace.topk_features.len(), 3);
         assert_eq!(trace.topk_features[0].len(), 5);
-        
+
         // Top feature should be index 5 (highest attribution due to extreme value)
         assert_eq!(trace.topk_features[0][0].0, 5);
-        
+
         // Sorted by absolute value descending
-        assert!(trace.topk_features[0].windows(2).all(|w| w[0].1.abs() >= w[1].1.abs()));
+        assert!(trace.topk_features[0]
+            .windows(2)
+            .all(|w| w[0].1.abs() >= w[1].1.abs()));
         assert_eq!(trace.method, "grad_input");
         assert_eq!(trace.obs_dim, 19);
         assert!(trace.entropy_per_step.iter().all(|e| e.is_finite()));

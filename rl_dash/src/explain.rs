@@ -1,8 +1,8 @@
 //! Explain tab for rl_dash — decision trace rationale, attribution heatmaps,
 //! counterfactuals, and conformance violations.
 
-use crate::model::RunModel;
 use crate::flight::wire::Sample;
+use crate::model::RunModel;
 use eframe::egui;
 use egui_plot::{Line, Plot, PlotPoints};
 use std::sync::mpsc;
@@ -28,6 +28,8 @@ pub struct ExplainTab {
     /// Counterfactual result cache.
     counterfactual_result: Option<Vec<f32>>,
     /// Guidelines rules for retroactive conformance.
+    /// Not yet wired into the UI (stub), hence allow dead_code.
+    #[allow(dead_code)]
     guidelines_rules: Option<String>,
 }
 
@@ -40,7 +42,11 @@ struct HeatmapResult {
 /// Heatmap data for rendering.
 struct HeatmapData {
     data: Vec<Vec<f32>>, // [obs_dim][action_dim]
+    /// Not yet wired into the UI rendering (stub), hence allow dead_code.
+    #[allow(dead_code)]
     feature_names: Vec<String>,
+    /// Not yet wired into the UI rendering (stub), hence allow dead_code.
+    #[allow(dead_code)]
     action_dim: usize,
 }
 
@@ -60,7 +66,13 @@ impl ExplainTab {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>, run_dir: Option<&std::path::Path>, _frames: &[Sample]) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        run: Option<&RunModel>,
+        _run_dir: Option<&std::path::Path>,
+        _frames: &[Sample],
+    ) {
         // Input row
         ui.horizontal_wrapped(|ui| {
             ui.label("Checkpoint dir:");
@@ -73,7 +85,11 @@ impl ExplainTab {
                     .selected_text(format!("Episode {}", self.selected_episode))
                     .show_ui(ui, |ui| {
                         for (i, _) in run.records.iter().enumerate().take(10) {
-                            ui.selectable_value(&mut self.selected_episode, i, format!("Episode {}", i));
+                            ui.selectable_value(
+                                &mut self.selected_episode,
+                                i,
+                                format!("Episode {}", i),
+                            );
                         }
                     });
                 ui.separator();
@@ -97,10 +113,22 @@ impl ExplainTab {
             ui.separator();
 
             ui.label("IG steps:");
-            ui.add(egui::DragValue::new(&mut self.ig_steps).range(10..=100).speed(1));
+            ui.add(
+                egui::DragValue::new(&mut self.ig_steps)
+                    .range(10..=100)
+                    .speed(1),
+            );
             ui.separator();
 
-            if ui.button(if self.computing_heatmap { "Computing..." } else { "Compute Heatmap" }).clicked() && !self.computing_heatmap {
+            if ui
+                .button(if self.computing_heatmap {
+                    "Computing..."
+                } else {
+                    "Compute Heatmap"
+                })
+                .clicked()
+                && !self.computing_heatmap
+            {
                 self.spawn_heatmap_computation();
             }
         });
@@ -143,12 +171,19 @@ impl ExplainTab {
     fn render_heatmap(&mut self, ui: &mut egui::Ui) {
         if let Some(heatmap) = &self.heatmap_data {
             // Render heatmap using egui_plot
-            let points: Vec<PlotPoints> = heatmap.data.iter().enumerate()
-                .map(|(i, row)| {
-                    PlotPoints::new(row.iter().enumerate().map(|(j, &v)| [j as f64, v as f64]).collect())
+            let points: Vec<PlotPoints> = heatmap
+                .data
+                .iter()
+                .map(|row| {
+                    PlotPoints::new(
+                        row.iter()
+                            .enumerate()
+                            .map(|(j, &v)| [j as f64, v as f64])
+                            .collect(),
+                    )
                 })
                 .collect();
-            
+
             Plot::new("attribution_heatmap")
                 .view_aspect(2.0)
                 .show(ui, |plot_ui| {
@@ -167,9 +202,10 @@ impl ExplainTab {
                             3 => egui::Color32::YELLOW,
                             _ => egui::Color32::WHITE,
                         };
-                            // PlotPoints doesn't implement Clone, reconstruct from points
-                            let pts_owned: PlotPoints = (*pts).points().iter().map(|p| [p.x, p.y]).collect();
-                            plot_ui.line(Line::new(name, pts_owned).color(color));
+                        // PlotPoints doesn't implement Clone, reconstruct from points
+                        let pts_owned: PlotPoints =
+                            (*pts).points().iter().map(|p| [p.x, p.y]).collect();
+                        plot_ui.line(Line::new(name, pts_owned).color(color));
                     }
                 });
         } else if self.computing_heatmap {
@@ -199,8 +235,11 @@ impl ExplainTab {
             ui.label("Policy mean after patches:");
             ui.horizontal(|ui| {
                 for (i, &v) in result.iter().enumerate() {
-                    ui.label(format!("{}: {:.3}", 
-                        ["Roll", "Pitch", "Yaw", "Throttle"][i], v));
+                    ui.label(format!(
+                        "{}: {:.3}",
+                        ["Roll", "Pitch", "Yaw", "Throttle"][i],
+                        v
+                    ));
                 }
             });
         } else {
@@ -230,3 +269,6 @@ impl ExplainTab {
         }
     }
 }
+
+pub mod export;
+pub mod narrative;

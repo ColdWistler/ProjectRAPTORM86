@@ -93,13 +93,19 @@ pub fn load_guidelines(path: &Path) -> Result<Guidelines, Box<dyn std::error::Er
     for rule in &guidelines.rules {
         // Rule must have at least one condition
         if rule.all.is_empty() && rule.any.is_empty() {
-            return Err(format!("rule '{}' must have at least one condition in 'all' or 'any'", rule.id).into());
+            return Err(format!(
+                "rule '{}' must have at least one condition in 'all' or 'any'",
+                rule.id
+            )
+            .into());
         }
 
         // Validate all metrics against whitelist
         for cond in rule.all.iter().chain(rule.any.iter()) {
             if !METRIC_WHITELIST.contains(&cond.metric.as_str()) {
-                return Err(format!("rule '{}' uses unknown metric '{}'", rule.id, cond.metric).into());
+                return Err(
+                    format!("rule '{}' uses unknown metric '{}'", rule.id, cond.metric).into(),
+                );
             }
         }
     }
@@ -175,7 +181,10 @@ mod tests {
 
     fn temp_guidelines(content: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         use std::time::SystemTime;
-        let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("gl_{}_{}", std::process::id(), nanos));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("g.toml");
@@ -185,7 +194,8 @@ mod tests {
 
     #[test]
     fn parses_valid_rule_file() {
-        let (dir, p) = temp_guidelines(r#"
+        let (dir, p) = temp_guidelines(
+            r#"
 [[rule]]
 id = "bank-near-terrain"
 severity = "critical"
@@ -194,7 +204,8 @@ all = [
   { metric = "agl", op = "less", value = 100.0 },
   { metric = "roll", op = "abs_greater", value = 0.5236 },
 ]
-"#);
+"#,
+        );
         let g = load_guidelines(&p).unwrap();
         assert_eq!(g.rules.len(), 1);
         assert_eq!(g.rules[0].all.len(), 2);
@@ -203,7 +214,8 @@ all = [
 
     #[test]
     fn unknown_metric_fails_at_load() {
-        let (dir, p) = temp_guidelines(r#"
+        let (dir, p) = temp_guidelines(
+            r#"
 [[rule]]
 id = "bad-rule"
 severity = "warning"
@@ -211,7 +223,8 @@ description = "Uses unknown metric"
 all = [
   { metric = "mach_number", op = "less", value = 1.0 },
 ]
-"#);
+"#,
+        );
         let err = load_guidelines(&p).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("bad-rule"), "error names the rule: {msg}");
@@ -221,7 +234,8 @@ all = [
 
     #[test]
     fn evaluate_flags_violations_with_abs_ops() {
-        let (dir, p) = temp_guidelines(r#"
+        let (dir, p) = temp_guidelines(
+            r#"
 [[rule]]
 id = "bank-near-terrain"
 severity = "critical"
@@ -230,22 +244,35 @@ all = [
   { metric = "agl", op = "less", value = 100.0 },
   { metric = "roll", op = "abs_greater", value = 0.5236 },
 ]
-"#);
+"#,
+        );
         let g = load_guidelines(&p).unwrap();
 
         // Frame A: agl 50, roll 0.7  -> violated (both conditions true)
-        let frame_a = Frame { agl: 50.0, roll: 0.7, ..Default::default() };
+        let frame_a = Frame {
+            agl: 50.0,
+            roll: 0.7,
+            ..Default::default()
+        };
         let violations = g.evaluate(&frame_a);
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].id, "bank-near-terrain");
 
         // Frame B: agl 500, roll 0.7 -> not violated (agl condition false)
-        let frame_b = Frame { agl: 500.0, roll: 0.7, ..Default::default() };
+        let frame_b = Frame {
+            agl: 500.0,
+            roll: 0.7,
+            ..Default::default()
+        };
         let violations = g.evaluate(&frame_b);
         assert_eq!(violations.len(), 0);
 
         // Frame C: agl 50, roll 0.2 -> not violated (roll condition false)
-        let frame_c = Frame { agl: 50.0, roll: 0.2, ..Default::default() };
+        let frame_c = Frame {
+            agl: 50.0,
+            roll: 0.2,
+            ..Default::default()
+        };
         let violations = g.evaluate(&frame_c);
         assert_eq!(violations.len(), 0);
 
@@ -254,7 +281,8 @@ all = [
 
     #[test]
     fn any_conditions_or_semantics() {
-        let (dir, p) = temp_guidelines(r#"
+        let (dir, p) = temp_guidelines(
+            r#"
 [[rule]]
 id = "attitude-excursion"
 severity = "warning"
@@ -263,17 +291,25 @@ any = [
   { metric = "roll", op = "abs_greater", value = 0.5 },
   { metric = "pitch", op = "abs_greater", value = 0.5 },
 ]
-"#);
+"#,
+        );
         let g = load_guidelines(&p).unwrap();
 
         // Frame with only pitch > 0.5
-        let frame = Frame { pitch: 0.7, ..Default::default() };
+        let frame = Frame {
+            pitch: 0.7,
+            ..Default::default()
+        };
         let violations = g.evaluate(&frame);
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].id, "attitude-excursion");
 
         // Frame with neither exceeding
-        let frame = Frame { roll: 0.1, pitch: 0.1, ..Default::default() };
+        let frame = Frame {
+            roll: 0.1,
+            pitch: 0.1,
+            ..Default::default()
+        };
         let violations = g.evaluate(&frame);
         assert_eq!(violations.len(), 0);
 
@@ -282,13 +318,15 @@ any = [
 
     #[test]
     fn rule_with_no_conditions_fails() {
-        let (dir, p) = temp_guidelines(r#"
+        let (dir, p) = temp_guidelines(
+            r#"
 [[rule]]
 id = "empty-rule"
 severity = "info"
 description = "No conditions"
 all = []
-"#);
+"#,
+        );
         let err = load_guidelines(&p).unwrap_err();
         assert!(err.to_string().contains("empty-rule"));
         let _ = std::fs::remove_dir_all(&dir);

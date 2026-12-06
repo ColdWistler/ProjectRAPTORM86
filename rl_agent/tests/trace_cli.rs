@@ -1,14 +1,11 @@
 //! A tiny run with tracing + guidelines must emit v2 keys in metrics.jsonl.
-use std::fs;
-use std::path::Path;
 use rl_agent::algo::AlgoSpec;
-use rl_agent::backend::Cpu;
+use rl_agent::guidelines::load_guidelines;
 use rl_agent::net::NetConfig;
 use rl_agent::ppo::PpoConfig;
-use rl_agent::trainer::TrainerConfig;
-use rl_agent::telemetry::TelemetryConfig;
 use rl_agent::tracer::TraceConfig;
-use rl_agent::guidelines::load_guidelines;
+use rl_agent::trainer::TrainerConfig;
+use std::fs;
 
 fn make_tiny_config() -> (TrainerConfig, NetConfig, AlgoSpec, String) {
     let tcfg = TrainerConfig {
@@ -25,7 +22,11 @@ fn make_tiny_config() -> (TrainerConfig, NetConfig, AlgoSpec, String) {
         eval_episodes: 0,
         eval_every: 0,
         checkpoint_dir: "checkpoints".to_string(),
-        decision_trace: TraceConfig { enabled: true, sample_steps: 5, top_k: 5 },
+        decision_trace: TraceConfig {
+            enabled: true,
+            sample_steps: 5,
+            top_k: 5,
+        },
     };
     let ncfg = NetConfig {
         obs_dim: 19,
@@ -33,7 +34,9 @@ fn make_tiny_config() -> (TrainerConfig, NetConfig, AlgoSpec, String) {
         action_dim: 4,
         log_std_init: -0.5,
     };
-    let spec = AlgoSpec::Ppo { config: PpoConfig::default() };
+    let spec = AlgoSpec::Ppo {
+        config: PpoConfig::default(),
+    };
     let config_path = "aircraft.toml".to_string();
     (tcfg, ncfg, spec, config_path)
 }
@@ -44,7 +47,9 @@ fn training_run_emits_trace_and_conformance() {
     let temp_dir = std::env::temp_dir().join(format!("trace_test_{}", std::process::id()));
     fs::create_dir_all(&temp_dir).unwrap();
     let guidelines_path = temp_dir.join("guidelines.toml");
-    fs::write(&guidelines_path, r#"
+    fs::write(
+        &guidelines_path,
+        r#"
 [[rule]]
 id = "always-fire"
 severity = "warning"
@@ -52,19 +57,21 @@ description = "Always fire for testing"
 all = [
   { metric = "airspeed", op = "greater", value = 0.0 },
 ]
-"#).unwrap();
+"#,
+    )
+    .unwrap();
 
-    let (tcfg, ncfg, spec, config_path) = make_tiny_config();
-    
-    // We need to run the training in-process. Since we can't easily call the 
+    let _ = make_tiny_config();
+
+    // We need to run the training in-process. Since we can't easily call the
     // private run_with_env, we'll check that the CLI with these flags produces
     // the expected output. For now, let's test the components directly.
-    
+
     // Test that guidelines load and evaluate
     let guidelines = load_guidelines(&guidelines_path).unwrap();
     assert_eq!(guidelines.rules.len(), 1);
     assert_eq!(guidelines.rules[0].id, "always-fire");
-    
+
     // Create a frame that will trigger the rule
     let frame = rl_agent::stream::Frame {
         airspeed: 50.0,
@@ -73,7 +80,7 @@ all = [
     let violations = guidelines.evaluate(&frame);
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].id, "always-fire");
-    
+
     // Cleanup
     let _ = fs::remove_dir_all(&temp_dir);
 }
@@ -94,7 +101,11 @@ fn no_trace_flag_keeps_v1_shape() {
         eval_episodes: 0,
         eval_every: 0,
         checkpoint_dir: "checkpoints".to_string(),
-        decision_trace: TraceConfig { enabled: false, sample_steps: 5, top_k: 5 },
+        decision_trace: TraceConfig {
+            enabled: false,
+            sample_steps: 5,
+            top_k: 5,
+        },
     };
     // The trace config when disabled should not emit decision_trace keys
     assert!(!tcfg.decision_trace.enabled);

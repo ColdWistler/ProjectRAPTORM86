@@ -24,6 +24,27 @@ first tagged build of the workspace.
   home positions, the current phase, and captured/has-mission flags.
 - **Mission runs stream frames** — `MissionEnvironment::frame()` delegates to
   the avionics environment instead of returning `None`.
+- **Decision tracing and conformance review (in progress)** — additive
+  telemetry v2 (`rl_agent.telemetry.v2`) that carries an optional
+  `decision_trace` (top-k salient features via gradient×input, policy entropy,
+  action-distribution stats) and an optional `conformance` summary per training
+  iteration. Tracing is on by default and can be disabled in `trainer.json`;
+  the fields are `Option` + `skip_serializing_if`, so with tracing off the
+  records are byte-identical to v1 and old runs parse unchanged.
+- **Conformance guidelines** — rules authored in TOML
+  (`rl_agent/guidelines/default.toml`, override with `--guidelines PATH`)
+  evaluate against `stream::Frame` fields per step, live in the trainer. A rule
+  naming a metric the frame does not carry fails at load time with the rule id
+  and metric, rather than being silently skipped.
+- **Observation feature-name tables** — `rl_agent::contracts` publishes the 19
+  avionics and 16 mission channel names so traces and reports can name features
+  rather than indices.
+- **Attribution engine (`rl_agent::explain`, cargo feature `explain`)** —
+  available as a library behind the `explain` feature, but **not yet usable end
+  to end**: the observation sidecar it reads is not yet written by the trainer,
+  and no UI calls it. Treat as scaffolding, not a shipping feature. See
+  <https://github.com/ColdWistler/ProjectRAPTORM86/issues/37> and
+  <https://github.com/ColdWistler/ProjectRAPTORM86/issues/38> for what remains.
 
 ### Fixed
 
@@ -65,6 +86,15 @@ first tagged build of the workspace.
 - The frame writer now publishes `stream.json` alongside `frames.bin` and
   `stream_head.bin` so consumers can verify stride, ring size and every field
   offset before decoding.
+- **Telemetry schema is now `rl_agent.telemetry.v2`.** Additive only: old
+  readers ignore the new optional keys and old runs parse unchanged.
+- **Known issue: the frame stream schema is `rl_agent.stream.v3` but neither
+  existing reader accepts it.** `frames.bin` is byte-for-byte the v2 layout
+  (160 B, 41 fields) — v3 only adds the still-unwritten observation sidecar —
+  so this is a version-string mismatch with zero format change. Until the
+  readers are taught to accept v3, newly recorded runs cannot be opened by the
+  `rl_dash` Flight tab or the Godot panel. See
+  <https://github.com/ColdWistler/ProjectRAPTORM86/issues/36>.
 
 ## 0.2.0 — 2026-11-05
 

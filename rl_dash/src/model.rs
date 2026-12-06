@@ -751,27 +751,38 @@ impl RunModel {
 
     /// Feature names from the telemetry manifest (telemetry v2+).
     /// Falls back to generic "f0", "f1", ... if not present in manifest.
+    ///
+    /// Not yet wired into the Explain tab UI (stub), hence allow dead_code.
+    #[allow(dead_code)]
     pub fn feature_names(&self) -> Vec<String> {
         self.manifest
             .as_ref()
             .and_then(|m| m.feature_names.clone())
             .unwrap_or_else(|| {
                 // Fallback: generic feature names based on observation dimension
-                let obs_dim = self.records.first().map(|r| {
-                    // Estimate obs_dim from the first record's env summary if available
-                    35 // default to mission obs dim; the exact value doesn't matter for generic names
-                }).unwrap_or(35);
+                let obs_dim = self
+                    .records
+                    .first()
+                    .map(|_r| {
+                        // Estimate obs_dim from the first record's env summary if available
+                        35 // default to mission obs dim; the exact value doesn't matter for generic names
+                    })
+                    .unwrap_or(35);
                 (0..obs_dim).map(|i| format!("f{i}")).collect()
             })
     }
 
     /// Violation trend for a specific rule: x = iteration, y = violation count.
+    ///
+    /// Not yet wired into the Explain tab UI (stub), hence allow dead_code.
+    #[allow(dead_code)]
     pub fn violations_trend(&self, rule_id: &str) -> Vec<[f64; 2]> {
         self.records
             .iter()
             .filter_map(|r| {
                 r.conformance.as_ref().map(|c| {
-                    let count = c.violations_per_rule
+                    let count = c
+                        .violations_per_rule
                         .iter()
                         .find(|(id, _)| id == rule_id)
                         .map(|(_, count)| *count as f64)
@@ -843,7 +854,7 @@ mod tests {
         let rec: MetricsRecord = serde_json::from_str(json).unwrap();
         let trace = rec.decision_trace.as_ref().unwrap();
         assert_eq!(trace.topk_features[0][0].0, 5);
-        
+
         let model = RunModel {
             dir: std::path::PathBuf::from("test"),
             manifest: None,

@@ -3,6 +3,7 @@ use crate::algo::{make_algorithm, AlgoSpec, Algorithm, UpdateBatch, UpdateStats}
 use crate::buffer::{RolloutBuffer, Transition};
 use crate::contracts::action_to_avionics;
 use crate::gae::compute_gae;
+use crate::guidelines::Guidelines;
 use crate::net::NetConfig;
 use crate::normalize::RunningNormalizer;
 use crate::telemetry::{
@@ -10,7 +11,6 @@ use crate::telemetry::{
     WeatherSummary,
 };
 use crate::tracer::{trace_iteration, Sample, TraceConfig};
-use crate::guidelines::Guidelines;
 use crate::{ACTION_DIM, AVIONICS_OBS_DIM};
 use burn::tensor::backend::AutodiffBackend;
 use flight_core::FlightFrame;
@@ -68,7 +68,8 @@ pub fn run_with_observer<B: AutodiffBackend<FloatElem = f32>>(
 ) -> Result<TrainingOutcome<B>, Box<dyn std::error::Error>> {
     let mut env = AvionicsEnv::new(config_path, tcfg.env_dt, tcfg.env_max_steps)?;
     run_with_env(
-        tcfg, telemetry, ncfg, spec, device, None, &mut env, None, None, None, None, None, guidelines, obs,
+        tcfg, telemetry, ncfg, spec, device, None, &mut env, None, None, None, None, None,
+        guidelines, obs,
     )
 }
 
@@ -427,7 +428,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
         // Per-rule violation counts
         use std::collections::HashMap;
         let mut violations_per_rule: HashMap<String, u32> = HashMap::new();
-        
+
         for step in 0..tcfg.rollout_steps {
             let obs_f32: Vec<f32> = obs_vec.iter().map(|&x| x as f32).collect();
             let norm = frozen.normalize_f32(&obs_f32);
@@ -454,7 +455,8 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
             // `try_send` is non-blocking, so the streaming cost is one atomic
             // increment in the common case, or a dropped frame when the
             // writer falls behind. Training throughput never waits on the GUI.
-            let needs_frame = streaming || telemetry_on || guidelines.is_some() || tcfg.decision_trace.enabled;
+            let needs_frame =
+                streaming || telemetry_on || guidelines.is_some() || tcfg.decision_trace.enabled;
             if needs_frame {
                 if let Some(ff) = env.frame() {
                     if telemetry_on {
@@ -462,7 +464,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                         env_stats.observe(&ff, wx.as_ref());
                         episode_stats.observe(&ff, wx.as_ref());
                     }
-                    
+
                     // Build the frame once for all consumers (streaming, guidelines, tracing)
                     let mut frame = crate::stream::Frame::from_flight(
                         &ff,
@@ -478,7 +480,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                     if let Some(ctx) = env.mission_context() {
                         frame.apply_mission(&ctx);
                     }
-                    
+
                     // Evaluate conformance guidelines
                     if let Some(ref g) = guidelines {
                         let violated = g.evaluate(&frame);
@@ -487,7 +489,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                             *violations_per_rule.entry(rule.id.clone()).or_insert(0) += 1;
                         }
                     }
-                    
+
                     // Collect trace samples for decision tracing
                     if tcfg.decision_trace.enabled {
                         let stride = tcfg.rollout_steps / tcfg.decision_trace.sample_steps.max(1);
@@ -500,7 +502,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                             });
                         }
                     }
-                    
+
                     if streaming {
                         obs.frames.push(frame);
                     }
@@ -705,19 +707,25 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                 } else {
                     (None, None, None, None)
                 };
-            
+
             // ---- Post-rollout: decision trace and conformance ----
             let decision_trace = if tcfg.decision_trace.enabled && !trace_samples.is_empty() {
-                Some(trace_iteration(agent.as_mut(), &frozen, &trace_samples, tcfg.decision_trace.top_k))
+                Some(trace_iteration(
+                    agent.as_mut(),
+                    &frozen,
+                    &trace_samples,
+                    tcfg.decision_trace.top_k,
+                ))
             } else {
                 None
             };
-            
+
             let conformance = if let Some(ref g) = guidelines {
                 let rules_checked = g.rules.len() as u32;
-                let mut violations_per_rule_vec: Vec<(String, u32)> = violations_per_rule.into_iter().collect();
-                violations_per_rule_vec.sort_by(|a, b| b.1.cmp(&a.1)); // sort by count desc
-                // Cap violating_steps at 64
+                let mut violations_per_rule_vec: Vec<(String, u32)> =
+                    violations_per_rule.into_iter().collect();
+                violations_per_rule_vec.sort_by_key(|a| std::cmp::Reverse(a.1)); // sort by count desc
+                                                                                 // Cap violating_steps at 64
                 let mut violating_steps_vec = violations;
                 violating_steps_vec.truncate(64);
                 Some(crate::telemetry::ConformanceSummary {
@@ -728,7 +736,7 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
             } else {
                 None
             };
-            
+
             w.record(&IterationRecord {
                 iteration: it,
                 elapsed_s: iter_elapsed,

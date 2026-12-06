@@ -191,7 +191,7 @@ fn mission_training_streams_v2_frames_with_mission_geometry() {
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(run_dir.join("stream.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest["schema"], "rl_agent.stream.v2");
+    assert_eq!(manifest["schema"], "rl_agent.stream.v3");
     assert_eq!(manifest["frame_bytes"], 160);
 
     let head_bytes = std::fs::read(run_dir.join("stream_head.bin")).expect("stream head");

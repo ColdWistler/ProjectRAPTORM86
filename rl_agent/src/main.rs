@@ -17,11 +17,11 @@ use rl_agent::algo::{AlgoSpec, ALGO_HYBRID, ALGO_PPO};
 use rl_agent::backend::{cpu_device, probe_gpu_train, try_gpu_device, Cpu, Gpu};
 use rl_agent::contracts::MISSION_OBS_DIM;
 use rl_agent::expert::ExpertRegistry;
+use rl_agent::guidelines::load_guidelines;
 use rl_agent::net::NetConfig;
 use rl_agent::policy::{ExpertCard, HeuristicPolicy, Policy, RlPolicy};
 use rl_agent::selector::{PhaseSelector, SelectorConfig};
 use rl_agent::telemetry::TelemetryConfig;
-use rl_agent::guidelines::load_guidelines;
 use rl_agent::trainer::{
     evaluate, load_checkpoint, run_mission, run_with_observer, AvionicsEnv, TrainObserver,
     TrainerConfig,
@@ -380,7 +380,7 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
         "train" => {
             let telemetry = build_telemetry_config(args)?;
             let mut observer = build_observer(args, &telemetry)?;
-            
+
             // Load guidelines if provided
             let guidelines = if let Some(path) = args.get("guidelines") {
                 Some(load_guidelines(std::path::Path::new(path))?)
@@ -393,7 +393,7 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                     None
                 }
             };
-            
+
             let outcome = if is_mission_mode(args) {
                 // Mission episodes use the mission's own step budget unless an
                 // explicit --env-max-steps overrides it. The avionics trainer

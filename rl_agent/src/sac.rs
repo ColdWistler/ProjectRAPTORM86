@@ -631,11 +631,21 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for SacAgent<B> {
         let entropy = 0.0f32;
         let mut action_stats = Vec::with_capacity(self.net_cfg.action_dim * 2);
         for d in 0..self.net_cfg.action_dim {
-            let v = mean.clone().slice(s![.., d]).into_data().to_vec::<f32>().expect("mean f32");
+            let v = mean
+                .clone()
+                .slice(s![.., d])
+                .into_data()
+                .to_vec::<f32>()
+                .expect("mean f32");
             action_stats.push(v[0]);
         }
         for d in 0..self.net_cfg.action_dim {
-            let v = log_std.clone().slice(s![.., d]).into_data().to_vec::<f32>().expect("log_std f32");
+            let v = log_std
+                .clone()
+                .slice(s![.., d])
+                .into_data()
+                .to_vec::<f32>()
+                .expect("log_std f32");
             action_stats.push(v[0].exp());
         }
         // scalar = sum of means (deterministic actor)

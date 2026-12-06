@@ -678,43 +678,21 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for D3qnAgent<B> {
         // Get Q-values from critic for all action dimensions
         // For D3QN, we use the dueling critic to get Q(s, a) where a = policy.mu(s)
         let action_mu = self.policy.mu(obs.clone());
-        
-        // Build obs+action input for critic
-        let obs_dim = self.net_cfg.obs_dim;
-        let act_dim = self.net_cfg.action_dim;
-        let batch_size = obs.dims()[0];
-        
-        // Concatenate obs and action for critic input
-        let mut oa = Vec::with_capacity(batch_size * (obs_dim + act_dim));
-        let obs_data = obs.clone().into_data().to_vec::<f32>().expect("obs f32");
-        let act_data = action_mu.clone().into_data().to_vec::<f32>().expect("act f32");
-        
-        for i in 0..batch_size {
-            for d in 0..obs_dim {
-                oa.push(obs_data[i * obs_dim + d]);
-            }
-            for d in 0..act_dim {
-                oa.push(act_data[i * act_dim + d]);
-            }
-        }
-        
-        let oa_t = burn::tensor::Tensor::<B, 1>::from_floats(oa.as_slice(), &self.device)
-            .reshape([batch_size, obs_dim + act_dim]);
-        
+
         // Get Q-value from critic using the q method
         // We need obs and action separately for the q method
         let obs_t = obs.clone();
-        let action_mu = self.policy.mu(obs_t.clone());
         let q_val = self.net.q(obs_t, action_mu);
         let entropy = 0.0f32;
-        
+        let act_dim = self.net_cfg.action_dim;
+
         // Action stats: Q-values (single value per step, but we replicate for each action dim)
         let q_host: Vec<f32> = q_val.clone().into_data().to_vec::<f32>().expect("q f32");
         let mut action_stats = Vec::with_capacity(act_dim);
         for _ in 0..act_dim {
             action_stats.push(q_host[0]); // Q(s, argmax_a Q(s,a))
         }
-        
+
         crate::algo::ExplainOut {
             scalar: q_val,
             entropy,

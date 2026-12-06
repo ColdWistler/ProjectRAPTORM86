@@ -420,12 +420,15 @@ impl<B: AutodiffBackend<FloatElem = f32>> Algorithm<B> for PpoAgent<B> {
         let log_std = self.net.log_std_host();
         let mut action_stats = Vec::with_capacity(self.net_cfg.action_dim * 2);
         for d in 0..self.net_cfg.action_dim {
-            let v = mean.clone().slice(s![.., d]).into_data().to_vec::<f32>().expect("mean f32");
+            let v = mean
+                .clone()
+                .slice(s![.., d])
+                .into_data()
+                .to_vec::<f32>()
+                .expect("mean f32");
             action_stats.push(v[0]);
         }
-        for d in 0..self.net_cfg.action_dim {
-            action_stats.push(log_std[d]);
-        }
+        action_stats.extend(log_std.iter().take(self.net_cfg.action_dim).copied());
         crate::algo::ExplainOut {
             scalar: log_prob.sum_dim(0),
             entropy,

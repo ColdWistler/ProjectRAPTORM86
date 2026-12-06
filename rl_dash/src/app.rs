@@ -479,14 +479,17 @@ impl DashApp {
     /// Explain tab — decision trace rationale, attribution heatmaps, counterfactuals, violations.
     pub(crate) fn explain_panel(&mut self, ui: &mut egui::Ui) {
         // Get the active run
-        let active_key = self.active_group.clone().unwrap_or_else(|| self.runs.keys().next().cloned().unwrap_or_default());
+        let active_key = self
+            .active_group
+            .clone()
+            .unwrap_or_else(|| self.runs.keys().next().cloned().unwrap_or_default());
         let run = self.runs.get(&active_key);
         let run_dir = run.map(|r| r.dir.clone());
-        
+
         if self.explain_tab.is_none() {
             self.explain_tab = Some(crate::explain::ExplainTab::new());
         }
-        
+
         if let Some(explain_tab) = &mut self.explain_tab {
             explain_tab.ui(ui, run, run_dir.as_deref(), &[]);
             explain_tab.poll_results();

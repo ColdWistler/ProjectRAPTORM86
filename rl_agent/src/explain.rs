@@ -74,13 +74,13 @@ mod imp {
             let normalized = self.normalizer.normalize_f32(obs_raw);
             let obs_dim = normalized.len();
 
-            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), &self.agent.device())
+            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), self.agent.device())
                 .reshape([1, obs_dim])
                 .require_grad();
-            
+
             // Use the policy's deterministic action (mean) as the action for attribution
             let action_arr: [f32; 4] = [0.0; 4];
-            let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), &self.agent.device())
+            let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), self.agent.device())
                 .reshape([1, 4]);
 
             let out: ExplainOut<B> = self.agent.explain_forward(obs_t.clone(), action_t);
@@ -90,7 +90,11 @@ mod imp {
             let grad_vec: Vec<f32> = g.into_data().to_vec::<f32>().expect("grad f32");
 
             // Attribution = grad * input (normalized)
-            grad_vec.into_iter().zip(normalized).map(|(grad, inp)| grad * inp).collect()
+            grad_vec
+                .into_iter()
+                .zip(normalized)
+                .map(|(grad, inp)| grad * inp)
+                .collect()
         }
 
         /// Integrated Gradients for action dimension `dim`.
@@ -109,11 +113,15 @@ mod imp {
 
             for k in 1..=steps {
                 let a = k as f32 / steps as f32;
-                let x: Vec<f32> = base.iter().zip(&obsn).map(|(b, o)| b + a * (o - b)).collect();
-                let xt = Tensor::<B, 1>::from_floats(x.as_slice(), &self.agent.device())
+                let x: Vec<f32> = base
+                    .iter()
+                    .zip(&obsn)
+                    .map(|(b, o)| b + a * (o - b))
+                    .collect();
+                let xt = Tensor::<B, 1>::from_floats(x.as_slice(), self.agent.device())
                     .reshape([1, obs_dim])
                     .require_grad();
-                
+
                 let f = self.agent.explain_dim_scalar(xt.clone(), dim);
                 let grads = f.backward();
                 let g = xt.grad(&grads).expect("grad must exist");
@@ -133,11 +141,7 @@ mod imp {
         }
 
         /// Policy mean μ(4) after applying raw-unit patches to the raw obs.
-        pub fn counterfactual(
-            &mut self,
-            obs_raw: &[f32],
-            patches: &[(usize, f64)],
-        ) -> Vec<f32> {
+        pub fn counterfactual(&mut self, obs_raw: &[f32], patches: &[(usize, f64)]) -> Vec<f32> {
             let mut patched = obs_raw.to_vec();
             for (idx, val) in patches {
                 if *idx < patched.len() {
@@ -147,11 +151,11 @@ mod imp {
             let normalized = self.normalizer.normalize_f32(&patched);
             let obs_dim = normalized.len();
 
-            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), &self.agent.device())
+            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), self.agent.device())
                 .reshape([1, obs_dim]);
 
             let action_arr: [f32; 4] = [0.0; 4];
-            let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), &self.agent.device())
+            let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), self.agent.device())
                 .reshape([1, 4]);
 
             let out: ExplainOut<B> = self.agent.explain_forward(obs_t, action_t);
@@ -183,7 +187,7 @@ mod tests {
     #[cfg(feature = "explain")]
     use super::*;
     #[cfg(feature = "explain")]
-    use crate::algo::{AlgoSpec, make_algorithm};
+    use crate::algo::{make_algorithm, AlgoSpec};
     #[cfg(feature = "explain")]
     use crate::backend::Cpu;
     #[cfg(feature = "explain")]
@@ -201,7 +205,9 @@ mod tests {
             log_std_init: -0.5,
         };
         make_algorithm(
-            &AlgoSpec::Ppo { config: PpoConfig::default() },
+            &AlgoSpec::Ppo {
+                config: PpoConfig::default(),
+            },
             &net_cfg,
             42,
             &device,
@@ -218,7 +224,10 @@ mod tests {
         let device = crate::backend::cpu_device();
         let err = Engine::<Cpu>::load(&temp_dir, &device, 42).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("net.json") || msg.contains("normalizer.json"), "error names missing file: {msg}");
+        assert!(
+            msg.contains("net.json") || msg.contains("normalizer.json"),
+            "error names missing file: {msg}"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -226,7 +235,7 @@ mod tests {
     #[test]
     #[cfg(feature = "explain")]
     fn saliency_matches_finite_difference_on_one_channel() {
-        let mut agent = make_test_agent();
+        let agent = make_test_agent();
         let normalizer = crate::normalize::RunningNormalizer::new(19);
         let mut engine = Engine {
             agent,
@@ -246,7 +255,7 @@ mod tests {
     #[test]
     #[cfg(feature = "explain")]
     fn integrated_gradients_satisfies_completeness() {
-        let mut agent = make_test_agent();
+        let agent = make_test_agent();
         let normalizer = crate::normalize::RunningNormalizer::new(19);
         let mut engine = Engine {
             agent,
@@ -266,7 +275,7 @@ mod tests {
     #[test]
     #[cfg(feature = "explain")]
     fn counterfactual_patches_in_raw_units() {
-        let mut agent = make_test_agent();
+        let agent = make_test_agent();
         let normalizer = crate::normalize::RunningNormalizer::new(19);
         let mut engine = Engine {
             agent,

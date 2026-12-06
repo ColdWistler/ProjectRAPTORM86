@@ -112,10 +112,13 @@ pub const MISSION_FEATURE_NAMES: [&str; 16] = [
 /// Return the feature names for a given observation dimension.
 /// - `obs_dim == 19` (avionics): returns the 19 avionics names.
 /// - `obs_dim == 35` (mission): returns avionics + mission names concatenated.
-/// Any other value panics — the observation contract is versioned.
+///   Any other value panics — the observation contract is versioned.
 pub fn feature_names_for(obs_dim: usize) -> Vec<String> {
     match obs_dim {
-        19 => AVIONICS_FEATURE_NAMES.iter().map(|s| s.to_string()).collect(),
+        19 => AVIONICS_FEATURE_NAMES
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
         35 => AVIONICS_FEATURE_NAMES
             .iter()
             .chain(MISSION_FEATURE_NAMES.iter())

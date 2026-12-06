@@ -6958,7 +6958,6 @@ version = "0.2.0"
 dependencies = [
  "eframe",
  "egui_plot",
- "rl_agent",
  "serde",
  "serde_json",
  "sysinfo 0.30.13",

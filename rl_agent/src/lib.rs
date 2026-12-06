@@ -56,7 +56,10 @@ pub mod contracts;
 pub mod d3qn;
 pub mod eval;
 pub mod expert;
+#[cfg(feature = "explain")]
+pub mod explain;
 pub mod gae;
+pub mod guidelines;
 pub mod imitate;
 pub mod learned_gate;
 pub mod mission_env;
@@ -69,11 +72,8 @@ pub mod selector;
 pub mod stream;
 pub mod td3;
 pub mod telemetry;
-pub mod trainer;
-pub mod guidelines;
 pub mod tracer;
-#[cfg(feature = "explain")]
-pub mod explain;
+pub mod trainer;
 pub mod weather_exam;
 
 pub use algo::{AlgoSpec, Algorithm};

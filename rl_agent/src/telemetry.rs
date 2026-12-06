@@ -926,9 +926,7 @@ mod tests {
 
     #[test]
     fn manifest_writes_feature_names() {
-        use crate::contracts::MissionSummary;
-        let dir =
-            std::env::temp_dir().join(format!("rl_agent_manifest_fn_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rl_agent_manifest_fn_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let tcfg = TrainerConfig::default();
         let ncfg = NetConfig {

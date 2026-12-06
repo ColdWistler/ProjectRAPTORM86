@@ -23,9 +23,9 @@ use std::time::{Duration, SystemTime};
 
 use eframe::egui;
 
+mod explain;
 mod flight;
 mod model;
-mod explain;
 
 /// Metric registry — keys mirror `metrics.jsonl` fields (and
 /// `godot/scripts/rl_chart.gd` / `rl_agent/dashboard.html`).
