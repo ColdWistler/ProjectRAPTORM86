@@ -506,6 +506,8 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                     if next_sample < sample_indices.len() && step == sample_indices[next_sample] {
                         trace_samples.push(Sample {
                             step: step as u32,
+                            episode: frame.episode,
+                            episode_step: frame.step,
                             obs_raw: obs_f32.clone(),
                             action: action.clone(),
                         });

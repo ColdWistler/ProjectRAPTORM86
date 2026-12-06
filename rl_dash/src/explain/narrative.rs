@@ -56,35 +56,44 @@ pub fn build_episode_report(
         phase_counts[0], phase_counts[1], phase_counts[2]
     ));
 
-    // Key Decision Points
+    // Key Decision Points. Trace samples are keyed by (episode, episode
+    // step); transcribing them to replay frames by *position* picks the wrong
+    // row as soon as the report covers more than one episode or the trace is
+    // denser than the frames.
     md.push_str("## Key Decision Points\n\n");
+    let episode = frames.first().map(|f| f.episode);
+    let by_step: std::collections::BTreeMap<u32, &Sample> =
+        frames.iter().map(|f| (f.step, f)).collect();
     if let Some(trace) = trace {
         if !trace.topk_features.is_empty() {
-            md.push_str("| Step | Phase | Action | Top Drivers | Rationale |\n");
-            md.push_str("|------|-------|--------|-------------|-----------|\n");
-
-            let num_samples = trace.sample_steps.len().min(5);
-            for i in 0..num_samples {
+            md.push_str("| Rollout step | Episode step | Phase | Top Drivers | Rationale |\n");
+            md.push_str("|--------------|--------------|-------|-------------|-----------|\n");
+            // Bound every parallel vector independently so a malformed trace
+            // (e.g. more `sample_steps` than `topk_features`) renders a short
+            // table instead of panicking the GUI.
+            let n = trace
+                .sample_steps
+                .len()
+                .min(trace.topk_features.len())
+                .min(5);
+            for i in 0..n {
                 let step = trace.sample_steps[i];
-                if step as usize >= frames.len() {
-                    continue;
-                }
-                let frame = &frames[step as usize];
                 let topk = &trace.topk_features[i];
-
-                let phase_name = match frame.phase {
-                    0 => "Outbound",
-                    1 => "Capture",
-                    2 => "Return",
-                    _ => "Done",
-                };
-
-                // Sample has roll/pitch/yaw as attitude, not actions
-                let action_str = format!(
-                    "roll={:.2} pitch={:.2} yaw={:.2}",
-                    frame.roll, frame.pitch, frame.yaw
-                );
-
+                let episode_step = trace.sample_episode_steps.get(i).copied().or_else(|| {
+                    // Old traces: only use a frame when the trace's episode
+                    // matches and the step is present in this episode.
+                    let ep = trace.sample_episodes.get(i).copied().or(episode)?;
+                    (Some(ep) == episode).then_some(step as u32)
+                });
+                let frame = episode_step.and_then(|s| by_step.get(&s).copied());
+                let phase_name = frame
+                    .map(|f| match f.phase {
+                        0 => "Outbound",
+                        1 => "Capture",
+                        2 => "Return",
+                        _ => "Done",
+                    })
+                    .unwrap_or("—");
                 let drivers: Vec<String> = topk
                     .iter()
                     .take(3)
@@ -92,33 +101,26 @@ pub fn build_episode_report(
                         let name = feature_names
                             .get(*idx)
                             .cloned()
-                            .unwrap_or_else(|| format!("f{}", idx));
-                        format!("{} ({:+.2})", name, attr)
+                            .unwrap_or_else(|| format!("f{idx}"));
+                        format!("{name} ({attr:+.2})")
                     })
                     .collect();
-
                 let rationale = topk
                     .first()
                     .map(|(idx, _)| {
                         let name = feature_names
                             .get(*idx)
                             .cloned()
-                            .unwrap_or_else(|| format!("f{}", idx));
-                        format!(
-                            "drove {} based on {}",
-                            if *idx < 4 { "action" } else { "observation" },
-                            name
-                        )
+                            .unwrap_or_else(|| format!("f{idx}"));
+                        format!("drove the action based on {name}")
                     })
                     .unwrap_or_else(|| "unknown".to_string());
-
                 md.push_str(&format!(
-                    "| {} | {} | {} | {} | {} |\n",
-                    step,
-                    phase_name,
-                    action_str,
+                    "| {step} | {} | {phase_name} | {} | {rationale} |\n",
+                    episode_step
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "—".into()),
                     drivers.join(", "),
-                    rationale
                 ));
             }
             md.push('\n');
@@ -134,8 +136,9 @@ pub fn build_episode_report(
     } else {
         md.push_str("| Rule | Violations |\n");
         md.push_str("|------|------------|\n");
-        use std::collections::HashMap;
-        let mut counts: std::collections::HashMap<String, u32> = HashMap::new();
+        // Sorted by rule id so two runs with the same violations produce
+        // byte-identical reports that diff cleanly.
+        let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
         for (_, rule_id) in violations {
             *counts.entry(rule_id.clone()).or_insert(0) += 1;
         }
@@ -164,45 +167,43 @@ pub fn build_episode_report(
         }
     }
 
-    // Action anomalies
+    // State anomalies. These are recorded aircraft states (attitude and
+    // airspeed), not the policy's commanded actions, so label them honestly.
     if frames.len() > 1 {
-        let mut action_means = [0.0f32; 4];
-        let mut action_stds = [0.0f32; 4];
+        let mut state_means = [0.0f32; 4];
+        let mut state_stds = [0.0f32; 4];
         for frame in frames {
-            // Use roll, pitch, yaw, airspeed as proxy for actions
-            action_means[0] += frame.roll as f32;
-            action_means[1] += frame.pitch as f32;
-            action_means[2] += frame.yaw as f32;
-            action_means[3] += frame.airspeed as f32;
+            state_means[0] += frame.roll as f32;
+            state_means[1] += frame.pitch as f32;
+            state_means[2] += frame.yaw as f32;
+            state_means[3] += frame.airspeed as f32;
         }
         let n = frames.len() as f32;
-        action_means.iter_mut().for_each(|v| *v /= n);
+        state_means.iter_mut().for_each(|v| *v /= n);
         for frame in frames {
-            action_stds[0] += (frame.roll as f32 - action_means[0]).powi(2);
-            action_stds[1] += (frame.pitch as f32 - action_means[1]).powi(2);
-            action_stds[2] += (frame.yaw as f32 - action_means[2]).powi(2);
-            action_stds[3] += (frame.airspeed as f32 - action_means[3]).powi(2);
+            state_stds[0] += (frame.roll as f32 - state_means[0]).powi(2);
+            state_stds[1] += (frame.pitch as f32 - state_means[1]).powi(2);
+            state_stds[2] += (frame.yaw as f32 - state_means[2]).powi(2);
+            state_stds[3] += (frame.airspeed as f32 - state_means[3]).powi(2);
         }
-        action_stds.iter_mut().for_each(|v| *v = (*v / n).sqrt());
+        state_stds.iter_mut().for_each(|v| *v = (*v / n).sqrt());
 
         for (i, frame) in frames.iter().enumerate() {
-            let actions = [
+            let states = [
                 frame.roll as f32,
                 frame.pitch as f32,
                 frame.yaw as f32,
                 frame.airspeed as f32,
             ];
-            for (dim, &val) in actions.iter().enumerate() {
-                if action_stds[dim] > 0.0
-                    && (val - action_means[dim]).abs() > 3.0 * action_stds[dim]
-                {
+            for (dim, &val) in states.iter().enumerate() {
+                if state_stds[dim] > 0.0 && (val - state_means[dim]).abs() > 3.0 * state_stds[dim] {
                     anomalies.push(format!(
-                        "Step {}: {} {:.3} (μ={:.3}, σ={:.3})",
+                        "Step {}: state {} {:.3} (μ={:.3}, σ={:.3})",
                         i,
                         ["Roll", "Pitch", "Yaw", "Airspeed"][dim],
                         val,
-                        action_means[dim],
-                        action_stds[dim]
+                        state_means[dim],
+                        state_stds[dim]
                     ));
                 }
             }
@@ -219,4 +220,91 @@ pub fn build_episode_report(
     }
 
     EpisodeReport { markdown: md }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flight::wire::Sample;
+    use crate::model::DecisionTrace;
+
+    fn frames() -> Vec<Sample> {
+        vec![
+            Sample {
+                episode: 3,
+                step: 0,
+                sim_time: 0.0,
+                roll: 0.1,
+                ..Sample::test_frame(3, 0)
+            },
+            Sample {
+                episode: 3,
+                step: 1,
+                sim_time: 0.03,
+                roll: 0.4,
+                pitch: 0.2,
+                ..Sample::test_frame(3, 1)
+            },
+        ]
+    }
+
+    #[test]
+    fn report_has_all_sections_and_real_numbers() {
+        let trace = DecisionTrace {
+            sample_steps: vec![0, 1],
+            sample_episodes: vec![3, 3],
+            sample_episode_steps: vec![0, 1],
+            topk_features: vec![vec![(0, 0.5)], vec![(1, -0.25)]],
+            entropy_per_step: vec![1.0, 1.2],
+            ..Default::default()
+        };
+        let report = build_episode_report(
+            "Run",
+            &frames(),
+            &["a".into(), "b".into()],
+            Some(&trace),
+            &[],
+            &[],
+        );
+        let md = report.markdown;
+        assert!(md.contains("# Run"));
+        assert!(md.contains("## Key Decision Points"));
+        assert!(md.contains("## Conformance"));
+        assert!(md.contains("## Anomalies"));
+        assert!(md.contains("a (+0.50)"));
+        assert!(md.contains("| 1 |"));
+    }
+
+    #[test]
+    fn malformed_trace_with_short_topk_does_not_panic() {
+        let trace = DecisionTrace {
+            sample_steps: vec![0, 1, 2],
+            topk_features: vec![vec![(0, 0.1)]], // shorter than sample_steps
+            entropy_per_step: vec![1.0],
+            ..Default::default()
+        };
+        let report = build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[]);
+        assert!(report.markdown.contains("## Key Decision Points"));
+    }
+
+    #[test]
+    fn out_of_range_feature_index_is_named_not_panicked() {
+        let trace = DecisionTrace {
+            sample_steps: vec![0],
+            topk_features: vec![vec![(99, 0.1)]],
+            entropy_per_step: vec![0.5],
+            ..Default::default()
+        };
+        let report = build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[]);
+        assert!(report.markdown.contains("f99"));
+    }
+
+    #[test]
+    fn conformance_rows_are_sorted_and_deterministic() {
+        let v = vec![(0, "z-rule".to_string()), (1, "a-rule".to_string())];
+        let a = build_episode_report("R", &frames(), &[], None, &v, &[]).markdown;
+        let b = build_episode_report("R", &frames(), &[], None, &v, &[]).markdown;
+        assert_eq!(a, b);
+        assert!(a.find("a-rule").unwrap() < a.find("z-rule").unwrap());
+    }
 }

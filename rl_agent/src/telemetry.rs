@@ -86,6 +86,17 @@ impl TelemetryConfig {
 pub struct DecisionTrace {
     /// Step indices sampled for this trace (e.g., [0, 512, 1024, 1536, 2047]).
     pub sample_steps: Vec<u32>,
+    /// Episode that produced each sampled step (parallel to `sample_steps`).
+    ///
+    /// Optional so traces written before this field still deserialize.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_episodes: Vec<u32>,
+    /// Step index within that episode (parallel to `sample_steps`).
+    ///
+    /// A global rollout step is ambiguous once episodes repeat steps; this is
+    /// the key that joins a trace sample to a replay frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_episode_steps: Vec<u32>,
     /// Per sampled step: (feature_index, |grad×input|) sorted descending.
     pub topk_features: Vec<Vec<(usize, f32)>>,
     /// Policy entropy at each sampled step (scalar per step).

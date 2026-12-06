@@ -192,6 +192,10 @@ pub struct DecisionTrace {
     #[serde(default)]
     pub sample_steps: Vec<u64>,
     #[serde(default)]
+    pub sample_episodes: Vec<u32>,
+    #[serde(default)]
+    pub sample_episode_steps: Vec<u32>,
+    #[serde(default)]
     pub topk_features: Vec<Vec<(usize, f64)>>,
     #[serde(default)]
     pub entropy_per_step: Vec<f64>,

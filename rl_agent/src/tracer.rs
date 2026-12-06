@@ -16,6 +16,10 @@ use burn::tensor::Tensor;
 pub struct Sample {
     /// Step index within the rollout (0-based).
     pub step: u32,
+    /// Episode this step belongs to.
+    pub episode: u32,
+    /// Step index within the episode (0-based).
+    pub episode_step: u32,
     /// Raw observation as seen by the policy (pre-normalization).
     pub obs_raw: Vec<f32>,
     /// Action taken by the policy (tanh-space).
@@ -70,12 +74,16 @@ pub fn trace_iteration<B: AutodiffBackend<FloatElem = f32>>(
     let device = agent.device().clone();
 
     let mut sample_steps = Vec::with_capacity(samples.len());
+    let mut sample_episodes = Vec::with_capacity(samples.len());
+    let mut sample_episode_steps = Vec::with_capacity(samples.len());
     let mut topk_features = Vec::with_capacity(samples.len());
     let mut entropy_per_step = Vec::with_capacity(samples.len());
     let mut action_stats = Vec::with_capacity(samples.len());
 
     for sample in samples {
         sample_steps.push(sample.step);
+        sample_episodes.push(sample.episode);
+        sample_episode_steps.push(sample.episode_step);
 
         // Normalize the raw observation (what the policy actually saw)
         let normalized = normalizer.normalize_f32(&sample.obs_raw);
@@ -119,6 +127,8 @@ pub fn trace_iteration<B: AutodiffBackend<FloatElem = f32>>(
 
     DecisionTrace {
         sample_steps,
+        sample_episodes,
+        sample_episode_steps,
         topk_features,
         entropy_per_step,
         action_stats,
@@ -166,6 +176,8 @@ mod tests {
             obs[5] = 10.0 + i as f32; // Make channel 5 stand out
             samples.push(Sample {
                 step: (i * 500) as u32,
+                episode: i as u32,
+                episode_step: (i * 500) as u32,
                 obs_raw: obs,
                 action: vec![0.0, 0.0, 0.0, 0.0],
             });
@@ -197,6 +209,8 @@ mod tests {
 
         let samples = vec![Sample {
             step: 0,
+            episode: 0,
+            episode_step: 0,
             obs_raw: vec![0.1; 19],
             action: vec![0.0, 0.0, 0.0, 0.0],
         }];
