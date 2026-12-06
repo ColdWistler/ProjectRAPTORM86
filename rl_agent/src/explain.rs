@@ -52,13 +52,28 @@ mod imp {
 
             let net_cfg: crate::net::NetConfig =
                 serde_json::from_str(&std::fs::read_to_string(&net_path)?)?;
+
+            // Validate the observation width before spending time on the
+            // normalizer or weights: an unsupported width means every
+            // attribution this engine returns would be meaningless, and the
+            // reported error should be about that, not a downstream parse.
+            let feature_names = match net_cfg.obs_dim {
+                crate::contracts::AVIONICS_CHANNELS | crate::contracts::MISSION_OBS_DIM => {
+                    feature_names_for(net_cfg.obs_dim)
+                }
+                other => {
+                    return Err(format!(
+                        "checkpoint observation width {other} is not 19 (avionics) or 35 (mission)"
+                    )
+                    .into())
+                }
+            };
+
             let normalizer: RunningNormalizer =
                 serde_json::from_str(&std::fs::read_to_string(&normalizer_path)?)?;
 
             let checkpoint = load_checkpoint(checkpoint_dir.to_str().unwrap(), device, seed)?;
             let agent = checkpoint.algorithm;
-
-            let feature_names = feature_names_for(net_cfg.obs_dim);
 
             Ok(Self {
                 agent,
@@ -68,22 +83,56 @@ mod imp {
             })
         }
 
+        /// Reject an observation vector whose width does not match this engine.
+        ///
+        /// Silently truncating or zero-padding would attribute a value the
+        /// policy never saw, so the caller gets the offending length instead.
+        fn check_dim(&self, len: usize) -> Result<(), String> {
+            if len != self.obs_dim {
+                return Err(format!(
+                    "observation has {len} values, engine expects {}",
+                    self.obs_dim
+                ));
+            }
+            Ok(())
+        }
+
+        /// Reject an action dimension the policy does not have.
+        fn check_action_dim(&self, dim: usize) -> Result<(), String> {
+            let action_dim = self.agent.net_config().action_dim;
+            if dim >= action_dim {
+                return Err(format!(
+                    "action dimension {dim} out of range 0..{action_dim}"
+                ));
+            }
+            Ok(())
+        }
+
         /// grad×input of action dimension `dim`'s policy mean, w.r.t. the
         /// normalized observation. For PPO/A2C/SAC/TD3 the target is
         /// `μ_dim(obs)`; for D3QN it is `Q(s, argmax Q)`. A fixed action is
         /// not passed into `explain_forward` because `log π(μ|s)` is constant
         /// in the observation for a Gaussian policy, making its gradient zero.
         /// Returns len == obs_dim, signed.
-        pub fn saliency(&mut self, obs_raw: &[f32], dim: usize) -> Vec<f32> {
-            assert!(
-                dim < self.agent.net_config().action_dim,
-                "saliency dim {dim} out of range for action_dim {}",
-                self.agent.net_config().action_dim
-            );
+        pub fn saliency(&mut self, obs_raw: &[f32], dim: usize) -> Result<Vec<f32>, String> {
             let normalized = self.normalizer.normalize_f32(obs_raw);
-            let obs_dim = normalized.len();
+            self.normalized_saliency(&normalized, dim)
+        }
 
-            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), self.agent.device())
+        /// [`Engine::saliency`] for an observation already in normalized space.
+        ///
+        /// This is what the dashboard calls: `obs.bin` stores the vector the
+        /// policy consumed, so normalizing again would double-clamp it.
+        pub fn normalized_saliency(
+            &mut self,
+            obs_norm: &[f32],
+            dim: usize,
+        ) -> Result<Vec<f32>, String> {
+            self.check_dim(obs_norm.len())?;
+            self.check_action_dim(dim)?;
+            let obs_dim = obs_norm.len();
+
+            let obs_t = Tensor::<B, 1>::from_floats(obs_norm, self.agent.device())
                 .reshape([1, obs_dim])
                 .require_grad();
 
@@ -94,11 +143,11 @@ mod imp {
             let grad_vec: Vec<f32> = g.into_data().to_vec::<f32>().expect("grad f32");
 
             // Attribution = grad * input (normalized)
-            grad_vec
+            Ok(grad_vec
                 .into_iter()
-                .zip(normalized)
+                .zip(obs_norm)
                 .map(|(grad, inp)| grad * inp)
-                .collect()
+                .collect())
         }
 
         /// Integrated Gradients for action dimension `dim`.
@@ -109,17 +158,35 @@ mod imp {
             dim: usize,
             steps: usize,
             baseline_raw: &[f32],
-        ) -> Vec<f32> {
+        ) -> Result<Vec<f32>, String> {
             let base = self.normalizer.normalize_f32(baseline_raw);
             let obsn = self.normalizer.normalize_f32(obs_raw);
-            let obs_dim = obsn.len();
+            self.normalized_ig(&obsn, dim, steps, &base)
+        }
+
+        /// [`Engine::integrated_gradients`] for observations already in
+        /// normalized space.
+        pub fn normalized_ig(
+            &mut self,
+            obs_norm: &[f32],
+            dim: usize,
+            steps: usize,
+            baseline_norm: &[f32],
+        ) -> Result<Vec<f32>, String> {
+            self.check_dim(obs_norm.len())?;
+            self.check_dim(baseline_norm.len())?;
+            self.check_action_dim(dim)?;
+            if steps == 0 {
+                return Err("integrated gradients needs at least one step".to_string());
+            }
+            let obs_dim = obs_norm.len();
             let mut acc = vec![0.0f32; obs_dim];
 
             for k in 1..=steps {
                 let a = k as f32 / steps as f32;
-                let x: Vec<f32> = base
+                let x: Vec<f32> = baseline_norm
                     .iter()
-                    .zip(&obsn)
+                    .zip(obs_norm)
                     .map(|(b, o)| b + a * (o - b))
                     .collect();
                 let xt = Tensor::<B, 1>::from_floats(x.as_slice(), self.agent.device())
@@ -139,31 +206,63 @@ mod imp {
             // attr_i = (obs_i - base_i) * mean(grad_i)
             let steps_f = steps as f32;
             for i in 0..obs_dim {
-                acc[i] = (obsn[i] - base[i]) * (acc[i] / steps_f);
+                acc[i] = (obs_norm[i] - baseline_norm[i]) * (acc[i] / steps_f);
             }
-            acc
+            Ok(acc)
         }
 
-        /// Policy mean μ(4) after applying raw-unit patches to the raw obs.
-        pub fn counterfactual(&mut self, obs_raw: &[f32], patches: &[(usize, f64)]) -> Vec<f32> {
+        /// Policy mean μ(action_dim) after applying raw-unit patches to the raw obs.
+        ///
+        /// An out-of-range patch index is an error: applying nothing and
+        /// reporting a mean the run never considered is exactly the silent
+        /// no-op this project forbids.
+        pub fn counterfactual(
+            &mut self,
+            obs_raw: &[f32],
+            patches: &[(usize, f64)],
+        ) -> Result<Vec<f32>, String> {
             let mut patched = obs_raw.to_vec();
             for (idx, val) in patches {
-                if *idx < patched.len() {
-                    patched[*idx] = *val as f32;
+                if *idx >= patched.len() {
+                    return Err(format!(
+                        "patch index {idx} out of range 0..{}",
+                        patched.len()
+                    ));
                 }
+                patched[*idx] = *val as f32;
             }
             let normalized = self.normalizer.normalize_f32(&patched);
-            let obs_dim = normalized.len();
+            self.normalized_counterfactual(&normalized, &[])
+        }
 
-            let obs_t = Tensor::<B, 1>::from_floats(normalized.as_slice(), self.agent.device())
-                .reshape([1, obs_dim]);
+        /// [`Engine::counterfactual`] for observations already in normalized
+        /// space; patches are in normalized units.
+        pub fn normalized_counterfactual(
+            &mut self,
+            obs_norm: &[f32],
+            patches: &[(usize, f32)],
+        ) -> Result<Vec<f32>, String> {
+            self.check_dim(obs_norm.len())?;
+            let mut patched = obs_norm.to_vec();
+            for (idx, val) in patches {
+                if *idx >= patched.len() {
+                    return Err(format!(
+                        "patch index {idx} out of range 0..{}",
+                        patched.len()
+                    ));
+                }
+                patched[*idx] = *val;
+            }
+
+            let obs_t = Tensor::<B, 1>::from_floats(patched.as_slice(), self.agent.device())
+                .reshape([1, patched.len()]);
 
             let action_arr: [f32; 4] = [0.0; 4];
             let action_t = Tensor::<B, 1>::from_floats(action_arr.as_slice(), self.agent.device())
                 .reshape([1, 4]);
 
             let out: ExplainOut<B> = self.agent.explain_forward(obs_t, action_t);
-            out.action_stats[..4].to_vec()
+            Ok(out.action_stats[..4].to_vec())
         }
     }
 }
@@ -275,7 +374,7 @@ mod tests {
 
         let dim = 1usize;
         let obs = vec![0.1f32; 19];
-        let analytic = engine.saliency(&obs, dim);
+        let analytic = engine.saliency(&obs, dim).unwrap();
         let normalized = normalizer.normalize_f32(&obs);
         let h = 1e-2f32;
 
@@ -321,7 +420,9 @@ mod tests {
         let dim = 1usize;
         let obs = vec![0.1f32; 19];
         let baseline = vec![0.0f32; 19];
-        let attr = engine.integrated_gradients(&obs, dim, 64, &baseline);
+        let attr = engine
+            .integrated_gradients(&obs, dim, 64, &baseline)
+            .unwrap();
         let sum: f32 = attr.iter().sum();
         let f_obs = dim_value(engine.agent.as_mut(), &normalizer, &obs, dim);
         let f_base = dim_value(engine.agent.as_mut(), &normalizer, &baseline, dim);
@@ -344,8 +445,10 @@ mod tests {
             obs_dim: 19,
         };
         let obs = vec![0.1f32; 19];
-        let baseline = engine.counterfactual(&obs, &[]);
-        let patched = engine.counterfactual(&obs, &[(crate::contracts::OBS_BARO_ALTITUDE, 1000.0)]);
+        let baseline = engine.counterfactual(&obs, &[]).unwrap();
+        let patched = engine
+            .counterfactual(&obs, &[(crate::contracts::OBS_BARO_ALTITUDE, 1000.0)])
+            .unwrap();
         assert_eq!(patched.len(), 4);
         assert!(patched.iter().all(|v| v.is_finite()));
         let l1: f32 = baseline
@@ -354,5 +457,102 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .sum();
         assert!(l1 > 1e-6, "a 1000 m patch must move the policy mean");
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn load_rejects_an_unknown_observation_width() {
+        let dir = std::env::temp_dir().join(format!("explain_dim_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("net.json"),
+            r#"{"obs_dim":7,"hidden":8,"action_dim":4,"log_std_init":-0.5}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("normalizer.json"), "{}").unwrap();
+        let device = crate::backend::cpu_device();
+        let err = Engine::<Cpu>::load(&dir, &device, 42)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("7"), "error names the bad dim: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn normalized_apis_do_not_double_normalize() {
+        let agent = make_test_agent();
+        let mut normalizer = crate::normalize::RunningNormalizer::new(19);
+        for i in 0..100 {
+            normalizer.observe_f32(&[i as f32 / 10.0; 19]);
+        }
+        let mut engine = Engine {
+            agent,
+            normalizer,
+            feature_names: crate::contracts::feature_names_for(19),
+            obs_dim: 19,
+        };
+        let raw = vec![0.1f32; 19];
+        let norm = engine.normalizer.normalize_f32(&raw);
+        let a = engine.saliency(&raw, 1).unwrap();
+        let b = engine.normalized_saliency(&norm, 1).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn out_of_range_counterfactual_patch_errors() {
+        let agent = make_test_agent();
+        let mut engine = Engine {
+            agent,
+            normalizer: crate::normalize::RunningNormalizer::new(19),
+            feature_names: crate::contracts::feature_names_for(19),
+            obs_dim: 19,
+        };
+        let err = engine
+            .normalized_counterfactual(&[0.0; 19], &[(99, 1.0)])
+            .unwrap_err();
+        assert!(err.contains("99"), "{err}");
+
+        // Wrong observation widths must be reported, not silently truncated.
+        let err = engine.normalized_saliency(&[0.0; 3], 0).unwrap_err();
+        assert!(err.contains("3"), "{err}");
+
+        // Baseline and observation must agree on width.
+        let err = engine
+            .normalized_ig(&[0.0; 19], 0, 2, &[0.0; 3])
+            .unwrap_err();
+        assert!(err.contains("3"), "{err}");
+    }
+
+    #[test]
+    #[cfg(feature = "explain")]
+    fn normalized_ig_matches_the_raw_units_round_trip() {
+        let agent = make_test_agent();
+        let mut normalizer = crate::normalize::RunningNormalizer::new(19);
+        for i in 0..50 {
+            normalizer.observe_f32(&[i as f32 / 20.0; 19]);
+        }
+        let mut engine = Engine {
+            agent,
+            normalizer: normalizer.clone(),
+            feature_names: crate::contracts::feature_names_for(19),
+            obs_dim: 19,
+        };
+        let raw = vec![0.1f32; 19];
+        let baseline = vec![0.02f32; 19];
+        let a = engine.integrated_gradients(&raw, 1, 8, &baseline).unwrap();
+        let b = engine
+            .normalized_ig(
+                &normalizer.normalize_f32(&raw),
+                1,
+                8,
+                &normalizer.normalize_f32(&baseline),
+            )
+            .unwrap();
+        for (x, y) in a.iter().zip(&b) {
+            assert!((x - y).abs() <= 1e-6, "{x} vs {y}");
+        }
     }
 }
