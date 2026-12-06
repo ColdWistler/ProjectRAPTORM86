@@ -101,7 +101,8 @@ pub struct DecisionTrace {
     pub topk_features: Vec<Vec<(usize, f32)>>,
     /// Policy entropy at each sampled step (scalar per step).
     pub entropy_per_step: Vec<f32>,
-    /// Per sampled step: Gaussian [μ(4), σ(4)], or D3QN Q-values.
+    /// Per sampled step: PPO/A2C `[μ(4), log σ(4)]`, SAC `[μ(4), σ(4)]`,
+    /// TD3 `[μ(4), 0(4)]`, D3QN the Q-values of the four output heads.
     pub action_stats: Vec<Vec<f32>>,
     /// Attribution method used by trainer: "grad_input" | "none".
     pub method: String,

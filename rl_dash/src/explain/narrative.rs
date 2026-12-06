@@ -57,6 +57,9 @@ pub fn build_episode_report(
     // denser than the frames.
     md.push_str("## Key Decision Points\n\n");
     let episode = frames.first().map(|f| f.episode);
+    // Frames are keyed by the rollout step they were recorded at, which is
+    // what `sample_steps` carries — an episode-scoped step cannot join to a
+    // frame without knowing where the episode started.
     let by_step: std::collections::BTreeMap<u32, &Sample> =
         frames.iter().map(|f| (f.step, f)).collect();
     if let Some(trace) = trace {
@@ -74,13 +77,22 @@ pub fn build_episode_report(
             for i in 0..n {
                 let step = trace.sample_steps[i];
                 let topk = &trace.topk_features[i];
-                let episode_step = trace.sample_episode_steps.get(i).copied().or_else(|| {
-                    // Old traces: only use a frame when the trace's episode
-                    // matches and the step is present in this episode.
-                    let ep = trace.sample_episodes.get(i).copied().or(episode)?;
-                    (Some(ep) == episode).then_some(step as u32)
-                });
-                let frame = episode_step.and_then(|s| by_step.get(&s).copied());
+                // The episode the sample belongs to, when the trace records
+                // one. A sample from another episode has no frame here.
+                let sample_episode = trace
+                    .sample_episodes
+                    .get(i)
+                    .copied()
+                    .or(episode)
+                    .filter(|e| Some(*e) == episode);
+                let frame = sample_episode.and_then(|_| by_step.get(&(step as u32)).copied());
+                // 0-based step within the episode; pre-remediation traces do
+                // not record it, so the rollout step is shown instead.
+                let episode_step = trace
+                    .sample_episode_steps
+                    .get(i)
+                    .copied()
+                    .unwrap_or(step as u32);
                 let phase_name = frame
                     .map(|f| match f.phase {
                         0 => "Outbound",
@@ -111,10 +123,7 @@ pub fn build_episode_report(
                     })
                     .unwrap_or_else(|| "unknown".to_string());
                 md.push_str(&format!(
-                    "| {step} | {} | {phase_name} | {} | {rationale} |\n",
-                    episode_step
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| "—".into()),
+                    "| {step} | {episode_step} | {phase_name} | {} | {rationale} |\n",
                     drivers.join(", "),
                 ));
             }

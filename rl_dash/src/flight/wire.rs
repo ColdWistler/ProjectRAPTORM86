@@ -1,8 +1,10 @@
 //! Wire-format contract for `rl_agent` flight frames.
 //!
-//! The dashboard keeps its own copy of the frame layout rather than depending
-//! on `rl_agent` (a separate binary with a deliberately small dependency set),
-//! so the schema string is mirrored here. The writer publishes `stream.json`;
+//! The dashboard keeps its own copy of the frame layout. `rl_dash` does depend
+//! on `rl_agent` now (for the observation record layout), but the frame table
+//! is mirrored here so this reader stays readable on its own and a layout
+//! change has to be made in two places, which the schema contract test
+//! enforces. The writer publishes `stream.json`;
 //! [`validate_manifest`] cross-checks that manifest against this table before a
 //! single frame is decoded, turning a layout drift into a readable error
 //! instead of an aircraft in a physically impossible attitude.

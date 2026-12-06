@@ -507,7 +507,13 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                         trace_samples.push(Sample {
                             step: step as u32,
                             episode: frame.episode,
-                            episode_step: frame.step,
+                            // `ep_steps` counts the steps already taken in
+                            // this episode (it is incremented at the end of
+                            // the loop body), so it is the 0-based step within
+                            // the episode — not the rollout step `frame.step`
+                            // carries. The two differ as soon as an episode
+                            // starts partway through a rollout.
+                            episode_step: ep_steps as u32,
                             obs_raw: obs_f32.clone(),
                             action: action.clone(),
                         });

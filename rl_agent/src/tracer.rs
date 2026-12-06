@@ -19,6 +19,9 @@ pub struct Sample {
     /// Episode this step belongs to.
     pub episode: u32,
     /// Step index within the episode (0-based).
+    ///
+    /// Distinct from [`Sample::step`], which is the rollout-global index: an
+    /// episode that starts partway through a rollout makes the two differ.
     pub episode_step: u32,
     /// Raw observation as seen by the policy (pre-normalization).
     pub obs_raw: Vec<f32>,
@@ -171,13 +174,16 @@ mod tests {
 
         // Create samples where channel 5 dominates
         let mut samples = Vec::new();
-        for i in 0..3 {
+        for i in 0..3u32 {
             let mut obs = vec![0.1f32; 19];
             obs[5] = 10.0 + i as f32; // Make channel 5 stand out
             samples.push(Sample {
-                step: (i * 500) as u32,
-                episode: i as u32,
-                episode_step: (i * 500) as u32,
+                step: i * 500,
+                episode: i,
+                // Deliberately different from `step`: an episode that starts
+                // partway through a rollout makes the two diverge, and the
+                // trace must report the episode-relative one.
+                episode_step: 3 + i,
                 obs_raw: obs,
                 action: vec![0.0, 0.0, 0.0, 0.0],
             });
@@ -200,6 +206,12 @@ mod tests {
         assert_eq!(trace.obs_dim, 19);
         assert!(trace.entropy_per_step.iter().all(|e| e.is_finite()));
         assert!(trace.action_stats.iter().all(|v| !v.is_empty()));
+        // The episode key and the episode-relative step must both survive the
+        // round trip, and the latter must not silently collapse to the
+        // rollout step (they are equal only by coincidence).
+        assert_eq!(trace.sample_episodes, vec![0, 1, 2]);
+        assert_eq!(trace.sample_episode_steps, vec![3, 4, 5]);
+        assert_ne!(trace.sample_steps, trace.sample_episode_steps);
     }
 
     #[test]

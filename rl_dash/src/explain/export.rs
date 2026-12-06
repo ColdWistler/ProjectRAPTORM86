@@ -221,7 +221,8 @@ fn table_row_to_html(line: &str, is_header: bool) -> String {
 /// once. A tag left open at end of input is closed there so the output is
 /// always balanced.
 ///
-/// Not yet wired into the Export UI (stub), hence allow dead_code.
+/// Only `markdown_to_html` calls this today; `svg_bars` is the other half of
+/// a future chart-bearing report, so both keep the allow until then.
 #[allow(dead_code)]
 fn markdown_inline(text: &str) -> String {
     let mut out = String::new();

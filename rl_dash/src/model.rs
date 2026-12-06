@@ -223,7 +223,6 @@ pub struct ConformanceSummary {
 }
 
 /// One entry of the conformance rule catalog.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 pub struct RuleMeta {
     #[serde(default)]

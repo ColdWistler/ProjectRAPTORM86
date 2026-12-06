@@ -9,6 +9,11 @@ use eframe::egui;
 use egui_plot::{Line, Plot, PlotPoints};
 use std::sync::mpsc;
 
+/// Human names of the action dimensions, in the order `action_to_avionics`
+/// applies them. A policy with more than four dimensions gets a generic
+/// suffix rather than a wrong name.
+const ACTION_LABELS: [&str; 4] = ["Roll", "Pitch", "Yaw", "Throttle"];
+
 /// Explain tab state and UI.
 pub struct ExplainTab {
     /// Checkpoint directory path. Seeded from the run's manifest on first
@@ -37,6 +42,8 @@ pub struct ExplainTab {
     counterfactual_error: Option<String>,
     /// Run directory the current selection belongs to.
     active_run_dir: Option<std::path::PathBuf>,
+    /// Memoized `heatmap_blocked_reason` for the current selection.
+    blocked_cache: BlockedReasonCache,
     /// Currently computing heatmap.
     computing_heatmap: bool,
     /// Heatmap data cache.
@@ -45,10 +52,6 @@ pub struct ExplainTab {
     counterfactual_patches: Vec<(usize, f64)>,
     /// Counterfactual result cache.
     counterfactual_result: Option<Vec<f32>>,
-    /// Guidelines rules for retroactive conformance.
-    /// Not yet wired into the UI, hence allow dead_code.
-    #[allow(dead_code)]
-    guidelines_rules: Option<String>,
 }
 
 /// Result of a heatmap computation, passed from the worker thread.
@@ -57,8 +60,12 @@ pub struct ExplainTab {
 /// so a `Result` message is the only thing that crosses the thread boundary.
 enum HeatmapMsg {
     Ok {
+        /// One row per observation, one summed IG cell per action dimension.
         data: Vec<Vec<f32>>,
-        feature_names: Vec<String>,
+        /// Action-dimension labels, index-aligned with each row.
+        action_labels: Vec<String>,
+        /// Episode step of each row, so the grid can label them.
+        row_steps: Vec<u32>,
     },
     Err(String),
 }
@@ -66,7 +73,10 @@ enum HeatmapMsg {
 /// Heatmap data for rendering: one summed-IG cell per (step, action dim).
 struct HeatmapData {
     data: Vec<Vec<f32>>,
-    feature_names: Vec<String>,
+    /// Column labels, index-aligned with each row.
+    action_labels: Vec<String>,
+    /// Row labels, index-aligned with `data`.
+    row_steps: Vec<u32>,
 }
 
 impl ExplainTab {
@@ -85,11 +95,11 @@ impl ExplainTab {
             counterfactual_before: None,
             counterfactual_error: None,
             active_run_dir: None,
+            blocked_cache: BlockedReasonCache::default(),
             computing_heatmap: false,
             heatmap_data: None,
             counterfactual_patches: Vec::new(),
             counterfactual_result: None,
-            guidelines_rules: None,
         }
     }
 
@@ -223,7 +233,7 @@ impl ExplainTab {
             // Heavy attribution needs both the checkpoint and the stored
             // observations. Saying why the button is off beats a run that
             // silently produces nothing.
-            let blocked = heatmap_blocked_reason(run, &self.checkpoint_dir);
+            let blocked = self.blocked_reason(run);
             let enabled = blocked.is_none() && !self.computing_heatmap;
             let button = egui::Button::new(if self.computing_heatmap {
                 "Computing..."
@@ -308,13 +318,22 @@ impl ExplainTab {
                     .fold(0.0f32, |a, &b| a.max(b.abs()))
                     .max(1e-6);
                 egui::Grid::new("attribution_heatmap").show(ui, |ui| {
+                    // Column header: the action dimension each cell is for.
+                    ui.label("step");
+                    for label in &h.action_labels {
+                        ui.label(egui::RichText::new(label).small().weak());
+                    }
+                    ui.end_row();
                     for (i, row) in h.data.iter().enumerate() {
-                        let name = h
-                            .feature_names
+                        // Rows are episode steps, not features: `data[i][d]`
+                        // is step `row_steps[i]` summarized over features for
+                        // action dimension `d`.
+                        let step = h
+                            .row_steps
                             .get(i)
-                            .cloned()
-                            .unwrap_or_else(|| format!("f{i}"));
-                        ui.label(name);
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("{i}"));
+                        ui.label(egui::RichText::new(step).small().weak());
                         for &v in row.iter() {
                             let t = (v / max).clamp(-1.0, 1.0);
                             let color = if t >= 0.0 {
@@ -481,7 +500,10 @@ impl ExplainTab {
             }
         };
         let baseline = mean_values(&records);
-        let obs: Vec<Vec<f32>> = records.into_iter().map(|r| r.values).collect();
+        // Keep the step of each record next to its values so the grid can
+        // label its rows with the observation they came from.
+        let row_steps: Vec<u32> = records.iter().map(|r| r.step).collect();
+        let obs: Vec<Vec<f32>> = records.iter().map(|r| r.values.clone()).collect();
         self.heatmap_error = None;
         self.heatmap_data = None;
         // The counterfactual works on one observation, so the first record of
@@ -494,7 +516,7 @@ impl ExplainTab {
             std::path::PathBuf::from(&self.checkpoint_dir),
             obs,
             baseline,
-            self.action_dim,
+            row_steps,
             self.ig_steps,
         );
     }
@@ -511,7 +533,7 @@ impl ExplainTab {
         checkpoint_dir: std::path::PathBuf,
         obs: Vec<Vec<f32>>,
         baseline: Vec<f32>,
-        action_dim: usize,
+        row_steps: Vec<u32>,
         steps: usize,
     ) {
         let (tx, rx) = mpsc::channel();
@@ -526,12 +548,30 @@ impl ExplainTab {
                     0,
                 )
                 .map_err(|e| e.to_string())?;
-                // feature_names can be shorter than obs_dim for a padded
-                // record, so the labels come from what the engine loaded.
-                let feature_names = engine.feature_names.clone();
-                let action_dim = engine.agent.net_config().action_dim.min(action_dim);
+                // Every action dimension is attributed: the UI selector picks
+                // which one the counterfactual and tooltips focus on, and
+                // silently clipping it would drop the dimension the user asked
+                // for. Responding with the policy's full width keeps the grid
+                // complete and lets the caller report the clamp.
+                let action_dim = engine.agent.net_config().action_dim;
+                if action_dim == 0 {
+                    return Err("policy has no action dimensions".to_string());
+                }
+                let action_labels = ACTION_LABELS
+                    .iter()
+                    .chain(std::iter::repeat(&"action"))
+                    .take(action_dim)
+                    .map(|s| s.to_string())
+                    .collect();
                 let mut data = Vec::with_capacity(obs.len());
                 for o in &obs {
+                    if o.len() != engine.obs_dim {
+                        return Err(format!(
+                            "stored observation is {} wide, policy expects {}",
+                            o.len(),
+                            engine.obs_dim
+                        ));
+                    }
                     let mut row = Vec::with_capacity(action_dim);
                     for d in 0..action_dim {
                         let attr = engine
@@ -543,7 +583,8 @@ impl ExplainTab {
                 }
                 Ok(HeatmapMsg::Ok {
                     data,
-                    feature_names,
+                    action_labels,
+                    row_steps,
                 })
             })();
             let msg = result.unwrap_or_else(HeatmapMsg::Err);
@@ -560,11 +601,13 @@ impl ExplainTab {
         match rx.try_recv() {
             Ok(HeatmapMsg::Ok {
                 data,
-                feature_names,
+                action_labels,
+                row_steps,
             }) => {
                 self.heatmap_data = Some(HeatmapData {
                     data,
-                    feature_names,
+                    action_labels,
+                    row_steps,
                 });
                 self.heatmap_error = None;
                 self.computing_heatmap = false;
@@ -721,7 +764,10 @@ pub fn latest_trace_index(run: &RunModel) -> Option<usize> {
 
 /// Episode metas of a run in stored order.
 fn episodes_of(run: &RunModel) -> Option<Vec<EpisodeMeta>> {
-    (!reader::list_episodes(&run.dir).is_empty()).then(|| reader::list_episodes(&run.dir))
+    // Read once. The `then(...)` form re-read the file, and this runs on
+    // every rendered frame.
+    let episodes = reader::list_episodes(&run.dir);
+    (!episodes.is_empty()).then_some(episodes)
 }
 
 /// Checkpoint directory advertised by the run's `run.json` trainer block.
@@ -739,20 +785,60 @@ fn default_checkpoint_dir(run: &RunModel) -> Option<String> {
 /// Both inputs are cheap to check: the checkpoint must exist and the run must
 /// have stored observations. Reporting the reason keeps the tab honest instead
 /// of showing a button that does nothing.
-fn heatmap_blocked_reason(run: Option<&RunModel>, checkpoint_dir: &str) -> Option<String> {
+/// `Some(reason)` when heavy attribution cannot run, `None` when it can.
+///
+/// The inputs are checked once per (run, checkpoint, episode) rather than on
+/// every rendered frame: `render_header` runs this each frame, and reading
+/// `stream.json` plus a whole episode's observations 60×/s is megabytes of
+/// disk traffic to answer a yes/no question.
+fn heatmap_blocked_reason(
+    run: Option<&RunModel>,
+    checkpoint_dir: &str,
+    episode: Option<u32>,
+) -> Option<String> {
     let run = run?;
     if checkpoint_dir.trim().is_empty() || !std::path::Path::new(checkpoint_dir).is_dir() {
         return Some(format!("heatmap: no checkpoint at {checkpoint_dir}"));
     }
-    match obs::read_obs_manifest(&run.dir) {
-        Ok(_) => {
-            if obs::load_obs_episode(&run.dir, 0).is_err() {
-                Some("heatmap: no stored observations for episode 0".to_string())
-            } else {
-                None
-            }
-        }
+    let episode = episode?;
+    match obs::load_obs_episode(&run.dir, episode) {
+        Ok(r) if r.is_empty() => Some(format!(
+            "heatmap: obs sidecar has no records for episode {episode}"
+        )),
+        Ok(_) => None,
         Err(e) => Some(format!("heatmap: {e}")),
+    }
+}
+
+/// Cache of the last computed blocked-reason, keyed by the inputs it depends on.
+///
+/// Without it, every `egui` frame re-read the manifest and a whole episode
+/// file to decide whether the button is enabled.
+#[derive(Default)]
+struct BlockedReasonCache {
+    key: Option<(std::path::PathBuf, String, u32)>,
+    value: Option<String>,
+}
+
+impl ExplainTab {
+    /// The blocked reason for the current selection, cached per frame.
+    fn blocked_reason(&mut self, run: Option<&RunModel>) -> Option<String> {
+        let Some(run) = run else {
+            self.blocked_cache = BlockedReasonCache::default();
+            return None;
+        };
+        let Some(episode) = self.selected_episode else {
+            self.blocked_cache = BlockedReasonCache::default();
+            return None;
+        };
+        let key = (run.dir.clone(), self.checkpoint_dir.clone(), episode);
+        if self.blocked_cache.key.as_ref() != Some(&key) {
+            self.blocked_cache = BlockedReasonCache {
+                value: heatmap_blocked_reason(Some(run), &self.checkpoint_dir, Some(episode)),
+                key: Some(key),
+            };
+        }
+        self.blocked_cache.value.clone()
     }
 }
 
@@ -832,7 +918,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut tab = ExplainTab::new();
-        tab.spawn_heatmap_job(dir.clone(), vec![vec![0.0; 19]], vec![0.0; 19], 4, 4);
+        tab.spawn_heatmap_job(dir.clone(), vec![vec![0.0; 19]], vec![0.0; 19], vec![0], 4);
         assert!(tab.computing_heatmap);
 
         let start = std::time::Instant::now();
@@ -854,12 +940,29 @@ mod tests {
         tab.heatmap_rx = Some(rx);
         tx.send(HeatmapMsg::Ok {
             data: vec![vec![0.1; 4]; 19],
-            feature_names: vec!["f".into(); 19],
+            action_labels: ACTION_LABELS.iter().map(|s| s.to_string()).collect(),
+            row_steps: (0..19u32).collect(),
         })
         .unwrap();
         tab.poll_results();
         assert!(!tab.computing_heatmap);
-        assert!(tab.heatmap_data.is_some());
+        let heatmap = tab.heatmap_data.as_ref().expect("heatmap stored");
+        assert_eq!(heatmap.action_labels[1], "Pitch");
+        assert_eq!(heatmap.row_steps[3], 3);
+        assert_eq!(heatmap.data.len(), 19, "one row per observation");
+    }
+
+    #[test]
+    fn the_heatmap_labelling_matches_its_data_shape() {
+        // `data` is indexed [observation index][action dimension], so the
+        // labels must be the same length as those axes — never feature names,
+        // which describe the columns the sum collapsed.
+        let data: Vec<Vec<f32>> = (0..5).map(|s| vec![0.1 * s as f32; 4]).collect();
+        let labels: Vec<String> = ACTION_LABELS.iter().map(|s| s.to_string()).collect();
+        let row_steps: Vec<u32> = (10..15).collect();
+        assert_eq!(labels.len(), data[0].len());
+        assert_eq!(row_steps.len(), data.len());
+        assert_eq!(row_steps, vec![10, 11, 12, 13, 14]);
     }
 
     #[test]

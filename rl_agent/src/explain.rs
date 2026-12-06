@@ -8,7 +8,6 @@
 #[cfg(feature = "explain")]
 mod imp {
     use crate::algo::{Algorithm, ExplainOut};
-    use crate::contracts::feature_names_for;
     use crate::normalize::RunningNormalizer;
     use crate::trainer::load_checkpoint;
     use burn::tensor::backend::AutodiffBackend;
@@ -57,13 +56,12 @@ mod imp {
             // normalizer or weights: an unsupported width means every
             // attribution this engine returns would be meaningless, and the
             // reported error should be about that, not a downstream parse.
-            let feature_names = match net_cfg.obs_dim {
-                crate::contracts::AVIONICS_CHANNELS | crate::contracts::MISSION_OBS_DIM => {
-                    feature_names_for(net_cfg.obs_dim)
-                }
-                other => {
+            let feature_names = match crate::contracts::feature_names_for_checked(net_cfg.obs_dim) {
+                Some(names) => names,
+                None => {
                     return Err(format!(
-                        "checkpoint observation width {other} is not 19 (avionics) or 35 (mission)"
+                        "checkpoint observation width {} is not 19 (avionics) or 35 (mission)",
+                        net_cfg.obs_dim
                     )
                     .into())
                 }

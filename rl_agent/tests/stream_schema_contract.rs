@@ -1,9 +1,9 @@
 //! Guards the one contract the Rust writer, the Rust reader, and the Godot
 //! reader all duplicate: the stream schema string.
 //!
-//! `rl_dash` and the Godot script deliberately mirror the layout instead of
-//! depending on `rl_agent` internally, so a source-level assertion is the only
-//! way to catch a one-sided bump.
+//! `rl_dash` mirrors the frame layout (it depends on `rl_agent` only for the
+//! observation record layout) and the Godot script cannot depend on Rust at
+//! all, so a source-level assertion is the only way to catch a one-sided bump.
 
 #[test]
 fn every_reader_lists_the_writer_schema() {

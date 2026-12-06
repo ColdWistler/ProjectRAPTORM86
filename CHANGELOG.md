@@ -17,34 +17,80 @@ first tagged build of the workspace.
   run's live `frames.bin` ring or any finished `episodes/ep_NNNNNN.f32`;
   orbit/zoom/fit/follow, altitude or mission-phase colouring, HOME/PICKUP
   markers, episode-end dots, and a HUD with speed, altitude, AGL and G-load.
+
 - **G-load and AGL telemetry** — `FlightFrame` now carries the signed
   body-normal load factor and height above the ground datum, captured from the
   integrator's specific force and the configured ground altitude.
+
 - **Mission geometry in the frame stream** — mission runs publish pickup and
   home positions, the current phase, and captured/has-mission flags.
+
 - **Mission runs stream frames** — `MissionEnvironment::frame()` delegates to
   the avionics environment instead of returning `None`.
-- **Decision tracing and conformance review (in progress)** — additive
-  telemetry v2 (`rl_agent.telemetry.v2`) that carries an optional
-  `decision_trace` (top-k salient features via gradient×input, policy entropy,
-  action-distribution stats) and an optional `conformance` summary per training
-  iteration. Tracing is on by default and can be disabled in `trainer.json`;
-  the fields are `Option` + `skip_serializing_if`, so with tracing off the
-  records are byte-identical to v1 and old runs parse unchanged.
+
+- **Decision tracing** (`decision_trace` in `metrics.jsonl`, telemetry v2) —
+  up to five rollout steps per iteration are attributed with gradient×input
+  and reported as `(feature index, attribution)` pairs, alongside policy entropy
+  and the action-distribution statistics for that step. The trace is computed
+  **before** `agent.update`, so it describes the policy that actually acted.
+  `sample_episodes` / `sample_episode_steps` identify each sample, because a
+  global rollout step is ambiguous once episodes repeat steps. Disable with
+  `--no-trace`; tune with `--trace-samples N` / `--trace-top-k K`.
 - **Conformance guidelines** — rules authored in TOML
-  (`rl_agent/guidelines/default.toml`, override with `--guidelines PATH`)
-  evaluate against `stream::Frame` fields per step, live in the trainer. A rule
-  naming a metric the frame does not carry fails at load time with the rule id
-  and metric, rather than being silently skipped.
+  (`rl_agent/guidelines/default.toml`, override with `--guidelines PATH`) are
+  evaluated against `stream::Frame` fields on every rollout step, live in the
+  trainer, and summarized per iteration. A rule naming a metric the frame does
+  not carry fails at load time with the rule id and metric, rather than being
+  silently skipped. `--guidelines ""` disables the checks entirely.
+- **Observation sidecar (stream v3)** — `obs.bin`, `obs_head.bin` and
+  `episodes/ep_NNNNNN.obs.f32` record the **post-normalization** observation
+  the policy actually consumed, keyed by `(episode, step)`. This is what makes
+  retrospective attribution possible; it is not recoverable from a frame.
+- **Attribution engine (`rl_agent::explain`, cargo feature `explain`)** — loads
+  a checkpoint and computes integrated-gradients and counterfactual policy
+  means. The `dim` parameter selects which action dimension is explained, and
+  every API is also available in normalized space
+  (`normalized_saliency` / `normalized_ig` / `normalized_counterfactual`)
+  because `obs.bin` already holds normalized values. CI compiles and tests the
+  `explain` feature.
+- **Explain tab in `rl_dash`** — Quick Rationale (top drivers per traced step,
+  with feature names and entropy), an integrated-gradients attribution heatmap
+  computed on a worker thread, a counterfactual explorer, per-rule violation
+  trend charts, and Markdown + HTML episode report export.
 - **Observation feature-name tables** — `rl_agent::contracts` publishes the 19
   avionics and 16 mission channel names so traces and reports can name features
   rather than indices.
-- **Attribution engine (`rl_agent::explain`, cargo feature `explain`)** —
-  available as a library behind the `explain` feature, but **not yet usable end
-  to end**: the observation sidecar it reads is not yet written by the trainer,
-  and no UI calls it. Treat as scaffolding, not a shipping feature. See
-  <https://github.com/ColdWistler/ProjectRAPTORM86/issues/37> and
-  <https://github.com/ColdWistler/ProjectRAPTORM86/issues/38> for what remains.
+
+### Changed
+
+- **Breaking: mission observation contract is now 35 channels** (was 32).
+  Added bearing-rate, climb-rate and phase-aware speed-error features so a
+  feedforward policy can observe the hand-tuned controller's damping memory
+  and the speed setpoint it must track. Mission checkpoints trained before
+  this change are incompatible with the exam.
+
+- **Known issue: the action mapping applies `tanh` twice.** `act()` and
+  `deterministic_action()` return tanh-space actions, but `action_to_avionics`
+  applies another `tanh`. This caps pitch at ±0.305 rad and puts a 0.12 floor
+  under throttle, so no cloned policy can reach capture speed. See
+  `docs/MISSION_PPO_HANDOFF.md` for the diagnosis and the minimal fix. Mission
+  PPO training is blocked on it; the avionics weights are untouched.
+
+- **Breaking: frame stream schema is now `rl_agent.stream.v3`.** The 160-byte
+  frame layout is unchanged (41 fields, identical offsets); v3 adds only the
+  observation sidecar. `stream.json` now also publishes `obs_dim`,
+  `obs_bytes_per_frame` and `obs_ring_slots`, and the manifest an avionics run
+  writes says `obs_dim: 19` rather than the hardcoded 35.
+- **Both readers accept stream v2 and v3.** The 160-byte layout is identical,
+  so `rl_dash` and the Godot panel no longer reject new runs.
+- **Trace sampling can no longer divide by zero.** `--rollout 4` with five
+  samples used to panic inside `step % stride`; sampling is now exactly
+  `min(sample_steps, rollout_steps)` evenly spread indices.
+- **Telemetry schema is now `rl_agent.telemetry.v2`.** Additive only: old
+  readers ignore the new optional keys and old runs parse unchanged. A run with
+  `--no-trace` and `--guidelines ""` still writes v1-shaped records.
+- `rl_dash` depends on `rl_agent` (with the `explain` feature) so the
+  observation record layout has a single owner instead of a mirrored copy.
 
 ### Fixed
 
@@ -55,46 +101,67 @@ first tagged build of the workspace.
   follow the active phase (pickup/capture vs cruise/transit). Dwell progress now
   feeds `capture_alignment`. Transit speed is only penalised below target, so
   the agent can outrun the 150 s exam clock.
-- **Mission config plumbing.** Mission training defaults to the mission's
-  4500-step budget instead of the avionics 2000-step default, `--env-dt` now
-  reaches mission physics, periodic eval uses the mission budget, `eval-suite`
-  rejects 19-channel avionics checkpoints with an explicit error, and
-  non-finite reward samples can no longer poison scorecards.
+
 - **Stale checkpoint metadata removed from the root directory** and replaced
   with a fresh heuristic baseline scorecard. A short-run smoke `mission.json`
   (`max_steps: 64`, `trained_steps: 0`) had been mistaken for a mission model.
 
-### Changed
+- **Dashboards showed every emphasis tag as literal text.** `markdown_inline`
+  inserted `<strong>`/`<em>`/`<code>` and then HTML-escaped the whole string,
+  so exported reports rendered as markup, not formatting; pairing was broken
+  (`**a**` produced `<strong>a<strong>`) and table state leaked across rows.
+- **The Explain tab was empty by default.** Run resolution used the active
+  *group* key (a model label) instead of a run id. Quick Rationale and
+  violations were static labels, and the "Compute Heatmap" button set a
+  `computing` flag and then never cleared it — a wedged button that could not
+  report failure.
+- **`Engine::saliency` attributed the wrong thing.** It passed a fixed zero
+  action into `explain_forward`, which for a Gaussian policy makes
+  `log π(μ|s)` constant in the observation and its gradient exactly zero. It
+  now attributes the per-action-dimension policy mean, and the two numeric
+  tests (finite difference, integrated-gradients completeness) assert real
+  numbers instead of `is_finite()`.
+- **Out-of-range inputs now error instead of silently doing nothing.**
+  Counterfactual patch indices are validated, an unsupported checkpoint
+  observation width is rejected with the width in the message, and a malformed
+  trace (fewer `topk_features` than `sample_steps`) renders a short table
+  instead of panicking the GUI.
+- **Episode reports are now deterministic and honest.** Conformance rows are
+  sorted by rule id rather than iterated in `HashMap` order, and the "Anomalies"
+  section labels attitude/airspeed as *state* rather than "actions".
+- **The CLI trace test never drove the CLI.** `rl_agent/tests/trace_cli.rs` now
+  runs the real binary and asserts the telemetry v2 keys, and that `--no-trace`
+  plus `--guidelines ""` produces a v1-shaped record.
+- **Stream observations are drained alongside frames.** Waiting on a channel
+  timeout let an 8192-slot channel fill and drop records during a burst, and
+  the in-flight obs episode was chosen by the *frame's* episode rather than the
+  observation's own.
+- **Episode replay files can no longer be read out of order.** The
+  `episodes/` directory now distinguishes `ep_NNNNNN.f32` from the obs
+  sidecar's `ep_NNNNNN.obs.f32`.
+- **`markdown_to_html` no longer loops forever** on a separator row, and
+  `--guidelines` with a bad path now names the file instead of emitting an
+  opaque `No such file or directory`.
 
-- **Breaking: mission observation contract is now 35 channels** (was 32).
-  Added bearing-rate, climb-rate and phase-aware speed-error features so a
-  feedforward policy can observe the hand-tuned controller's damping memory
-  and the speed setpoint it must track. Mission checkpoints trained before
-  this change are incompatible with the exam.
-- **Known issue: the action mapping applies `tanh` twice.** `act()` and
-  `deterministic_action()` return tanh-space actions, but `action_to_avionics`
-  applies another `tanh`. This caps pitch at ±0.305 rad and puts a 0.12 floor
-  under throttle, so no cloned policy can reach capture speed. See
-  `docs/MISSION_PPO_HANDOFF.md` for the diagnosis and the minimal fix. Mission
-  PPO training is blocked on it; the avionics weights are untouched.
-- **Breaking: frame stream schema is now `rl_agent.stream.v2`.** Frames grew
-  from 124 to 160 bytes (41 fields) with nine fields appended after `reward`:
-  `g_load`, `agl`, `target_north`, `target_east`, `target_altitude`,
-  `home_north`, `home_east`, `phase`, `mission_flags`. The ring is now
-  ~10 MiB. Readers (`rl_dash`, the Godot frame reader) validate `stream.json`
-  and reject v1 runs with an explicit schema error rather than decoding them.
-- The frame writer now publishes `stream.json` alongside `frames.bin` and
-  `stream_head.bin` so consumers can verify stride, ring size and every field
-  offset before decoding.
-- **Telemetry schema is now `rl_agent.telemetry.v2`.** Additive only: old
-  readers ignore the new optional keys and old runs parse unchanged.
-- **Known issue: the frame stream schema is `rl_agent.stream.v3` but neither
-  existing reader accepts it.** `frames.bin` is byte-for-byte the v2 layout
-  (160 B, 41 fields) — v3 only adds the still-unwritten observation sidecar —
-  so this is a version-string mismatch with zero format change. Until the
-  readers are taught to accept v3, newly recorded runs cannot be opened by the
-  `rl_dash` Flight tab or the Godot panel. See
-  <https://github.com/ColdWistler/ProjectRAPTORM86/issues/36>.
+### Known limitations
+
+- **Heavy attribution needs a recorded observation sidecar.** Runs recorded
+  before stream v3, or with `--stream off`, have no `obs.bin`; the Explain tab
+  says so explicitly instead of computing something else.
+- **The dashboard does not re-check old runs against guidelines.**
+  `rl_agent::guidelines::Guidelines::evaluate` reads only `stream::Frame`
+  fields, so it can be pointed at any old `frames.bin`, but no dashboard
+  control invokes it: the Violations panel renders what `metrics.jsonl`
+  recorded, and a pre-remediation run reads "No conformance data in this
+  run." Retroactive guideline checking is a follow-up.
+
+- **Attribution is per-episode, not per-step in the GUI.** The heatmap renders
+  one summarized cell per (episode step, action dimension); per-step
+  tooltips remain post-v1.
+- **The engine uses the run's final normalizer.** Raw-unit counterfactuals
+  therefore use the final statistics; the stored observations are already
+  normalized, so IG and saliency on them are exact.
+- **KernelSHAP, CART surrogates, and PDF export are not implemented.**
 
 ## 0.2.0 — 2026-11-05
 

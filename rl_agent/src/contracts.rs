@@ -114,7 +114,18 @@ pub const MISSION_FEATURE_NAMES: [&str; 16] = [
 /// - `obs_dim == 35` (mission): returns avionics + mission names concatenated.
 ///   Any other value panics — the observation contract is versioned.
 pub fn feature_names_for(obs_dim: usize) -> Vec<String> {
-    match obs_dim {
+    feature_names_for_checked(obs_dim).unwrap_or_else(|| {
+        // An unknown width is data the caller read from elsewhere (a manifest,
+        // a hand-written test), not a programming error. Falling back to
+        // `f{i}` keeps a reader alive; callers that must reject an unknown
+        // width check it themselves (`explain::Engine::load` does).
+        (0..obs_dim).map(|i| format!("f{i}")).collect()
+    })
+}
+
+/// The real name table for a known observation width, `None` otherwise.
+pub fn feature_names_for_checked(obs_dim: usize) -> Option<Vec<String>> {
+    Some(match obs_dim {
         19 => AVIONICS_FEATURE_NAMES
             .iter()
             .map(|s| s.to_string())
@@ -124,8 +135,8 @@ pub fn feature_names_for(obs_dim: usize) -> Vec<String> {
             .chain(MISSION_FEATURE_NAMES.iter())
             .map(|s| s.to_string())
             .collect(),
-        _ => panic!("unknown obs_dim {obs_dim}"),
-    }
+        _ => return None,
+    })
 }
 
 pub fn mission_observation(
@@ -264,5 +275,16 @@ mod tests {
         let names = feature_names_for(MISSION_OBS_DIM);
         assert_eq!(names.len(), MISSION_OBS_DIM);
         assert_eq!(names[19], "pickup_distance");
+    }
+
+    #[test]
+    fn an_unknown_width_falls_back_to_index_names_instead_of_panicking() {
+        // A reader must survive a manifest that names a width this build does
+        // not know; rejecting a bad checkpoint is the engine's job, not the
+        // name table's.
+        let names = feature_names_for(7);
+        assert_eq!(names, vec!["f0", "f1", "f2", "f3", "f4", "f5", "f6"]);
+        assert!(feature_names_for_checked(7).is_none());
+        assert!(feature_names_for_checked(19).is_some());
     }
 }

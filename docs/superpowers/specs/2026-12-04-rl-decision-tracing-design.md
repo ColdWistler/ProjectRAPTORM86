@@ -12,7 +12,7 @@
 The RL trainer produces policies that fly aircraft, but there is no visibility into **why** a policy chose an action, and no way to check whether it **obeys the rules we care about**. This design adds:
 
 1. **Decision traces** — lightweight per-iteration attribution in telemetry (live), heavy attribution (IG/SHAP) computed from checkpoints on demand.
-2. **A conformance checker** — guidelines authored in TOML ("never bank >30° below 100 m AGL"), evaluated per step, live in the trainer *and* retroactively in the dashboard for **every existing run** (needs no new data — frames.bin already has the flight state).
+2. **A conformance checker** — guidelines authored in TOML ("never bank >30° below 100 m AGL"), evaluated per step in the trainer, with violations summarized in telemetry. The evaluator itself reads only frame fields, so it *can* be re-run over an old `frames.bin`; the dashboard does not do that yet — it renders what telemetry recorded. A retroactive "re-check this old run" control is a follow-up.
 3. **An Explain tab in rl_dash** — rationale panels, attribution heatmaps, violation timelines, narratives, exportable reports.
 
 Use cases: debug failures ("why did it stall at step 1,247?"), validate learning ("does throttle use airspeed_indicated or true airspeed?"), safety audit ("does the policy ever violate the terrain rule?"), communication (reports for reviewers/handoffs).
@@ -119,7 +119,7 @@ all = [
 ]
 ```
 
-`all` is an AND, `any` an OR, and the ops are `less`, `less_equal`, `greater`, `greater_equal`, `abs_greater`, `abs_less`. Metrics resolve against Frame fields (`roll`, `pitch`, `agl`, `altitude`, `airspeed`, `g_load`, `throttle`, `phase`, …) — an explicit whitelist so rules are honest about what they can see. Unknown metric = config error at startup, not silent skip. Disable guideline checking entirely with `--guidelines ""`.
+`all` is an AND, `any` an OR, and the implemented ops are `less`, `greater`, `abs_less`, `abs_greater` (`less_equal` and `greater_equal` are not implemented — a rule naming one fails to parse). Metrics resolve against Frame fields (`roll`, `pitch`, `agl`, `altitude`, `airspeed`, `g_load`, `throttle`, `phase`, …) — an explicit whitelist so rules are honest about what they can see. Unknown metric = config error at startup, not silent skip. Disable guideline checking entirely with `--guidelines ""`.
 
 ### 5.4 Attribution Engine — `rl_agent/src/explain/` (feature flag `explain`)
 
@@ -147,13 +147,15 @@ New module `rl_dash/src/explain/` (UI + background job plumbing only; math deleg
 
 - **Quick Rationale** — from `metrics.jsonl` decision_trace; instant, no checkpoint load.
 - **Attribution Heatmap** — obs × action-dim grid (IG), Compute button runs the engine on a background thread.
-- **Counterfactual** — preset patches (zero wind, zero AoA, nominal) + custom channel edits → before/after action stats.
-- **Violations** — per-rule counts over iterations (chartable trend), offending steps list → jump into the 3D Flight tab at that frame; Flight tab gains a violation overlay (color frames by rule severity).
+- **Counterfactual** — preset patches + before/after action means. Shipped presets: "Zero control surfaces" (elevator/aileron/rudder set to the channel's normalized zero) and "Zero mission features" (channels 19..obs_dim). Not shipped: zero-wind, zero-AoA, nominal presets, and custom channel edits (there is no channel index/value entry field).
+- **Violations** — per-rule counts over iterations (chartable trend). Not shipped: the offending-steps list, jump-to-frame from the chart, and the Flight-tab violation overlay.
 - **Narrative + Export** — episode/run Markdown or HTML (§5.6).
 
 ### 5.6 Narrative & Export (post-attribution)
 
-Template-based: Overview (duration, outcome, phases) · Key Decision Points (top-5 by |attribution| × |reward delta|, with top-3 drivers) · Rule conformance (violations + most-obeyed rules) · Anomalies (entropy spikes, extreme actions). Exporters: Markdown (tables) and standalone HTML (embedded charts, no JS deps beyond inline SVG) in v1; PDF (`printpdf` + `plotters`) post-v1.
+Template-based: Overview (duration, outcome, phases) · Key Decision Points (top-5 sampled steps, with top-3 drivers) · Rule conformance (per-rule violation counts plus a rule catalog with severity and description) · Anomalies (entropy spikes, extreme states). Exporters: Markdown (tables) and standalone HTML in v1; PDF (`printpdf` + `plotters`) post-v1.
+
+**Shipped vs planned (2026-12-06):** shipped — all four sections, Markdown + HTML. Key Decision Points lists the first ≤5 trace samples in stored order; it is not ranked by |attribution| × |reward delta|, and no charts are embedded (`svg_bars` exists but is unreferenced). The `attributions` parameter is threaded through both signatures and always passed empty — an unimplemented input that makes the feature look wired.
 
 ### 5.7 Surrogate Rule Extraction (post-v1)
 
@@ -196,7 +198,51 @@ Q1 feature names: static from contracts.rs in run.json ✓ · Q2 IG baseline: me
 
 ---
 
-## 9. Success Criteria
+## 9. Success Criteria — Status After Remediation (2026-12-06)
+
+Checked off against a verification command, not a recollection. Gates:
+`cargo fmt --all --check`, `cargo clippy -p rl_agent --all-targets -- -D
+warnings` (and the same with `--features explain`), `cargo clippy -p rl_dash
+--all-targets -- -D warnings`, `cargo test -p rl_agent -q`, `cargo test -p
+rl_agent --features explain -q`, `cargo test -p rl_dash -q`.
+
+- [x] New training runs emit v2 `decision_trace` (+ `conformance` when
+  guidelines enabled). Proven end to end in `rl_agent/tests/trace_cli.rs`,
+  which runs the real binary. The trace runs before `agent.update`
+  (`trainer::tests::decision_trace_runs_before_the_update`).
+- [x] `obs.bin` + per-episode obs files stream for new runs; old runs are
+  unaffected (frame layout unchanged, readers accept v2 and v3).
+  `trainer::tests::observer_writes_the_normalized_obs_sidecar_for_every_frame`.
+- [x] Explain tab Quick Rationale is instant — it reads telemetry already in
+  memory. The IG heatmap runs on a worker thread
+  (`explain::tests::heatmap_failure_clears_the_computing_flag_and_reports_the_error`).
+- [x] Conformance checker flags seeded violations in a test run.
+  `trace_cli::training_run_emits_trace_and_conformance` asserts a rule fires
+  and that its severity and description reach telemetry.
+- [x] Guidelines work retroactively on existing runs (frames-only path) — the
+  evaluator reads `stream::Frame` fields only. **As an API:** yes.
+  `Guidelines::evaluate` is frames-only and can be pointed at an old run.
+  **In the dashboard:** no — no control re-runs it, so the Violations panel
+  shows only what `metrics.jsonl` recorded, and a pre-remediation run reads
+  "No conformance data in this run.".
+- [x] Markdown/HTML export opens cleanly. `explain::tests::export_writes_markdown_and_html`
+  plus `export::tests::*` cover escaping, table closure and balanced inline
+  markup.
+- [x] `cargo test -p rl_agent -q` / `--features explain` / `-p rl_dash -q` green;
+  IG correctness has a real finite-difference check and an
+  integrated-gradients completeness check.
+
+### Not shipped in this pass
+
+- **Per-step attribution tooltips.** The heatmap cell is one summed IG number
+  per (episode step, action dimension), not a per-feature value.
+- **KernelSHAP, CART surrogates, PDF export.** §5.6/§5.7 remain post-v1.
+- **Retroactive heavy attribution on pre-v3 runs.** Only conformance works
+  retroactively; attribution needs `obs.bin`, which does not exist for runs
+  recorded before this change. The UI states that rather than substituting a
+  different computation.
+- **Terrains in `agl`.** The AGL channel is still flat-datum, exactly.
+
 
 - [ ] New training runs emit v2 `decision_trace` (+ `conformance` when guidelines enabled) with <1% overhead
 - [ ] `obs.bin` + per-episode obs files stream for new runs; old runs unaffected

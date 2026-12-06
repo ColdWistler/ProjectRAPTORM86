@@ -5,10 +5,6 @@
 //! state, not inputs) and re-normalizing a frame's state would be a different
 //! number, so the Explain tab reads it from here and joins it to frames by
 //! `(episode, step)` — never by index.
-//!
-//! Not yet reachable from the UI — the Explain tab wires this in next — hence
-//! the `allow(dead_code)`.
-#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
@@ -127,6 +123,7 @@ fn decode_records(bytes: &[u8], manifest: &ObsManifest) -> Result<Vec<ObsRecordO
 /// `obs.bin` is a fixed-size ring: the writer overwrites from the start once
 /// `obs_head.bin` passes `ring_slots`, so the oldest surviving record lives at
 /// `head % ring_slots`, not at byte 0.
+#[allow(dead_code)] // no caller yet: the live-tail view is not built
 pub fn read_obs_ring(run_dir: &Path) -> Result<Vec<ObsRecordOwned>, String> {
     let manifest = read_obs_manifest(run_dir)?;
     let path = run_dir.join(OBS_FILE);
@@ -164,7 +161,22 @@ pub fn load_obs_episode(run_dir: &Path, episode: u32) -> Result<Vec<ObsRecordOwn
     let episodes_dir = run_dir.join(EPISODES_DIR);
     let path = obs_episode_path(&episodes_dir, episode);
     match std::fs::read(&path) {
-        Ok(bytes) => decode_records(&bytes, &manifest),
+        Ok(bytes) => {
+            let records = decode_records(&bytes, &manifest)?;
+            // Join by key, never by position: a record whose own episode does
+            // not match the file it was read from would silently corrupt
+            // anything the caller joins to frames.
+            for (i, rec) in records.iter().enumerate() {
+                if rec.episode != episode {
+                    return Err(format!(
+                        "{} record {i} names episode {}, expected {episode}",
+                        path.display(),
+                        rec.episode
+                    ));
+                }
+            }
+            Ok(records)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
             "missing {}: this episode has no stored observations",
             path.display()
@@ -243,6 +255,20 @@ mod tests {
         write_manifest(&dir, 19);
         let err = load_obs_episode(&dir, 1).unwrap_err();
         assert!(err.contains("ep_000001.obs.f32"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_record_from_the_wrong_episode_is_an_error_not_a_join() {
+        let dir = std::env::temp_dir().join(format!("dash_obs_key_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_manifest(&dir, 19);
+        let eps = dir.join(EPISODES_DIR);
+        std::fs::create_dir_all(&eps).unwrap();
+        std::fs::write(obs_episode_path(&eps, 7), record(9, 0, 1.0)).unwrap();
+        let err = load_obs_episode(&dir, 7).unwrap_err();
+        assert!(err.contains("names episode 9"), "{err}");
+        assert!(err.contains("expected 7"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
