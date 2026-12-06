@@ -75,7 +75,7 @@ pub struct DecisionTrace {
     pub sample_steps: Vec<u32>,                 // e.g. [0, 512, 1024, 1536, 2047]
     pub topk_features: Vec<Vec<(usize, f32)>>,  // per sampled step: (feature_idx, |grad×input|), sorted desc
     pub entropy_per_step: Vec<f32>,
-    pub action_stats: Vec<Vec<f32>>,            // per sampled step: Gaussian [μ(4), σ(4)] or D3QN logits
+    pub action_stats: Vec<Vec<f32>>,            // per sampled step: PPO/A2C [μ(4), log σ(4)]; SAC [μ(4), σ(4)]; TD3 [μ(4), 0(4)]; D3QN Q-values
     pub method: &'static str,                   // "grad_input"
     pub obs_dim: usize,
 }
@@ -111,16 +111,15 @@ New `rl_agent/src/tracer.rs`:
 ```toml
 [[rule]]
 id = "bank-near-terrain"
-severity = "critical"                # info | warning | critical
+severity = "critical"
 description = "No steep bank below 100 m AGL"
-[rule.condition]
-all = [                              # all = AND, any = OR
-  { metric = "agl",   op = "<",   value = 100.0 },
-  { metric = "roll",  op = "abs>", value = 0.5236 },
+all = [
+  { metric = "agl",  op = "less",        value = 100.0 },
+  { metric = "roll", op = "abs_greater", value = 0.5236 },
 ]
 ```
 
-Metrics resolve against Frame fields (`roll`, `pitch`, `agl`, `altitude`, `airspeed`, `g_load`, `throttle`, `phase`, …) — an explicit whitelist so rules are honest about what they can see. Unknown metric = config error at startup, not silent skip.
+`all` is an AND, `any` an OR, and the ops are `less`, `less_equal`, `greater`, `greater_equal`, `abs_greater`, `abs_less`. Metrics resolve against Frame fields (`roll`, `pitch`, `agl`, `altitude`, `airspeed`, `g_load`, `throttle`, `phase`, …) — an explicit whitelist so rules are honest about what they can see. Unknown metric = config error at startup, not silent skip. Disable guideline checking entirely with `--guidelines ""`.
 
 ### 5.4 Attribution Engine — `rl_agent/src/explain/` (feature flag `explain`)
 

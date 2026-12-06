@@ -139,7 +139,7 @@ fn mission_training_telemetry_records_capture_counters() {
 }
 
 #[test]
-fn mission_training_streams_v2_frames_with_mission_geometry() {
+fn mission_training_streams_v3_frames_with_mission_geometry() {
     let dir = std::env::temp_dir().join(format!("raptor-mission-stream-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let out = Command::new(bin())
@@ -193,6 +193,25 @@ fn mission_training_streams_v2_frames_with_mission_geometry() {
             .unwrap();
     assert_eq!(manifest["schema"], "rl_agent.stream.v3");
     assert_eq!(manifest["frame_bytes"], 160);
+    // v3 adds the observation sidecar; its manifest keys must describe the
+    // mission-width observations the policy actually consumed.
+    assert_eq!(
+        manifest["obs_dim"],
+        rl_agent::contracts::MISSION_OBS_DIM as u64
+    );
+    assert_eq!(
+        manifest["obs_bytes_per_frame"],
+        rl_agent::stream::OBS_BYTES as u64
+    );
+
+    let obs_head_bytes =
+        std::fs::read(run_dir.join("obs_head.bin")).expect("observation sidecar head");
+    let obs_head = u64::from_le_bytes(obs_head_bytes[..8].try_into().unwrap());
+    assert!(obs_head > 0, "mission run wrote no observation records");
+    assert!(
+        run_dir.join("obs.bin").exists(),
+        "mission run must write obs.bin"
+    );
 
     let head_bytes = std::fs::read(run_dir.join("stream_head.bin")).expect("stream head");
     let head = u64::from_le_bytes(head_bytes[..8].try_into().unwrap());

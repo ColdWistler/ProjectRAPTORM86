@@ -14,6 +14,7 @@ pub fn build_episode_report(
     feature_names: &[String],
     trace: Option<&crate::model::DecisionTrace>,
     violations: &[(u32, String)],
+    catalog: &[crate::model::RuleMeta],
     _attributions: &[(u32, Vec<f32>)],
 ) -> EpisodeReport {
     let mut md = String::new();
@@ -128,8 +129,8 @@ pub fn build_episode_report(
     if violations.is_empty() {
         md.push_str("No guideline violations in this episode.\n\n");
     } else {
-        md.push_str("| Rule | Violations |\n");
-        md.push_str("|------|------------|\n");
+        md.push_str("| Rule | Severity | Violations |\n");
+        md.push_str("|------|----------|------------|\n");
         // Sorted by rule id so two runs with the same violations produce
         // byte-identical reports that diff cleanly.
         let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
@@ -137,7 +138,26 @@ pub fn build_episode_report(
             *counts.entry(rule_id.clone()).or_insert(0) += 1;
         }
         for (rule, count) in counts {
-            md.push_str(&format!("| {} | {} |\n", rule, count));
+            // Severity comes from the rule catalog when the run carries one,
+            // so a violation is labelled by consequence, not only by name.
+            let severity = catalog
+                .iter()
+                .find(|m| m.id == rule)
+                .map(|m| m.severity.clone())
+                .unwrap_or_else(|| "—".to_string());
+            md.push_str(&format!("| {rule} | {severity} | {count} |\n"));
+        }
+        md.push('\n');
+    }
+    // The catalog explains what each rule asks for, which is what makes a
+    // violation actionable to a reader who was not there when training ran.
+    if !catalog.is_empty() {
+        md.push_str("### Rules checked\n\n");
+        for rule in catalog {
+            md.push_str(&format!(
+                "- **{}** ({}) — {}\n",
+                rule.id, rule.severity, rule.description
+            ));
         }
         md.push('\n');
     }
@@ -257,7 +277,12 @@ mod tests {
             &frames(),
             &["a".into(), "b".into()],
             Some(&trace),
-            &[],
+            &[(3, "a-rule".to_string())],
+            &[crate::model::RuleMeta {
+                id: "a-rule".into(),
+                severity: "critical".into(),
+                description: "Never do the forbidden thing".into(),
+            }],
             &[],
         );
         let md = report.markdown;
@@ -267,6 +292,18 @@ mod tests {
         assert!(md.contains("## Anomalies"));
         assert!(md.contains("a (+0.50)"));
         assert!(md.contains("| 1 |"));
+        // The violation table carries the rule's severity, and the catalog
+        // spells out what the rule asked for.
+        assert!(md.contains("| a-rule | critical | 1 |"), "{md}");
+        assert!(md.contains("Never do the forbidden thing"), "{md}");
+    }
+
+    #[test]
+    fn a_report_with_no_catalog_still_lists_its_violations() {
+        let v = vec![(3, "a-rule".to_string())];
+        let a = build_episode_report("R", &frames(), &[], None, &v, &[], &[]).markdown;
+        assert!(a.contains("| a-rule | — | 1 |"), "{a}");
+        assert!(!a.contains("### Rules checked"), "{a}");
     }
 
     #[test]
@@ -277,7 +314,8 @@ mod tests {
             entropy_per_step: vec![1.0],
             ..Default::default()
         };
-        let report = build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[]);
+        let report =
+            build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[], &[]);
         assert!(report.markdown.contains("## Key Decision Points"));
     }
 
@@ -289,15 +327,16 @@ mod tests {
             entropy_per_step: vec![0.5],
             ..Default::default()
         };
-        let report = build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[]);
+        let report =
+            build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[], &[]);
         assert!(report.markdown.contains("f99"));
     }
 
     #[test]
     fn conformance_rows_are_sorted_and_deterministic() {
         let v = vec![(0, "z-rule".to_string()), (1, "a-rule".to_string())];
-        let a = build_episode_report("R", &frames(), &[], None, &v, &[]).markdown;
-        let b = build_episode_report("R", &frames(), &[], None, &v, &[]).markdown;
+        let a = build_episode_report("R", &frames(), &[], None, &v, &[], &[]).markdown;
+        let b = build_episode_report("R", &frames(), &[], None, &v, &[], &[]).markdown;
         assert_eq!(a, b);
         assert!(a.find("a-rule").unwrap() < a.find("z-rule").unwrap());
     }

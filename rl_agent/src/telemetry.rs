@@ -109,6 +109,19 @@ pub struct DecisionTrace {
     pub obs_dim: usize,
 }
 
+/// Static catalog entry for one conformance rule.
+///
+/// Sent alongside the per-iteration counts so a reader can show what a rule
+/// actually asks for without parsing the trainer's guidelines file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuleMeta {
+    pub id: String,
+    /// Lowercase spelling of the trainer's severity: `critical`, `warning`,
+    /// or `info`.
+    pub severity: String,
+    pub description: String,
+}
+
 /// Conformance checker summary per iteration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConformanceSummary {
@@ -118,6 +131,10 @@ pub struct ConformanceSummary {
     pub violations_per_rule: Vec<(String, u32)>,
     /// First 64 offending (step, rule_id) pairs.
     pub violating_steps: Vec<(u32, String)>,
+    /// Catalog of every rule checked, so a violation can be explained.
+    /// Additive: runs written before this field omit it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleMeta>,
 }
 
 /// Static metadata captured once per run and persisted in `run.json`.

@@ -683,8 +683,26 @@ impl ExplainTab {
             .flat_map(|c| c.violating_steps.iter())
             .map(|(step, rule)| (*step as u32, rule.clone()))
             .collect();
+        // The rule catalog is identical across iterations, so the newest
+        // record that has one is the run's catalog.
+        let catalog: Vec<crate::model::RuleMeta> = run
+            .records
+            .iter()
+            .rev()
+            .find_map(|r| r.conformance.as_ref().filter(|c| !c.rules.is_empty()))
+            .map(|c| c.rules.clone())
+            .unwrap_or_default();
         let title = format!("Episode {episode}");
-        match write_episode_reports(&run.dir, &title, &frames, &names, trace, &violations, &[]) {
+        match write_episode_reports(
+            &run.dir,
+            &title,
+            &frames,
+            &names,
+            trace,
+            &violations,
+            &catalog,
+            &[],
+        ) {
             Ok((md, html)) => {
                 self.status = Some(format!("Wrote {} and {}", md.display(), html.display()));
             }
@@ -769,6 +787,7 @@ pub fn top_driver_labels(
 ///
 /// Both files land in `<run_dir>/explain/`; returning their paths lets the
 /// caller show exactly what was written.
+#[allow(clippy::too_many_arguments)]
 pub fn write_episode_reports(
     run_dir: &std::path::Path,
     title: &str,
@@ -776,6 +795,7 @@ pub fn write_episode_reports(
     feature_names: &[String],
     trace: Option<&crate::model::DecisionTrace>,
     violations: &[(u32, String)],
+    catalog: &[crate::model::RuleMeta],
     attributions: &[(u32, Vec<f32>)],
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
     let out_dir = run_dir.join("explain");
@@ -788,6 +808,7 @@ pub fn write_episode_reports(
         feature_names,
         trace,
         violations,
+        catalog,
         attributions,
     )
     .markdown;
@@ -901,9 +922,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("explain_export_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (md, html) =
-            write_episode_reports(&dir, "Episode 1", &[], &["alpha".into()], None, &[], &[])
-                .unwrap();
+        let (md, html) = write_episode_reports(
+            &dir,
+            "Episode 1",
+            &[],
+            &["alpha".into()],
+            None,
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
         assert!(md.exists() && html.exists());
         assert!(std::fs::read_to_string(md).unwrap().contains("# Episode 1"));
         assert!(std::fs::read_to_string(html).unwrap().contains("<html>"));

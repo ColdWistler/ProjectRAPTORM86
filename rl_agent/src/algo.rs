@@ -177,7 +177,9 @@ pub struct ExplainOut<B: Backend> {
     pub scalar: burn::tensor::Tensor<B, 1>,
     /// Policy entropy (host scalar); 0.0 for algos without a cheap form.
     pub entropy: f32,
-    /// Gaussian: [μ(4), σ(4)]; D3QN: Q-values per discrete action.
+    /// Policy distribution summary in the action's own units:
+    /// PPO/A2C `[μ(4), log σ(4)]`, SAC `[μ(4), σ(4)]`, TD3 `[μ(4), 0(4)]`,
+    /// D3QN the (repeated) Q-values of the 4 output heads.
     pub action_stats: Vec<f32>,
 }
 

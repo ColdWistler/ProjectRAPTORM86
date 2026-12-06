@@ -217,6 +217,21 @@ pub struct ConformanceSummary {
     pub violations_per_rule: Vec<(String, u64)>,
     #[serde(default)]
     pub violating_steps: Vec<(u64, String)>,
+    /// Catalog of every rule checked (id, severity, description).
+    #[serde(default)]
+    pub rules: Vec<RuleMeta>,
+}
+
+/// One entry of the conformance rule catalog.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct RuleMeta {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 impl MetricsRecord {

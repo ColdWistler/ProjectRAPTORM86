@@ -72,6 +72,12 @@ algorithm, backend and hyper-parameters and runs training with a live log
 | `--config PATH` | `aircraft.toml` | Aircraft config for `flight_core` |
 | `--checkpoint DIR` | `checkpoints` | Checkpoint directory |
 | `--telemetry on\|off` | `on` | Write structured telemetry (see §12) |
+| `--stream on\|off` | `on` | Publish per-step frames and observations for a live viewer (see §12) |
+| `--control on\|off` | `on` | Accept pause/resume/save/eval/stop from a GUI |
+| `--guidelines PATH` | `guidelines/default.toml` | Conformance rules; `--guidelines ""` disables checks entirely |
+| `--no-trace` | off | Disable per-iteration decision tracing |
+| `--trace-samples N` | `5` | Rollout steps sampled per iteration for the decision trace |
+| `--trace-top-k K` | `5` | Salient features kept per sampled step |
 | `--run-dir DIR` | `runs` | Root dir for per-run telemetry subdirectories |
 | `--name LABEL` | none | Optional human label appended to the run id |
 | `--hysteresis N` | `3` | Hybrid only: steps a phase must hold before the selector switches expert |
@@ -473,7 +479,10 @@ runs/
     ├── stream.json     # frame layout: schema, stride, ring slots, field offsets
     ├── frames.bin      # fixed-size ring of the newest 65,536 frames (~10 MiB)
     ├── stream_head.bin # little-endian u64 write cursor into frames.bin
+    ├── obs.bin         # ring of the post-normalization observations (v3)
+    ├── obs_head.bin    # little-endian u64 write cursor into obs.bin (v3)
     └── episodes/       # ep_NNNNNN.f32, one flat frame array per finished episode
+                        # ep_NNNNNN.obs.f32, the same episode's observations (v3)
 ```
 
 - `--name LABEL` appends a slugified label to the run id
@@ -561,11 +570,65 @@ Both dashboards expose the series as `env_*` / `weather_*` keys (for example
 `env_alt_mean`, `env_throttle_mean`, `weather_gust_rms_max`), so altitude,
 airspeed and control effort can be plotted against the training reward.
 
+### Decision tracing and conformance (`metrics.jsonl`)
+
+Two extra, purely additive keys appear in `metrics.jsonl` whenever telemetry
+is on. A run with `--no-trace` and `--guidelines ""` omits both, so its
+records keep the v1 shape exactly.
+
+`decision_trace` records what the policy attended to at a handful of rollout
+steps (`--trace-samples N`, 5 by default):
+
+```json
+"decision_trace": {
+  "sample_steps":       [0, 512, 1024, 1536, 2047],
+  "sample_episodes":    [0, 0, 0, 0, 0],
+  "sample_episode_steps":[0, 512, 1024, 1536, 2047],
+  "topk_features":      [[[5, 0.42], [3, 0.31], ...], ...],
+  "entropy_per_step":   [1.20, 1.18, ...],
+  "action_stats":       [[0.11, 0.03, 0.02, 0.09, -1.9, -2.0, ...], ...],
+  "method": "grad_input",
+  "obs_dim": 19
+}
+```
+
+- `topk_features[i]` is the top `--trace-top-k` `(feature index, grad ×
+  input)` pairs for sample `i`, descending by absolute value. Feature indices
+  are offsets into the observation vector; `run.json` carries their names.
+- `sample_episodes` / `sample_episode_steps` identify which episode and which
+  step-within-the-episode each sample came from. A global rollout step is
+  ambiguous once episodes repeat steps, so these are the keys a replay joins
+  on.
+- `action_stats` is the policy distribution in the action's own units:
+  PPO/A2C `[μ(4), log σ(4)]`, SAC `[μ(4), σ(4)]`, TD3 `[μ(4), 0(4)]`, D3QN the
+  Q-values of the four output heads.
+- The trace is computed **before** `agent.update` mutates the weights, so it
+  describes the policy that actually acted.
+
+`conformance` reports guideline violations accumulated over the same rollout,
+when a rules file was loaded:
+
+```json
+"conformance": {
+  "rules_checked": 4,
+  "violations_per_rule": [["bank-near-terrain", 7], ["low-altitude", 2]],
+  "violating_steps": [[512, "bank-near-terrain"], ...],
+  "rules": [
+    {"id": "bank-near-terrain", "severity": "critical",
+     "description": "No steep bank below 100 m AGL"}
+  ]
+}
+```
+
+`violating_steps` is capped at the first 64 pairs, and `rules` spells out what
+each rule asked for so a violation can be explained without the trainer's
+`guidelines.toml`.
+
 ### Live frame stream (`--stream on`)
 
 With telemetry and streaming on, the run directory is also a live observation
 surface: every environment step is published as a fixed **160-byte `Frame`**
-record under schema `rl_agent.stream.v2`. A bounded, lossy channel feeds a
+record under schema `rl_agent.stream.v3`. A bounded, lossy channel feeds a
 writer thread, so training never waits on a slow consumer — frames are dropped
 rather than buffered without limit.
 
@@ -594,8 +657,27 @@ v2 appended nine fields after `reward` (byte offsets 124–156): `g_load`,
   `mission_flags` bit 0 means "has mission", bit 1 means "captured". Avionics
   runs leave those columns at their defaults.
 
+v3 adds an **observation sidecar** with no change to the 160-byte frame
+layout, so a v2 reader keeps working. Alongside each streamed frame the
+trainer writes the exact **post-normalization** observation it fed to the
+policy:
+
+- `obs.bin` — a ring of the same 65,536 slots, one fixed-width record per
+  streamed step. `stream.json` publishes `obs_dim`, `obs_bytes_per_frame` and
+  `obs_ring_slots`; a record is always `obs_bytes_per_frame` bytes wide and
+  only its first `obs_dim` `f32`s carry meaning (19 for avionics runs, 35 for
+  mission runs), the rest is zero padding.
+- `obs_head.bin` — the record cursor, published the same flushed-after way as
+  `stream_head.bin`.
+- `episodes/ep_NNNNNN.obs.f32` — one episode's records in order, next to the
+  matching frame file.
+
+Frames join to observations on `(episode, step)`, never by index: the channel
+is lossy, so a frame and its observation can arrive at different positions in
+the ring.
+
 > **Breaking:** v1 runs (`rl_agent.stream.v1`, 124-byte frames) are not
-> readable by the v2 reader. The dashboard says so explicitly; it does not
+> readable by the v2/v3 readers. The dashboard says so explicitly; it does not
 > guess at the layout.
 
 Each finished episode is also written whole to `episodes/ep_NNNNNN.f32`

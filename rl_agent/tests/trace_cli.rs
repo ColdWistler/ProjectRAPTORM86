@@ -106,6 +106,17 @@ all = [{ metric = "airspeed", op = "greater", value = 0.0 }]
         violations.iter().any(|v| v[0] == "always-fire"),
         "{violations:?}"
     );
+    // The rule catalog carries what the rule actually asks for, so a viewer
+    // can explain a violation without the trainer's guidelines file.
+    let rules = line["conformance"]["rules"]
+        .as_array()
+        .expect("rule catalog");
+    let rule = rules
+        .iter()
+        .find(|r| r["id"] == "always-fire")
+        .expect("catalog");
+    assert_eq!(rule["description"], "Always fire for testing");
+    assert_eq!(rule["severity"], "warning");
 
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("run.json")).unwrap()).unwrap();

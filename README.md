@@ -163,6 +163,7 @@ flowchart LR
 | **Environments** | `AvionicsEnvironment` (19-ch attitude/altitude) • `MissionEnvironment` (35-ch out-and-back skyhook) |
 | **Backends** | CPU (ndarray) / GPU (wgpu/Vulkan) — `--backend auto` probes & picks |
 | **Telemetry** | `runs/<run_id>/` → `metrics.jsonl` + `run.json` manifest |
+| **Explainability** | Per-iteration decision traces, guideline conformance, and an Explain tab in `rl_dash` (grad×input / integrated-gradients heatmaps + counterfactuals) — see [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) §12 |
 | **Dashboards** | Godot live chart • `rl_dash` native egui app • browser HTML report |
 
 ### Mission Contract (`mission.v1`)

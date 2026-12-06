@@ -756,10 +756,22 @@ pub fn run_with_env<B: AutodiffBackend<FloatElem = f32>>(
                                                                                  // Cap violating_steps at 64
                 let mut violating_steps_vec = violations;
                 violating_steps_vec.truncate(64);
+                // The rule catalog travels with the counts so a viewer can
+                // explain a violation without the trainer's guidelines file.
+                let rules = g
+                    .rules
+                    .iter()
+                    .map(|r| crate::telemetry::RuleMeta {
+                        id: r.id.clone(),
+                        severity: format!("{:?}", r.severity).to_lowercase(),
+                        description: r.description.clone(),
+                    })
+                    .collect();
                 Some(crate::telemetry::ConformanceSummary {
                     rules_checked,
                     violations_per_rule: violations_per_rule_vec,
                     violating_steps: violating_steps_vec,
+                    rules,
                 })
             } else {
                 None
