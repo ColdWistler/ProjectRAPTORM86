@@ -582,8 +582,8 @@ steps (`--trace-samples N`, 5 by default):
 ```json
 "decision_trace": {
   "sample_steps":       [0, 512, 1024, 1536, 2047],
-  "sample_episodes":    [0, 0, 0, 0, 0],
-  "sample_episode_steps":[0, 512, 1024, 1536, 2047],
+  "sample_episodes":    [0, 0, 0, 1, 1],
+  "sample_episode_steps":[0, 512, 1024, 0, 511],
   "topk_features":      [[[5, 0.42], [3, 0.31], ...], ...],
   "entropy_per_step":   [1.20, 1.18, ...],
   "action_stats":       [[0.11, 0.03, 0.02, 0.09, -1.9, -2.0, ...], ...],
@@ -596,9 +596,12 @@ steps (`--trace-samples N`, 5 by default):
   input)` pairs for sample `i`, descending by absolute value. Feature indices
   are offsets into the observation vector; `run.json` carries their names.
 - `sample_episodes` / `sample_episode_steps` identify which episode and which
-  step-within-the-episode each sample came from. A global rollout step is
-  ambiguous once episodes repeat steps, so these are the keys a replay joins
-  on.
+  **0-based step within that episode** each sample came from. `sample_steps` is
+  the rollout-global index, so once an episode starts partway through a rollout
+  the two differ — the last two rows above show an episode beginning at rollout
+  step 1536. A frame replay joins on `(episode, sample_steps)`, because a frame
+  records the rollout step it was captured at; the episode-relative step is what
+  a reader reports to a human.
 - `action_stats` is the policy distribution in the action's own units:
   PPO/A2C `[μ(4), log σ(4)]`, SAC `[μ(4), σ(4)]`, TD3 `[μ(4), 0(4)]`, D3QN the
   Q-values of the four output heads.
