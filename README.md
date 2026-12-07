@@ -163,8 +163,36 @@ flowchart LR
 | **Environments** | `AvionicsEnvironment` (19-ch attitude/altitude) • `MissionEnvironment` (35-ch out-and-back skyhook) |
 | **Backends** | CPU (ndarray) / GPU (wgpu/Vulkan) — `--backend auto` probes & picks |
 | **Telemetry** | `runs/<run_id>/` → `metrics.jsonl` + `run.json` manifest |
-| **Explainability** | Per-iteration decision traces, guideline conformance, and an Explain tab in `rl_dash` (grad×input / integrated-gradients heatmaps + counterfactuals) — see [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) §12 |
+| **Explainability** | Per-iteration decision traces, conformance guidelines, an obs sidecar for exact attribution, and an Explain tab in `rl_dash` (rationale, IG heatmaps, counterfactuals, Markdown/HTML audit export) — see [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) |
 | **Dashboards** | Godot live chart • `rl_dash` native egui app • browser HTML report |
+
+### Decision Tracing & Explainability
+
+Every trained run carries enough information to explain itself, and the trainer
+never waits on a human to ask.
+
+| Layer | What you get |
+|---|---|
+| **Decision trace** | Each iteration's `metrics.jsonl` record names the top-k input features that drove the policy, with feature *names* (not indices), entropy, and the action distribution — computed **before** `agent.update`, so it describes the policy that actually acted |
+| **Conformance guidelines** | TOML rules evaluated against flight-frame metrics on **every rollout step**: *"no steep bank below 100 m AGL"*. A rule naming a metric the frame doesn't carry fails loudly at load time rather than being silently skipped |
+| **Observation sidecar** (stream v3) | The **post-normalization observation the policy actually consumed**, keyed by `(episode, step)` — the one thing a frame can never tell you after the fact |
+| **Attribution engine** (`rl_agent::explain`) | Integrated-gradients and counterfactual policy means, per action dimension, loadable from any checkpoint |
+| **Explain tab** | `rl_dash` GUI: Quick Rationale, an IG heatmap computed on a worker thread, a counterfactual explorer, violation trends, and Markdown + HTML audit export |
+
+```bash
+# explain while training (tracing is on by default)
+cargo run -p rl_agent -- --mission mission --iterations 300
+
+# read the newest trace straight off the log
+jq -c 'select(.decision_trace) | .decision_trace' runs/<run_id>/metrics.jsonl | tail -1
+
+# then open the dashboard and switch to the Explain tab
+cargo run -p rl_dash --release
+```
+
+Frame layout, join keys, the shipped-vs-planned split, and every known
+limitation are documented in full at
+[`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md).
 
 ### Mission Contract (`mission.v1`)
 
@@ -366,6 +394,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Guide | Scope |
 |-------|-------|
+| [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) | Decision traces, conformance guidelines, obs sidecar, attribution, Explain tab **(0.3.0)** |
 | [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) | Trainer CLI, algorithms, hyper-parameters, telemetry, dashboard |
 | [`docs/rl_mission_guide.md`](docs/rl_mission_guide.md) | 35-ch mission contract, scenarios, heuristic, evaluation |
 | [`docs/rl_weather_guide.md`](docs/rl_weather_guide.md) | Weather observation/reward/curriculum integration |
