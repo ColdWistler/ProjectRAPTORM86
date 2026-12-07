@@ -24,7 +24,7 @@ Use cases: debug failures ("why did it stall at step 1,247?"), validate learning
 ### Goals
 - **G1**: Trainer emits a lightweight `DecisionTrace` per iteration (top-k salient features via gradient×input, entropy, action distribution stats) — <1% rollout overhead, opt-out via config.
 - **G2**: Trainer records the **normalized observation vector** it fed the policy into an `obs.bin` sidecar (same writer thread, same ring/head pattern), enabling exact retroactive heavy attribution for runs recorded after this ships.
-- **G3**: Conformance checker: TOML rules over frame metrics, evaluated per step; violations summarized in telemetry and renderable as overlays/timelines. Works **retroactively on all existing runs** (frames.bin suffices).
+- **G3**: Conformance checker: TOML rules over frame metrics, evaluated per step; violations summarized in telemetry and renderable as overlays/timelines. The evaluator reads only `Frame` fields, so it **can** be re-run over an existing `frames.bin` — as an API (`Guidelines::evaluate`). The dashboard does **not** re-run it: no control exists, so the Violations panel renders what `metrics.jsonl` recorded, and a run with no `conformance` block says so.
 - **G4**: Explain tab: Quick Rationale (instant), Attribution Heatmap (IG, per action dim), Counterfactual explorer, Violations panel, Episode narrative.
 - **G5**: Export Markdown/HTML decision-audit reports (episode or run scope). PDF deferred to post-v1.
 - **G6**: Backward-compatible: telemetry v2 fields optional; old runs parse everywhere; no schema break for the Godot panel.
@@ -243,14 +243,17 @@ rl_agent --features explain -q`, `cargo test -p rl_dash -q`.
   different computation.
 - **Terrains in `agl`.** The AGL channel is still flat-datum, exactly.
 
+### Acceptance checklist (retired)
 
-- [ ] New training runs emit v2 `decision_trace` (+ `conformance` when guidelines enabled) with <1% overhead
-- [ ] `obs.bin` + per-episode obs files stream for new runs; old runs unaffected
-- [ ] Explain tab: Quick Rationale instant; IG heatmap <5 s for 20 steps × 35 obs × 4 actions on CPU
-- [ ] Conformance checker flags seeded violations in a test run at 100% recall, 0 false positives
-- [ ] Guidelines work retroactively on existing runs (frames-only path)
-- [ ] Markdown/HTML export opens cleanly in GitHub/VS Code
-- [ ] `cargo test --workspace` green; new tests cover tracer, evaluator, IG correctness (finite-difference check), Explain rendering
+The unchecked box list that closed the first draft of this section survived the
+rewrite above and contradicted it — it still asserted that nothing had shipped.
+Every one of its criteria is now covered by the status list above, with the
+command that verifies it, so the duplicate is removed rather than ticked
+retrospectively. One sub-claim in it was never measured and is not claimed
+here: the IG heatmap's 5-second bound for 20 steps × 35 obs × 4 action dims. It
+is known to run on a worker thread (`explain::tests::
+heatmap_failure_clears_the_computing_flag_and_reports_the_error`), and known to
+be correct, but no test asserts a wall-clock budget.
 
 ---
 
