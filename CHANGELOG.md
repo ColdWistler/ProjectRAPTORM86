@@ -5,10 +5,10 @@ All notable changes to ProjectRAPTORM86 are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Versions before `0.2.0` were never tagged or published; `0.2.0` is the
-first tagged build of the workspace.
+Versions before `0.2.0` were never tagged or published. `0.2.0` (2026-11-05)
+and `0.3.0` (2026-12-07) are the tagged builds of the workspace.
 
-## Unreleased
+## 0.3.0 — 2026-12-07
 
 ### Added
 

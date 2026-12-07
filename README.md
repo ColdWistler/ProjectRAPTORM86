@@ -13,7 +13,7 @@
   <a href="https://github.com/ColdWistler/ProjectRAPTORM86/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ColdWistler/ProjectRAPTORM86"></a>
   <a href="https://rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2021%20edition-orange?logo=rust"></a>
   <a href="https://godotengine.org"><img alt="Godot" src="https://img.shields.io/badge/Godot-4.7-blue?logo=godotengine"></a>
-  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.2.0"></a>
+  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.3.0"></a>
 </p>
 
 ---
@@ -406,6 +406,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| **v0.3.0** | 2026-12-07 | Decision tracing and explainability: per-iteration decision traces, obs sidecar (stream v3), Explain tab with IG/saliency heatmaps and counterfactuals, conformance guidelines, audit export |
 | **v0.2.0** | 2026-12-02 | Variable sweep (M-SWEEP Mini), engine-out thrust logic, 35-ch mission contract, 5 training algos, native dashboard, full validation suite |
 | v0.1.x | 2026-10 | Initial physics, GDExtension, PPO avionics training, wind tunnel |
 
