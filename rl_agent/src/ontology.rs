@@ -35,14 +35,16 @@ pub struct AttributionTree {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct Ontology {
     pub version: String,
     pub content_hash: u64,
-    pub nodes: Vec<InternalNode>,
+    nodes: Vec<InternalNode>,
 }
 
 #[derive(Debug, Clone)]
-struct InternalNode {
+#[allow(dead_code)]
+struct InternalNode { // label/description/rules are consumed by bind/roll-up in Task 0B
     id: String,
     label: String,
     description: Option<String>,
@@ -163,7 +165,7 @@ impl Ontology {
         }
 
         // Resolve parent strings to indices
-        for (i, (node, ps)) in internal_nodes.iter_mut().zip(&parent_strings).enumerate() {
+        for (node, ps) in internal_nodes.iter_mut().zip(&parent_strings) {
             if let Some(parent_str) = ps {
                 if parent_str.is_empty() {
                     continue;
@@ -178,13 +180,13 @@ impl Ontology {
 
         // Build children map from parent links
         let mut children_map: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
-        for (i, node) in internal_nodes.iter().enumerate() {
+        for (i, node) in internal_nodes.iter_mut().enumerate() {
             if let Some(parent_idx) = node.parent {
                 children_map.entry(parent_idx).or_default().push(i);
             }
         }
-        for i in 0..internal_nodes.len() {
-            internal_nodes[i].children = children_map.get(&i).cloned().unwrap_or_default();
+        for (i, node) in internal_nodes.iter_mut().enumerate() {
+            node.children = children_map.get(&i).cloned().unwrap_or_default();
         }
 
         // Step 5: Cycle detection via parent links
@@ -227,9 +229,7 @@ impl Ontology {
             .collect();
 
         for (i, node) in internal_nodes.iter().enumerate() {
-            if i == root_idx {
-                effective_contracts[i] = node.contract;
-            } else if is_direct_child_of_root[i] {
+            if i == root_idx || is_direct_child_of_root[i] {
                 effective_contracts[i] = node.contract;
             } else {
                 let parent_idx = node.parent.unwrap();
