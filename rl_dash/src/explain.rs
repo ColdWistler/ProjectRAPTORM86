@@ -63,6 +63,9 @@ pub struct ExplainTab {
     /// Selected heatmap cell `(row, action dim)`; cleared on a new
     /// computation, when the episode changes, and on a fresh result.
     selected_cell: Option<(usize, usize)>,
+    /// Replay frames of the card's episode, loaded once and keyed by
+    /// episode: `(episode, frames)`.
+    card_frames: Option<(u32, Vec<Sample>)>,
 }
 
 /// Result of a heatmap computation, passed from the worker thread.
@@ -131,6 +134,7 @@ impl ExplainTab {
             bound_ontology: None,
             bound_key: None,
             selected_cell: None,
+            card_frames: None,
         }
     }
 
@@ -140,7 +144,9 @@ impl ExplainTab {
         self.render_header(ui, run);
         ui.separator();
         self.render_quick_rationale(ui, run);
+        self.render_notable_decisions(ui, run);
         self.render_heatmap(ui, run);
+        self.render_decision_card(ui, run);
         self.render_counterfactual(ui);
         self.render_violations(ui, run);
     }
@@ -151,7 +157,12 @@ impl ExplainTab {
     /// holding `None` until the user picks explicitly means the tab starts on
     /// the newest available trace and the first stored episode.
     fn sync_selection(&mut self, run: Option<&RunModel>) {
-        self.active_run_dir = run.map(|r| r.dir.clone());
+        let new_dir = run.map(|r| r.dir.clone());
+        if self.active_run_dir != new_dir {
+            // Another run's episode files must not back the decision card.
+            self.card_frames = None;
+        }
+        self.active_run_dir = new_dir;
         if self.selected_iteration.is_none() {
             self.selected_iteration = run.and_then(latest_trace_index);
         }
@@ -867,6 +878,221 @@ fn counterfactual_for(
 }
 
 impl ExplainTab {
+    /// Load the episode's replay frames once, keyed by episode, for the
+    /// decision card and the violation joins. `None` when the episode has
+    /// no readable replay file.
+    fn ensure_card_frames(&mut self, run: &RunModel, episode: u32) {
+        if self
+            .card_frames
+            .as_ref()
+            .is_some_and(|(ep, _)| *ep == episode)
+        {
+            return;
+        }
+        self.card_frames = reader::load_episode(&run.dir, episode)
+            .ok()
+            .filter(|f| !f.is_empty())
+            .map(|f| (episode, f));
+    }
+
+    /// Notable-decision timeline above the heatmap. A placeable entry is a
+    /// button that selects the matching heatmap cell (and thereby opens the
+    /// card); an unplaced one renders as a weak label with its iteration and
+    /// step, since no frame in this episode matches it.
+    fn render_notable_decisions(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
+        ui.collapsing("Notable Decisions", |ui| {
+            let Some(run) = run else {
+                ui.label("No run selected.");
+                return;
+            };
+            let Some(episode) = self.selected_episode else {
+                ui.label("Select an episode.");
+                return;
+            };
+            self.ensure_card_frames(run, episode);
+            let entries = {
+                let frames: &[Sample] = self
+                    .card_frames
+                    .as_ref()
+                    .map(|(_, f)| f.as_slice())
+                    .unwrap_or(&[]);
+                notable_decisions(
+                    run,
+                    self.selected_iteration,
+                    episode,
+                    frames,
+                    self.heatmap_data.as_ref(),
+                    self.action_dim,
+                    self.bound_ontology.as_ref(),
+                    5,
+                )
+            };
+            if entries.is_empty() {
+                ui.label("No notable decisions for this episode.");
+                return;
+            }
+            for e in &entries {
+                let detail = match &e.kind {
+                    NotableKind::EntropySpike { ratio } => format!("entropy spike ×{ratio:.1}"),
+                    NotableKind::Conformance { rule } => format!("violation {rule}"),
+                    // IG is the COMPLETE per-dim attribution, unlike the
+                    // partial joint trace top-k; the label says which is which.
+                    NotableKind::Magnitude { magnitude } => {
+                        format!("IG magnitude {magnitude:.2} (complete per dim)")
+                    }
+                };
+                let unplaced = || {
+                    format!(
+                        "unplaced (iteration {}, step {}) — {detail}",
+                        e.iteration, e.step
+                    )
+                };
+                if !e.placeable {
+                    ui.label(egui::RichText::new(unplaced()).weak());
+                    continue;
+                }
+                let row = self
+                    .heatmap_data
+                    .as_ref()
+                    .and_then(|h| h.row_steps.iter().position(|&s| s == e.step));
+                let Some(row) = row else {
+                    ui.label(egui::RichText::new(unplaced()).weak());
+                    continue;
+                };
+                if ui
+                    .button(format!(
+                        "step {} — {detail} (iteration {})",
+                        e.step, e.iteration
+                    ))
+                    .clicked()
+                {
+                    self.selected_cell = Some((row, self.action_dim));
+                }
+            }
+        });
+    }
+
+    /// Decision card for the selected heatmap cell. Every number shown comes
+    /// from stored state (frame, trace, `AttributionTree`, violation join);
+    /// the UI layer does no math of its own.
+    fn render_decision_card(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
+        let Some((row, dim)) = self.selected_cell else {
+            return;
+        };
+        let Some(run) = run else {
+            return;
+        };
+        let Some(episode) = self.selected_episode else {
+            return;
+        };
+        self.ensure_card_frames(run, episode);
+        let Some(step) = self
+            .heatmap_data
+            .as_ref()
+            .and_then(|h| h.row_steps.get(row).copied())
+        else {
+            return;
+        };
+        let action = self
+            .heatmap_data
+            .as_ref()
+            .and_then(|h| h.action_labels.get(dim).cloned())
+            .unwrap_or_else(|| format!("dim {dim}"));
+        let frame = self
+            .card_frames
+            .as_ref()
+            .and_then(|(_, fs)| {
+                fs.iter()
+                    .find(|f| f.episode == episode && f.step == step)
+                    .cloned()
+            });
+        let trace = self
+            .selected_iteration
+            .and_then(|i| run.records.get(i))
+            .and_then(|r| r.decision_trace.as_ref());
+        let policy = card_policy_stats(trace, episode, step, dim);
+        let tree = self
+            .heatmap_data
+            .as_ref()
+            .zip(self.bound_ontology.as_ref())
+            .and_then(|(h, b)| ontology_view::card_tree(h, row, dim, b));
+        let rules = {
+            let frames: &[Sample] = self
+                .card_frames
+                .as_ref()
+                .map(|(_, f)| f.as_slice())
+                .unwrap_or(&[]);
+            decision_violations(run, episode, frames, step)
+        };
+        // The rule catalog is identical across iterations, so the newest
+        // record that has one is the run's catalog.
+        let catalog: Vec<crate::model::RuleMeta> = run
+            .records
+            .iter()
+            .rev()
+            .find_map(|r| {
+                r.conformance
+                    .as_ref()
+                    .filter(|c| !c.rules.is_empty())
+                    .map(|c| c.rules.clone())
+            })
+            .unwrap_or_default();
+
+        ui.collapsing(
+            format!("Decision Card — episode {episode}, step {step}, {action}"),
+            |ui| {
+                let phase = match frame.as_ref().map(|f| f.phase) {
+                    Some(crate::flight::wire::PHASE_NONE) => "phase none".to_string(),
+                    Some(p) => format!("phase {p}"),
+                    None => "phase unknown (no replay frame)".to_string(),
+                };
+                ui.label(format!(
+                    "episode {episode} · rollout step {step} · {action} command · {phase}"
+                ));
+                // IG is COMPLETE per action dimension; the trace top-k is
+                // PARTIAL and JOINT and is never rendered as this line.
+                ui.label(format!("source: IG, {action} command: complete"));
+                match policy {
+                    Some((entropy, mu)) => {
+                        ui.label(format!("policy: entropy {entropy:.3} · μ[{action}] {mu:+.3}"));
+                    }
+                    None => {
+                        ui.label("policy: not traced");
+                    }
+                }
+                match &tree {
+                    Some(tree) => {
+                        for (depth, line) in ontology_view::tree_lines(&tree.root) {
+                            ui.label(
+                                egui::RichText::new(format!("{}{line}", "  ".repeat(depth)))
+                                    .monospace(),
+                            );
+                        }
+                    }
+                    None => {
+                        ui.label("no ontology bound; no concept tree for this cell");
+                    }
+                }
+                if rules.is_empty() {
+                    ui.label("conformance: no violations at this step");
+                }
+                for rule in &rules {
+                    match catalog.iter().find(|m| &m.id == rule) {
+                        Some(m) => {
+                            ui.label(format!(
+                                "violation: {} [{}] {}",
+                                m.id, m.severity, m.description
+                            ));
+                        }
+                        None => {
+                            ui.label(format!("violation: {rule}"));
+                        }
+                    }
+                }
+            },
+        );
+    }
+
     fn render_violations(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         ui.collapsing("Conformance Violations", |ui| {
             let Some(run) = run else {
@@ -1116,6 +1342,258 @@ pub fn top_driver_labels(
         .unwrap_or_default()
 }
 
+/// Violations of one episode, joined to frames on `(iteration, step)`.
+///
+/// The same rollout step recurs in every iteration, so matching on step
+/// alone would attribute another iteration's violation to this episode.
+/// A record whose iteration is negative has no frame counterpart and is
+/// skipped (checked cast, not a wrapping `as`). Frames passed in are already
+/// episode-scoped; the frame's own episode is checked anyway as a guard.
+/// Result is sorted by step then rule and deduplicated.
+pub fn episode_violations(
+    run: &RunModel,
+    episode: u32,
+    frames: &[Sample],
+) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = Vec::new();
+    for record in &run.records {
+        let Ok(iteration) = u32::try_from(record.iteration) else {
+            continue;
+        };
+        let Some(conf) = record.conformance.as_ref() else {
+            continue;
+        };
+        for (step, rule) in &conf.violating_steps {
+            let Ok(step) = u32::try_from(*step) else {
+                continue;
+            };
+            let matched = frames
+                .iter()
+                .any(|f| f.episode == episode && f.iteration == iteration && f.step == step);
+            if matched {
+                out.push((step, rule.clone()));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Rule ids violated at one rollout step of an episode (subset of
+/// [`episode_violations`]).
+pub fn decision_violations(
+    run: &RunModel,
+    episode: u32,
+    frames: &[Sample],
+    step: u32,
+) -> Vec<String> {
+    episode_violations(run, episode, frames)
+        .into_iter()
+        .filter(|&(s, _)| s == step)
+        .map(|(_, rule)| rule)
+        .collect()
+}
+
+/// What makes a decision notable on the timeline.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotableKind {
+    /// Trace entropy above twice the episode-filtered mean.
+    EntropySpike { ratio: f32 },
+    /// A conformance rule violated at this step.
+    Conformance { rule: String },
+    /// One of the top-`n` heatmap rows by concept magnitude.
+    Magnitude { magnitude: f32 },
+}
+
+/// One entry of the notable-decisions timeline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotableDecision {
+    pub kind: NotableKind,
+    pub iteration: i64,
+    pub step: u32,
+    pub episode: u32,
+    /// `true` when a heatmap row exists for `step`, so the entry can be
+    /// placed on (and click through to) the grid.
+    pub placeable: bool,
+}
+
+/// Sort rank of a [`NotableKind`]: spikes, then violations, then magnitude.
+fn kind_rank(kind: &NotableKind) -> u8 {
+    match kind {
+        NotableKind::EntropySpike { .. } => 0,
+        NotableKind::Conformance { .. } => 1,
+        NotableKind::Magnitude { .. } => 2,
+    }
+}
+
+/// The rule id a kind carries, for dedup keys and sort ties.
+fn kind_rule(kind: &NotableKind) -> &str {
+    match kind {
+        NotableKind::Conformance { rule } => rule,
+        _ => "",
+    }
+}
+
+/// Notable decisions of one episode: entropy spikes from the selected trace
+/// (filtered to this episode), conformance violations joined to frames on
+/// `(iteration, step)`, and the top heatmap rows by concept magnitude.
+///
+/// Deduplicated by `(kind, iteration, step, rule)`, sorted by step then kind
+/// rank then rule, capped at 20. An entry is placeable only when the heatmap
+/// has a row with its step; a violation with no matching frame stays in the
+/// list as unplaced so it is reported rather than dropped.
+#[allow(clippy::too_many_arguments)]
+pub fn notable_decisions(
+    run: &RunModel,
+    iteration_index: Option<usize>,
+    episode: u32,
+    frames: &[Sample],
+    heatmap: Option<&HeatmapData>,
+    action_dim: usize,
+    bound: Option<&rl_agent::ontology::BoundOntology>,
+    top_n: usize,
+) -> Vec<NotableDecision> {
+    let row_has_step = |step: u32| heatmap.is_some_and(|h| h.row_steps.contains(&step));
+    let mut out: Vec<NotableDecision> = Vec::new();
+
+    // Entropy spikes: only the selected trace's samples of THIS episode.
+    if let Some(record) = iteration_index.and_then(|i| run.records.get(i)) {
+        if let Some(trace) = record.decision_trace.as_ref() {
+            let mut vals: Vec<(u64, f64)> = Vec::new();
+            for i in 0..trace.sample_episodes.len() {
+                if trace.sample_episodes[i] == episode {
+                    if let (Some(&step), Some(&e)) =
+                        (trace.sample_steps.get(i), trace.entropy_per_step.get(i))
+                    {
+                        vals.push((step, e));
+                    }
+                }
+            }
+            let mean = if vals.is_empty() {
+                0.0
+            } else {
+                vals.iter().map(|(_, e)| e).sum::<f64>() / vals.len() as f64
+            };
+            if mean > 0.0 {
+                for &(step, e) in &vals {
+                    if e > 2.0 * mean {
+                        // The join key is the rollout step; the trace stores
+                        // it as u64, the grid as u32.
+                        let Ok(step) = u32::try_from(step) else {
+                            continue;
+                        };
+                        out.push(NotableDecision {
+                            kind: NotableKind::EntropySpike {
+                                ratio: (e / mean) as f32,
+                            },
+                            iteration: record.iteration,
+                            step,
+                            episode,
+                            placeable: row_has_step(step),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Conformance: every record's violating steps. A frame matching
+    // (iteration, step) places the entry in this episode; without one the
+    // entry is kept but unplaceable.
+    for record in &run.records {
+        let Ok(iteration) = u32::try_from(record.iteration) else {
+            continue;
+        };
+        let Some(conf) = record.conformance.as_ref() else {
+            continue;
+        };
+        for (step, rule) in &conf.violating_steps {
+            let Ok(step) = u32::try_from(*step) else {
+                continue;
+            };
+            let matched = frames
+                .iter()
+                .any(|f| f.episode == episode && f.iteration == iteration && f.step == step);
+            out.push(NotableDecision {
+                kind: NotableKind::Conformance { rule: rule.clone() },
+                iteration: record.iteration,
+                step,
+                episode,
+                placeable: matched && row_has_step(step),
+            });
+        }
+    }
+
+    // Magnitude: top heatmap rows by the concept roll-up of the full
+    // per-channel IG vector for the selected action dimension. IG is the
+    // COMPLETE per-dim attribution, so these are always placeable.
+    if let (Some(h), Some(b)) = (heatmap, bound) {
+        let mut rows: Vec<(f32, u32)> = Vec::new();
+        for (i, &step) in h.row_steps.iter().enumerate() {
+            if let Some(tree) = ontology_view::card_tree(h, i, action_dim, b) {
+                rows.push((tree.root.magnitude, step));
+            }
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (magnitude, step) in rows.into_iter().take(top_n) {
+            let iteration = frames
+                .iter()
+                .find(|f| f.episode == episode && f.step == step)
+                .map(|f| i64::from(f.iteration))
+                .unwrap_or(0);
+            out.push(NotableDecision {
+                kind: NotableKind::Magnitude { magnitude },
+                iteration,
+                step,
+                episode,
+                placeable: true,
+            });
+        }
+    }
+
+    out.sort_by(|a, b| {
+        (a.step, kind_rank(&a.kind), kind_rule(&a.kind))
+            .cmp(&(b.step, kind_rank(&b.kind), kind_rule(&b.kind)))
+    });
+    out.dedup_by(|a, b| {
+        kind_rank(&a.kind) == kind_rank(&b.kind)
+            && a.iteration == b.iteration
+            && a.step == b.step
+            && kind_rule(&a.kind) == kind_rule(&b.kind)
+    });
+    out.truncate(20);
+    out
+}
+
+/// Index of the trace sample taken at `(episode, step)`, if the trace has one.
+pub fn trace_sample_at(
+    trace: &crate::model::DecisionTrace,
+    episode: u32,
+    step: u32,
+) -> Option<usize> {
+    trace
+        .sample_episodes
+        .iter()
+        .zip(&trace.sample_steps)
+        .position(|(&ep, &st)| ep == episode && st == u64::from(step))
+}
+
+/// `(entropy, policy mean for action dim)` of the traced decision at
+/// `(episode, step)`. `None` when the trace has no such sample.
+pub fn card_policy_stats(
+    trace: Option<&crate::model::DecisionTrace>,
+    episode: u32,
+    step: u32,
+    dim: usize,
+) -> Option<(f32, f32)> {
+    let trace = trace?;
+    let i = trace_sample_at(trace, episode, step)?;
+    let entropy = trace.entropy_per_step.get(i)?;
+    let mean = trace.action_stats.get(i)?.get(dim)?;
+    Some((*entropy as f32, *mean as f32))
+}
+
 /// Write the markdown and HTML decision audit for one episode.
 ///
 /// Both files land in `<run_dir>/explain/`; returning their paths lets the
@@ -1330,6 +1808,199 @@ mod tests {
         assert!(std::fs::read_to_string(md).unwrap().contains("# Episode 1"));
         assert!(std::fs::read_to_string(html).unwrap().contains("<html>"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn episode_violations_join_on_iteration_not_step_alone() {
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        let rec = |iteration: i64, rule: &str| crate::model::MetricsRecord {
+            iteration,
+            conformance: Some(crate::model::ConformanceSummary {
+                violating_steps: vec![(5, rule.to_string())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        run.records = vec![rec(1, "rule-a"), rec(2, "rule-b")];
+
+        let frames_ep4 = vec![Sample {
+            iteration: 2,
+            ..Sample::test_frame(4, 5)
+        }];
+        assert_eq!(
+            episode_violations(&run, 4, &frames_ep4),
+            vec![(5, "rule-b".to_string())]
+        );
+
+        let frames_ep3 = vec![Sample {
+            iteration: 1,
+            ..Sample::test_frame(3, 5)
+        }];
+        assert_eq!(
+            episode_violations(&run, 3, &frames_ep3),
+            vec![(5, "rule-a".to_string())]
+        );
+    }
+
+    #[test]
+    fn entropy_spikes_are_filtered_to_the_selected_episode() {
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        run.records = vec![crate::model::MetricsRecord {
+            iteration: 1,
+            decision_trace: Some(crate::model::DecisionTrace {
+                sample_steps: vec![0, 1, 2, 3],
+                sample_episodes: vec![3, 3, 3, 4],
+                entropy_per_step: vec![10.0, 1.0, 1.0, 1.0],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let frames = vec![Sample::test_frame(4, 3)];
+        let entries = notable_decisions(&run, Some(0), 4, &frames, None, 0, None, 5);
+        assert!(entries.iter().all(|e| !matches!(
+            e.kind,
+            NotableKind::EntropySpike { .. }
+        )), "{entries:?}");
+
+        let frames3 = vec![Sample::test_frame(3, 0)];
+        let entries3 = notable_decisions(&run, Some(0), 3, &frames3, None, 0, None, 5);
+        assert!(entries3.iter().any(|e| matches!(
+            e.kind,
+            NotableKind::EntropySpike { .. }
+        )));
+    }
+
+    #[test]
+    fn unplaceable_violations_are_reported_without_a_frame() {
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        run.records = vec![crate::model::MetricsRecord {
+            iteration: 7,
+            conformance: Some(crate::model::ConformanceSummary {
+                violating_steps: vec![(9, "no-frame".into())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let entries = notable_decisions(&run, None, 4, &[], None, 0, None, 5);
+        let v = entries
+            .iter()
+            .find(|e| matches!(e.kind, NotableKind::Conformance { .. }))
+            .expect("unplaced violation kept");
+        assert!(!v.placeable);
+        assert_eq!(v.step, 9);
+    }
+
+    #[test]
+    fn decision_violations_keeps_only_the_requested_step() {
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        run.records = vec![crate::model::MetricsRecord {
+            iteration: 3,
+            conformance: Some(crate::model::ConformanceSummary {
+                violating_steps: vec![(4, "rule-a".into()), (6, "rule-b".into())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let frames = vec![Sample {
+            iteration: 3,
+            ..Sample::test_frame(2, 4)
+        }, Sample {
+            iteration: 3,
+            ..Sample::test_frame(2, 6)
+        }];
+        assert_eq!(
+            decision_violations(&run, 2, &frames, 6),
+            vec!["rule-b".to_string()]
+        );
+        assert!(decision_violations(&run, 2, &frames, 5).is_empty());
+    }
+
+    #[test]
+    fn negative_record_iterations_are_skipped_in_the_join() {
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        run.records = vec![crate::model::MetricsRecord {
+            iteration: -1,
+            conformance: Some(crate::model::ConformanceSummary {
+                violating_steps: vec![(5, "rule-neg".into())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let frames = vec![Sample::test_frame(1, 5)];
+        assert!(episode_violations(&run, 1, &frames).is_empty());
+    }
+
+    #[test]
+    fn trace_sample_at_and_card_policy_stats_join_on_episode_and_step() {
+        let trace = crate::model::DecisionTrace {
+            sample_steps: vec![0, 7],
+            sample_episodes: vec![3, 4],
+            entropy_per_step: vec![1.5, 2.5],
+            action_stats: vec![vec![0.1, 0.2, 0.3, 0.4], vec![1.1, 1.2, 1.3, 1.4]],
+            ..Default::default()
+        };
+        assert_eq!(trace_sample_at(&trace, 4, 7), Some(1));
+        assert_eq!(trace_sample_at(&trace, 3, 7), None);
+        assert_eq!(trace_sample_at(&trace, 4, 0), None);
+        assert_eq!(
+            card_policy_stats(Some(&trace), 4, 7, 1),
+            Some((2.5, 1.2))
+        );
+        assert_eq!(card_policy_stats(Some(&trace), 3, 0, 9), None);
+        assert_eq!(card_policy_stats(None, 3, 0, 0), None);
+    }
+
+    #[test]
+    fn magnitude_entries_rank_by_card_tree_magnitude_and_are_placeable() {
+        let names = rl_agent::contracts::feature_names_for(19);
+        let bound = rl_agent::ontology::Ontology::embedded()
+            .unwrap()
+            .bind(&names)
+            .unwrap();
+        let h = crate::explain::tests_support::heatmap(names);
+        let run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        let frames = vec![Sample::test_frame(1, 10), Sample::test_frame(1, 11)];
+        let entries = notable_decisions(&run, None, 1, &frames, Some(&h), 0, Some(&bound), 1);
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert!(matches!(e.kind, NotableKind::Magnitude { .. }));
+        assert!(e.placeable);
+        // Row 1 (step 11) has the larger dim-0 magnitude: 3.0 per channel vs 1.0.
+        assert_eq!(e.step, 11);
+    }
+
+    #[test]
+    fn notable_decisions_dedups_sorts_by_step_and_caps_at_20() {
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        let violating_steps: Vec<(u64, String)> =
+            (0..25u64).rev().map(|s| (s, format!("r{s:02}"))).collect();
+        run.records = vec![
+            crate::model::MetricsRecord {
+                iteration: 1,
+                conformance: Some(crate::model::ConformanceSummary {
+                    violating_steps,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            // Same (iteration, step, rule) again: must dedup, not double-count.
+            crate::model::MetricsRecord {
+                iteration: 1,
+                conformance: Some(crate::model::ConformanceSummary {
+                    violating_steps: vec![(0, "r00".into())],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ];
+        let entries = notable_decisions(&run, None, 4, &[], None, 0, None, 5);
+        assert_eq!(entries.len(), 20, "capped at 20");
+        assert!(entries.windows(2).all(|w| w[0].step <= w[1].step), "{entries:?}");
+        assert_eq!(
+            entries.iter().filter(|e| e.step == 0).count(),
+            1,
+            "dedup by (kind, iteration, step, rule)"
+        );
     }
 }
 

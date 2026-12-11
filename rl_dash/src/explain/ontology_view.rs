@@ -108,6 +108,34 @@ pub fn card_tree(
     Some(bound.attribute(&channel_map(heatmap, values)))
 }
 
+/// Flatten a node into display lines: each node one line with its label,
+/// net, magnitude, and coverage, then its channels one indented
+/// `name (+value)` line each, then children recursed. Returns `(depth, line)`
+/// pairs so the UI can indent without doing any math of its own.
+pub fn tree_lines(node: &rl_agent::ontology::NodeValue) -> Vec<(usize, String)> {
+    fn walk(node: &rl_agent::ontology::NodeValue, depth: usize, out: &mut Vec<(usize, String)>) {
+        out.push((
+            depth,
+            format!(
+                "{}  net {:+.2}  magnitude {:.2}  ({})",
+                node.label,
+                node.net,
+                node.magnitude,
+                node.coverage.label()
+            ),
+        ));
+        for ch in &node.channels {
+            out.push((depth + 1, format!("{} ({:+.2})", ch.name, ch.value)));
+        }
+        for child in &node.children {
+            walk(child, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, 0, &mut out);
+    out
+}
+
 /// Top-`n` root-child concept lines for an episode summary, plus an
 /// `unmapped` warning line when any channel value fell outside the ontology.
 pub fn concept_summary_lines(tree: &AttributionTree, n: usize) -> Vec<String> {
@@ -182,5 +210,25 @@ mod tests {
         let t = card_tree(&h, 1, 1, &bound).unwrap();
         assert!((t.root.net - 76.0).abs() < 1e-4);
         assert!(card_tree(&h, 9, 0, &bound).is_none());
+    }
+
+    #[test]
+    fn tree_lines_show_node_numbers_and_indent_leaf_channels() {
+        let (names, bound) = bound19();
+        let tree = sample_tree(&bound, &names, &[(0, 0.5), (10, -0.25)]);
+        let lines = tree_lines(&tree.root);
+        // Root carries net (signed sum) and magnitude (sum of absolute values).
+        assert!(lines[0].0 == 0);
+        assert!(lines[0].1.contains("net +0.25"), "{}", lines[0].1);
+        assert!(lines[0].1.contains("magnitude 0.75"), "{}", lines[0].1);
+        assert!(lines[0].1.contains("partial (2/19)"), "{}", lines[0].1);
+        // A leaf's channel renders as `name (+value)`, indented under its node.
+        let ch = lines
+            .iter()
+            .find(|(_, l)| l.contains(&names[0]) && l.contains("+0.50"))
+            .unwrap_or_else(|| panic!("no channel line for {}: {lines:?}", names[0]));
+        assert!(ch.0 > 0, "channel line is indented: {lines:?}");
+        // Children are indented deeper than the root.
+        assert!(lines.iter().any(|(d, _)| *d > 0), "{lines:?}");
     }
 }
