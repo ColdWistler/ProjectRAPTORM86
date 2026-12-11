@@ -2,7 +2,7 @@ pub const ONTOLOGY_VERSION: &str = "uav.ontology.v1";
 
 use crate::contracts::{AVIONICS_FEATURE_NAMES, MISSION_FEATURE_NAMES};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Contract { Avionics, Mission }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,6 @@ pub struct AttributionTree {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct Ontology {
     pub version: String,
     pub content_hash: u64,
@@ -43,8 +42,7 @@ pub struct Ontology {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
-struct InternalNode { // label/description/rules are consumed by bind/roll-up in Task 0B
+struct InternalNode {
     id: String,
     label: String,
     description: Option<String>,
@@ -318,6 +316,375 @@ impl Ontology {
     pub fn version(&self) -> &str { &self.version }
 
     pub fn content_hash(&self) -> u64 { self.content_hash }
+
+    /// Bind this ontology to one run's feature set.
+    ///
+    /// The active contracts are derived from the exact feature set (19
+    /// avionics names, or 19 + 16 mission names); any other set is an error.
+    /// Subtrees whose effective contract is inactive are dropped whole, and
+    /// the remaining leaf channels must cover the feature set exactly.
+    pub fn bind(&self, feature_names: &[String]) -> Result<BoundOntology, String> {
+        use std::collections::{BTreeSet, HashSet};
+
+        let avionics: BTreeSet<&str> = AVIONICS_FEATURE_NAMES.iter().copied().collect();
+        let all: BTreeSet<&str> = avionics
+            .iter()
+            .copied()
+            .chain(MISSION_FEATURE_NAMES.iter().copied())
+            .collect();
+        let names: BTreeSet<&str> = feature_names.iter().map(String::as_str).collect();
+
+        let active_contracts: BTreeSet<Contract> =
+            if feature_names.len() == 19 && names == avionics {
+                BTreeSet::from([Contract::Avionics])
+            } else if feature_names.len() == 35 && names == all {
+                BTreeSet::from([Contract::Avionics, Contract::Mission])
+            } else if feature_names.len() != 19 && feature_names.len() != 35 {
+                return Err(format!(
+                    "feature set has {} channels; expected 19 (avionics) or 35 (mission)",
+                    feature_names.len()
+                ));
+            } else {
+                let contract = if feature_names.len() == 19 { "avionics" } else { "mission" };
+                return Err(format!(
+                    "{}-channel feature set does not match the {contract} contract",
+                    feature_names.len()
+                ));
+            };
+
+        // Effective contract per node, identical to the parse-time rule:
+        // the root and its direct children use their own contract, deeper
+        // nodes inherit their parent's.
+        let n = self.nodes.len();
+        let root_idx = self
+            .nodes
+            .iter()
+            .position(|node| node.parent.is_none())
+            .ok_or("ontology has no root")?;
+        let mut effective = vec![Contract::Avionics; n];
+        effective[root_idx] = self.nodes[root_idx].contract;
+        let mut stack = vec![root_idx];
+        while let Some(i) = stack.pop() {
+            let eff = effective[i];
+            for &c in &self.nodes[i].children {
+                effective[c] = if i == root_idx { self.nodes[c].contract } else { eff };
+                stack.push(c);
+            }
+        }
+
+        // A node is active when its effective contract is active or any
+        // descendant is (keeps the active tree connected to the root); an
+        // inactive subtree is dropped whole. Post-order over the tree.
+        let mut active = vec![false; n];
+        let mut post_order = Vec::with_capacity(n);
+        let mut stack = vec![(root_idx, false)];
+        while let Some((i, processed)) = stack.pop() {
+            if processed {
+                post_order.push(i);
+                continue;
+            }
+            stack.push((i, true));
+            for &c in &self.nodes[i].children {
+                stack.push((c, false));
+            }
+        }
+        for &i in &post_order {
+            active[i] = active_contracts.contains(&effective[i])
+                || self.nodes[i].children.iter().any(|&c| active[c]);
+        }
+
+        // Compact the active nodes, preserving declaration order.
+        let mut remap: Vec<Option<usize>> = vec![None; n];
+        let mut nodes: Vec<BoundNode> = Vec::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            if active[i] {
+                remap[i] = Some(nodes.len());
+                nodes.push(BoundNode {
+                    id: node.id.clone(),
+                    label: node.label.clone(),
+                    description: node.description.clone(),
+                    rules: node.rules.clone(),
+                    parent: None,
+                    children: Vec::new(),
+                    channels: node.channels.clone(),
+                });
+            }
+        }
+        let root = remap[root_idx].ok_or("ontology root is inactive for this feature set")?;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if let Some(new_i) = remap[i] {
+                nodes[new_i].parent = node.parent.and_then(|p| remap[p]);
+                nodes[new_i].children = node.children.iter().filter_map(|&c| remap[c]).collect();
+            }
+        }
+
+        // Every active leaf channel must be a feature of this run, and every
+        // feature must be covered by exactly one active leaf channel.
+        let feature_set: HashSet<&str> = feature_names.iter().map(String::as_str).collect();
+        let mut channel_leaf = std::collections::BTreeMap::new();
+        let mut active_channels = 0usize;
+        for (i, node) in nodes.iter().enumerate() {
+            if node.channels.is_empty() {
+                continue;
+            }
+            for ch in &node.channels {
+                if !feature_set.contains(ch.as_str()) {
+                    return Err(format!(
+                        "channel `{ch}` in node `{}` is not in this run's features",
+                        node.id
+                    ));
+                }
+                channel_leaf.insert(ch.clone(), i);
+                active_channels += 1;
+            }
+        }
+        let mut uncovered: Vec<&str> = feature_names
+            .iter()
+            .filter(|name| !channel_leaf.contains_key(name.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !uncovered.is_empty() {
+            uncovered.sort_unstable();
+            return Err(format!(
+                "feature(s) not covered by ontology: {}",
+                uncovered.join(", ")
+            ));
+        }
+        if active_channels != feature_names.len() {
+            return Err(format!(
+                "ontology covers {active_channels} channels but the run has {} features",
+                feature_names.len()
+            ));
+        }
+
+        Ok(BoundOntology {
+            version: self.version.clone(),
+            content_hash: self.content_hash,
+            nodes,
+            root,
+            channel_leaf,
+            active_channels,
+        })
+    }
+}
+
+/// An [`Ontology`] bound to one run's feature set: the active subtree in
+/// declaration order plus the channel→leaf index used by attribution.
+/// Owning (no lifetime) so a UI can cache it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundOntology {
+    version: String,
+    content_hash: u64,
+    nodes: Vec<BoundNode>,
+    root: usize,
+    channel_leaf: std::collections::BTreeMap<String, usize>,
+    active_channels: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct BoundNode {
+    id: String,
+    label: String,
+    description: Option<String>,
+    rules: Vec<String>,
+    parent: Option<usize>,
+    children: Vec<usize>,
+    channels: Vec<String>,
+}
+
+/// Leaf roll-up: per-channel values plus the node's net/magnitude/present.
+struct LeafRollup {
+    channels: Vec<ChannelValue>,
+    net: f32,
+    magnitude: f32,
+    present: usize,
+}
+
+fn coverage_of(present: usize, total: usize) -> Coverage {
+    if present == total {
+        Coverage::Complete
+    } else {
+        Coverage::Partial { present, total }
+    }
+}
+
+impl BoundOntology {
+    pub fn version(&self) -> &str { &self.version }
+
+    pub fn content_hash(&self) -> u64 { self.content_hash }
+
+    /// Number of active leaf channels bound to this run.
+    pub fn channel_count(&self) -> usize { self.active_channels }
+
+    /// Active channel names in declaration order.
+    pub fn channel_names(&self) -> Vec<&str> {
+        let mut names = Vec::with_capacity(self.active_channels);
+        for node in &self.nodes {
+            names.extend(node.channels.iter().map(String::as_str));
+        }
+        names
+    }
+
+    /// `"Label / ... / channel"` from the root's child down to the channel;
+    /// the root label is never included. `None` for an unbound channel.
+    pub fn concept_path(&self, channel: &str) -> Option<String> {
+        let mut idx = *self.channel_leaf.get(channel)?;
+        let mut labels: Vec<&str> = Vec::new();
+        while idx != self.root {
+            labels.push(self.nodes[idx].label.as_str());
+            idx = self.nodes[idx].parent?;
+        }
+        labels.reverse();
+        labels.push(channel);
+        Some(labels.join(" / "))
+    }
+
+    /// Roll one observation step up the tree. Names absent from
+    /// `channel_leaf` land in `unmapped` (sorted map order) and are not
+    /// folded into any node.
+    pub fn attribute(&self, values: &std::collections::BTreeMap<String, f32>) -> AttributionTree {
+        let roll = |node: &BoundNode| -> LeafRollup {
+            let mut net = 0.0f32;
+            let mut magnitude = 0.0f32;
+            let mut present = 0usize;
+            let mut channels = Vec::new();
+            for ch in &node.channels {
+                if let Some(&v) = values.get(ch) {
+                    channels.push(ChannelValue { name: ch.clone(), value: v });
+                    net += v;
+                    magnitude += v.abs();
+                    present += 1;
+                }
+            }
+            LeafRollup { channels, net, magnitude, present }
+        };
+        let (root, _, _) = self.build(self.root, &roll);
+        let unmapped = values
+            .iter()
+            .filter(|(k, _)| !self.channel_leaf.contains_key(*k))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        let coverage = root.coverage;
+        AttributionTree { root, unmapped, coverage }
+    }
+
+    /// Roll a series of steps up the tree. Leaf `channels` hold the net per
+    /// channel across steps; node magnitude is the sum of absolute per-step
+    /// values. Unmapped names are summed across steps, deduplicated by name.
+    pub fn attribute_series(
+        &self,
+        steps: &[std::collections::BTreeMap<String, f32>],
+    ) -> AttributionTree {
+        let roll = |node: &BoundNode| -> LeafRollup {
+            let mut net = 0.0f32;
+            let mut magnitude = 0.0f32;
+            let mut present = 0usize;
+            let mut channels = Vec::new();
+            for ch in &node.channels {
+                let mut channel_net = 0.0f32;
+                let mut channel_magnitude = 0.0f32;
+                let mut seen = false;
+                for step in steps {
+                    if let Some(&v) = step.get(ch) {
+                        channel_net += v;
+                        channel_magnitude += v.abs();
+                        seen = true;
+                    }
+                }
+                if seen {
+                    channels.push(ChannelValue { name: ch.clone(), value: channel_net });
+                    net += channel_net;
+                    magnitude += channel_magnitude;
+                    present += 1;
+                }
+            }
+            LeafRollup { channels, net, magnitude, present }
+        };
+        let (root, _, _) = self.build(self.root, &roll);
+        let mut unmapped: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+        for step in steps {
+            for (k, v) in step {
+                if !self.channel_leaf.contains_key(k) {
+                    *unmapped.entry(k.clone()).or_insert(0.0) += v;
+                }
+            }
+        }
+        let unmapped: Vec<(String, f32)> = unmapped.into_iter().collect();
+        let coverage = root.coverage;
+        AttributionTree { root, unmapped, coverage }
+    }
+
+    /// Recursive roll-up; returns the node value plus (present, total)
+    /// channel coverage aggregated over descendant leaves.
+    fn build(
+        &self,
+        idx: usize,
+        roll_leaf: &dyn Fn(&BoundNode) -> LeafRollup,
+    ) -> (NodeValue, usize, usize) {
+        let node = &self.nodes[idx];
+        if !node.channels.is_empty() {
+            let r = roll_leaf(node);
+            let total = node.channels.len();
+            let coverage = coverage_of(r.present, total);
+            (
+                NodeValue {
+                    id: node.id.clone(),
+                    label: node.label.clone(),
+                    description: node.description.clone(),
+                    rules: node.rules.clone(),
+                    net: r.net,
+                    magnitude: r.magnitude,
+                    coverage,
+                    children: Vec::new(),
+                    channels: r.channels,
+                },
+                r.present,
+                total,
+            )
+        } else {
+            let mut net = 0.0f32;
+            let mut magnitude = 0.0f32;
+            let mut present = 0usize;
+            let mut total = 0usize;
+            let mut children = Vec::with_capacity(node.children.len());
+            for &c in &node.children {
+                let (child, p, t) = self.build(c, roll_leaf);
+                net += child.net;
+                magnitude += child.magnitude;
+                present += p;
+                total += t;
+                children.push(child);
+            }
+            let coverage = coverage_of(present, total);
+            (
+                NodeValue {
+                    id: node.id.clone(),
+                    label: node.label.clone(),
+                    description: node.description.clone(),
+                    rules: node.rules.clone(),
+                    net,
+                    magnitude,
+                    coverage,
+                    children,
+                    channels: Vec::new(),
+                },
+                present,
+                total,
+            )
+        }
+    }
+}
+
+/// Rank a node's children by magnitude descending, then id ascending.
+pub fn ranked_concepts(node: &NodeValue, n: usize) -> Vec<&NodeValue> {
+    let mut ranked: Vec<&NodeValue> = node.children.iter().collect();
+    ranked.sort_by(|a, b| {
+        b.magnitude
+            .total_cmp(&a.magnitude)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    ranked.truncate(n);
+    ranked
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -482,5 +849,135 @@ label = "Mission"
 parent = "v"
 contract = "mission""#;
         assert!(Ontology::parse_str(src).unwrap_err().contains("conflicts with parent"));
+    }
+
+    #[test]
+    fn binds_19_and_35_and_drops_the_mission_subtree_for_avionics() {
+        let ont = Ontology::embedded().unwrap();
+        let av = ont.bind(&crate::contracts::feature_names_for(19)).unwrap();
+        assert_eq!(av.channel_count(), 19);
+        assert!(av.concept_path("pickup_distance").is_none());
+
+        let mission = ont.bind(&crate::contracts::feature_names_for(35)).unwrap();
+        assert_eq!(mission.channel_count(), 35);
+        assert_eq!(
+            mission.concept_path("pickup_distance").as_deref(),
+            Some("Mission / Pickup guidance / pickup_distance")
+        );
+    }
+
+    #[test]
+    fn bind_rejects_an_unknown_width_and_missing_coverage() {
+        let ont = Ontology::embedded().unwrap();
+        let err = ont.bind(&crate::contracts::feature_names_for(7)).unwrap_err();
+        assert!(err.contains("7 channels"), "{err}");
+
+        let partial = r#"
+version = "test.v1"
+[[node]]
+id = "root"
+label = "Root"
+[[node]]
+id = "only"
+label = "Only"
+parent = "root"
+channels = ["gyro_p"]
+"#;
+        let err = Ontology::parse_str(partial)
+            .unwrap()
+            .bind(&crate::contracts::feature_names_for(19))
+            .unwrap_err();
+        assert!(err.contains("not covered"), "{err}");
+        assert!(err.contains("gyro_q"), "{err}");
+    }
+
+    #[test]
+    fn rolls_up_net_and_magnitude_and_preserves_cancellation() {
+        let ont = Ontology::embedded().unwrap();
+        let bound = ont.bind(&crate::contracts::feature_names_for(19)).unwrap();
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("gyro_p".to_string(), 0.5f32);
+        values.insert("gyro_q".to_string(), -0.2f32);
+        values.insert("sim_time".to_string(), 0.1f32);
+
+        let tree = bound.attribute(&values);
+        let vehicle = tree.root.children.iter().find(|n| n.id == "vehicle").unwrap();
+        assert!((vehicle.net - 0.3).abs() < 1e-6);
+        assert!((vehicle.magnitude - 0.7).abs() < 1e-6);
+        assert!((tree.root.net - 0.4).abs() < 1e-6);
+        assert!((tree.root.magnitude - 0.8).abs() < 1e-6);
+
+        values.insert("gyro_p".to_string(), 0.2f32);
+        values.insert("gyro_q".to_string(), -0.2f32);
+        let cancelling = bound.attribute(&values);
+        let rates = cancelling
+            .root
+            .children
+            .iter()
+            .find(|n| n.id == "vehicle")
+            .unwrap()
+            .children
+            .iter()
+            .find(|n| n.id == "vehicle.rates")
+            .unwrap();
+        assert!(rates.net.abs() < 1e-6);
+        assert!((rates.magnitude - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reports_partial_coverage_and_unmapped_names() {
+        let bound = Ontology::embedded()
+            .unwrap()
+            .bind(&crate::contracts::feature_names_for(19))
+            .unwrap();
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("gyro_p".to_string(), 0.5f32);
+        values.insert("not_mapped".to_string(), 0.3f32);
+
+        let tree = bound.attribute(&values);
+        assert_eq!(tree.coverage, Coverage::Partial { present: 1, total: 19 });
+        assert_eq!(tree.unmapped, vec![("not_mapped".to_string(), 0.3)]);
+        assert_eq!(tree.root.magnitude, 0.5);
+    }
+
+    #[test]
+    fn attribute_series_sums_net_and_magnitude_per_step() {
+        let bound = Ontology::embedded()
+            .unwrap()
+            .bind(&crate::contracts::feature_names_for(19))
+            .unwrap();
+        let step = |v: f32| {
+            let mut m = std::collections::BTreeMap::new();
+            m.insert("gyro_p".to_string(), v);
+            m
+        };
+        let tree = bound.attribute_series(&[step(1.0), step(-1.0)]);
+        assert!(tree.root.net.abs() < 1e-6);
+        assert!((tree.root.magnitude - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn concept_paths_and_ranking_are_deterministic() {
+        let bound = Ontology::embedded()
+            .unwrap()
+            .bind(&crate::contracts::feature_names_for(19))
+            .unwrap();
+        assert_eq!(
+            bound.concept_path("gyro_q").as_deref(),
+            Some("Vehicle state / Attitude & rates / gyro_q")
+        );
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("gyro_p".to_string(), 0.1f32);
+        values.insert("sim_time".to_string(), 0.9f32);
+        let tree = bound.attribute(&values);
+        let ranked = ranked_concepts(&tree.root, 2);
+        assert_eq!(ranked[0].id, "context");
+        assert_eq!(ranked[1].id, "vehicle");
+    }
+
+    #[test]
+    fn fnv1a_64_matches_known_vectors() {
+        assert_eq!(fnv1a_64(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a_64(b"a"), 0xaf63_dc4c_8601_ec8c);
     }
 }
