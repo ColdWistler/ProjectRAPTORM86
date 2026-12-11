@@ -65,6 +65,7 @@ pub mod learned_gate;
 pub mod mission_env;
 pub mod net;
 pub mod normalize;
+pub mod ontology;
 pub mod policy;
 pub mod ppo;
 pub mod sac;

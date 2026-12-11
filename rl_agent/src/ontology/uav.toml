@@ -1,0 +1,90 @@
+# Versioned UAV observation ontology. One leaf owns each active channel.
+version = "uav.ontology.v1"
+
+[[node]]
+id = "policy_input"
+label = "Policy input"
+channels = []
+
+[[node]]
+id = "vehicle"
+label = "Vehicle state"
+parent = "policy_input"
+channels = []
+
+[[node]]
+id = "vehicle.rates"
+label = "Attitude & rates"
+description = "Body-axis angular rates and linear acceleration"
+parent = "vehicle"
+channels = ["gyro_p", "gyro_q", "gyro_r", "accel_x", "accel_y", "accel_z"]
+rules = ["bank-near-terrain"]
+
+[[node]]
+id = "vehicle.air_data"
+label = "Air data"
+description = "Barometric altitude and indicated airspeed"
+parent = "vehicle"
+channels = ["baro_altitude", "airspeed_indicated"]
+rules = ["stall-margin"]
+
+[[node]]
+id = "vehicle.position"
+label = "Position & GPS"
+parent = "vehicle"
+channels = ["gps_north", "gps_east", "gps_altitude", "gps_fix_quality"]
+
+[[node]]
+id = "vehicle.power"
+label = "Power & propulsion"
+parent = "vehicle"
+channels = ["battery_voltage", "battery_capacity_pct", "actual_esc_output"]
+
+[[node]]
+id = "vehicle.actuation"
+label = "Control surfaces"
+parent = "vehicle"
+channels = ["actual_elevator_deg", "actual_aileron_deg", "actual_rudder_deg"]
+
+[[node]]
+id = "context"
+label = "Context"
+parent = "policy_input"
+channels = ["sim_time"]
+
+[[node]]
+id = "mission"
+label = "Mission"
+parent = "policy_input"
+contract = "mission"
+channels = []
+
+[[node]]
+id = "mission.pickup"
+label = "Pickup guidance"
+parent = "mission"
+channels = ["pickup_distance", "pickup_bearing_sin", "pickup_bearing_cos", "pickup_altitude_error"]
+
+[[node]]
+id = "mission.return"
+label = "Return guidance"
+parent = "mission"
+channels = ["home_distance", "home_bearing_sin", "home_bearing_cos"]
+
+[[node]]
+id = "mission.capture"
+label = "Capture guidance"
+parent = "mission"
+channels = ["capture_dwell", "horizontal_offset", "vertical_offset"]
+
+[[node]]
+id = "mission.guidance_errors"
+label = "Guidance errors"
+parent = "mission"
+channels = ["bearing_rate", "climb_rate", "speed_target_error"]
+
+[[node]]
+id = "mission.state"
+label = "Mission state"
+parent = "mission"
+channels = ["phase", "speed_margin", "time_remaining"]
