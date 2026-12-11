@@ -52,6 +52,14 @@ pub struct ExplainTab {
     counterfactual_patches: Vec<(usize, f64)>,
     /// Counterfactual result cache.
     counterfactual_result: Option<Vec<f32>>,
+    /// Ontology file path; `"embedded"` (or empty) selects the built-in one.
+    ontology_path: String,
+    /// Last ontology binding failure, shown in the header.
+    ontology_error: Option<String>,
+    /// Ontology bound to the current run's feature set.
+    bound_ontology: Option<rl_agent::ontology::BoundOntology>,
+    /// `(ontology_path, feature_names)` the current binding was computed for.
+    bound_key: Option<(String, Vec<String>)>,
 }
 
 /// Result of a heatmap computation, passed from the worker thread.
@@ -100,11 +108,16 @@ impl ExplainTab {
             heatmap_data: None,
             counterfactual_patches: Vec::new(),
             counterfactual_result: None,
+            ontology_path: "embedded".into(),
+            ontology_error: None,
+            bound_ontology: None,
+            bound_key: None,
         }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         self.sync_selection(run);
+        self.sync_ontology(run);
         self.render_header(ui, run);
         ui.separator();
         self.render_quick_rationale(ui, run);
@@ -135,6 +148,44 @@ impl ExplainTab {
         }
     }
 
+    /// Bind the ontology to the current run's feature set, once per
+    /// `(ontology_path, names)` pair.
+    ///
+    /// No run clears everything; empty names keep the flat channel list and
+    /// say why; a binding failure stores the message and clears the tree —
+    /// the UI never falls back to a guessed tree.
+    fn sync_ontology(&mut self, run: Option<&RunModel>) {
+        let Some(run) = run else {
+            self.bound_ontology = None;
+            self.bound_key = None;
+            self.ontology_error = None;
+            return;
+        };
+        let names = feature_names_for_run(run, &self.checkpoint_dir);
+        if names.is_empty() {
+            self.bound_ontology = None;
+            self.bound_key = None;
+            self.ontology_error =
+                Some("no feature names in this run; showing flat channels".to_string());
+            return;
+        }
+        let key = (self.ontology_path.clone(), names.clone());
+        if self.bound_key.as_ref() == Some(&key) {
+            return;
+        }
+        match bind_ontology_for_path(&self.ontology_path, &names) {
+            Ok(bound) => {
+                self.bound_ontology = Some(bound);
+                self.ontology_error = None;
+            }
+            Err(e) => {
+                self.bound_ontology = None;
+                self.ontology_error = Some(e);
+            }
+        }
+        self.bound_key = Some(key);
+    }
+
     fn render_header(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         ui.horizontal_wrapped(|ui| {
             let label = run
@@ -150,6 +201,10 @@ impl ExplainTab {
             if resp.changed() {
                 self.checkpoint_dir_edited = true;
             }
+            ui.separator();
+
+            ui.label("Ontology:");
+            ui.text_edit_singleline(&mut self.ontology_path);
             ui.separator();
 
             if let Some(run) = run {
@@ -254,6 +309,16 @@ impl ExplainTab {
                 ui.label(status);
             }
         });
+
+        if let Some(bound) = &self.bound_ontology {
+            ui.label(format!(
+                "Ontology bound: {} ({} channels)",
+                bound.version(),
+                bound.channel_count()
+            ));
+        } else if let Some(err) = &self.ontology_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, format!("Ontology: {err}"));
+        }
     }
 
     fn render_quick_rationale(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
@@ -265,10 +330,15 @@ impl ExplainTab {
                 ui.label("Select an iteration with a decision trace to see top features.");
                 return;
             };
+            // The trace's top-k is PARTIAL and JOINT: it ranks the taken
+            // action's log-prob summed over all dims, so only the top-k
+            // channels appear. IG below is the COMPLETE per-dim attribution;
+            // the two are never rendered as each other.
+            ui.label("top-k trace, taken action (all dims) — partial");
             let names = run
-                .and_then(|r| r.manifest.as_ref())
-                .and_then(|m| m.feature_names.clone())
+                .map(|r| feature_names_for_run(r, &self.checkpoint_dir))
                 .unwrap_or_default();
+            let bound = self.bound_ontology.as_ref();
             let n = trace
                 .sample_steps
                 .len()
@@ -277,8 +347,27 @@ impl ExplainTab {
             for i in 0..n {
                 let step = trace.sample_steps.get(i).copied().unwrap_or_default();
                 ui.label(format!("Step {step}"));
-                for label in top_driver_labels(trace, &names, i) {
-                    ui.label(format!("  {label}"));
+                if let (Some(bound), Some(rows)) = (bound, trace.topk_features.get(i)) {
+                    let tree = ontology_view::sample_tree(bound, &names, rows);
+                    for line in ontology_view::ranked_concept_lines(&tree, 3) {
+                        ui.label(format!("  concept: {line}"));
+                    }
+                }
+                let labels = top_driver_labels(trace, &names, i);
+                for (k, label) in labels.iter().enumerate() {
+                    // With an ontology bound, annotate each raw driver with
+                    // its concept path; without one, render exactly the flat
+                    // list.
+                    let path = match bound {
+                        Some(b) => trace
+                            .topk_features
+                            .get(i)
+                            .and_then(|rows| rows.get(k))
+                            .map(|(idx, _)| format!("  [{}]", ontology_view::driver_path(b, &names, *idx)))
+                            .unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    ui.label(format!("  {label}{path}"));
                 }
                 if let Some(&h) = trace.entropy_per_step.get(i) {
                     ui.label(format!("  entropy {h:.2}"));
@@ -851,6 +940,45 @@ impl ExplainTab {
     }
 }
 
+/// Feature names for a run: a non-empty manifest list wins; otherwise the
+/// checkpoint's `net.json` gives the observation width for the checked
+/// contract names; otherwise empty. Never invents generic `f0..` names here.
+pub fn feature_names_for_run(run: &RunModel, checkpoint_dir: &str) -> Vec<String> {
+    if let Some(names) = run
+        .manifest
+        .as_ref()
+        .and_then(|m| m.feature_names.as_ref())
+        .filter(|names| !names.is_empty())
+    {
+        return names.clone();
+    }
+    let net_json = std::path::Path::new(checkpoint_dir).join("net.json");
+    let Ok(text) = std::fs::read_to_string(net_json) else {
+        return Vec::new();
+    };
+    let Ok(cfg) = serde_json::from_str::<rl_agent::net::NetConfig>(&text) else {
+        return Vec::new();
+    };
+    rl_agent::contracts::feature_names_for_checked(cfg.obs_dim).unwrap_or_default()
+}
+
+/// Bind an ontology to a feature set. Empty or `"embedded"` selects the
+/// built-in ontology; anything else is loaded from that file, and load errors
+/// carry the path so the UI can show which file failed.
+pub fn bind_ontology_for_path(
+    path: &str,
+    feature_names: &[String],
+) -> Result<rl_agent::ontology::BoundOntology, String> {
+    let trimmed = path.trim();
+    let ontology = if trimmed.is_empty() || trimmed == "embedded" {
+        rl_agent::ontology::Ontology::embedded()?
+    } else {
+        let p = std::path::Path::new(trimmed);
+        rl_agent::ontology::Ontology::load(p).map_err(|e| format!("{}: {e}", p.display()))?
+    };
+    ontology.bind(feature_names)
+}
+
 /// Signed attribution labels for one trace sample, in stored order.
 ///
 /// Out-of-range feature indices are named `f<idx>` rather than dropped: the
@@ -1030,6 +1158,41 @@ mod tests {
     }
 
     #[test]
+    fn feature_names_prefer_the_manifest_then_the_checkpoint() {
+        let dir = std::env::temp_dir().join(format!("onto_names_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut run = crate::model::RunModel::new(dir.clone());
+        run.manifest = Some(crate::model::RunManifest {
+            feature_names: Some(vec!["manifest_name".into()]),
+            ..Default::default()
+        });
+        assert_eq!(feature_names_for_run(&run, dir.to_str().unwrap()), vec!["manifest_name"]);
+
+        run.manifest = Some(crate::model::RunManifest::default());
+        let cfg = rl_agent::net::NetConfig {
+            obs_dim: 19,
+            hidden: 8,
+            action_dim: 4,
+            log_std_init: -0.5,
+        };
+        std::fs::write(dir.join("net.json"), serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(feature_names_for_run(&run, dir.to_str().unwrap()).len(), 19);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bind_ontology_for_path_uses_embedded_default_and_reports_bad_paths() {
+        let names = rl_agent::contracts::feature_names_for(35);
+        let bound = bind_ontology_for_path("embedded", &names).unwrap();
+        assert_eq!(bound.channel_count(), 35);
+        let err = bind_ontology_for_path("/definitely/not/here.toml", &names).unwrap_err();
+        assert!(err.contains("not/here.toml"), "{err}");
+    }
+
+    #[test]
     fn export_writes_markdown_and_html() {
         let dir = std::env::temp_dir().join(format!("explain_export_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1054,3 +1217,4 @@ mod tests {
 
 pub mod export;
 pub mod narrative;
+pub mod ontology_view;
