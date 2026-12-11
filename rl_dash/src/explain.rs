@@ -60,6 +60,9 @@ pub struct ExplainTab {
     bound_ontology: Option<rl_agent::ontology::BoundOntology>,
     /// `(ontology_path, feature_names)` the current binding was computed for.
     bound_key: Option<(String, Vec<String>)>,
+    /// Selected heatmap cell `(row, action dim)`; cleared on a new
+    /// computation, when the episode changes, and on a fresh result.
+    selected_cell: Option<(usize, usize)>,
 }
 
 /// Result of a heatmap computation, passed from the worker thread.
@@ -70,6 +73,14 @@ enum HeatmapMsg {
     Ok {
         /// One row per observation, one summed IG cell per action dimension.
         data: Vec<Vec<f32>>,
+        /// Full per-channel IG attribution, `[step][dim][channel]`.
+        full: Vec<Vec<Vec<f32>>>,
+        /// Channel names, the order of `full`'s last axis.
+        feature_names: Vec<String>,
+        /// Episode the attribution was computed for.
+        episode: u32,
+        /// IG integration steps used.
+        ig_steps: usize,
         /// Action-dimension labels, index-aligned with each row.
         action_labels: Vec<String>,
         /// Episode step of each row, so the grid can label them.
@@ -78,13 +89,20 @@ enum HeatmapMsg {
     Err(String),
 }
 
-/// Heatmap data for rendering: one summed-IG cell per (step, action dim).
-struct HeatmapData {
-    data: Vec<Vec<f32>>,
+/// Heatmap data for rendering: one summed-IG cell per (step, action dim),
+/// plus the full per-channel vectors the summed cells were collapsed from.
+pub(crate) struct HeatmapData {
+    pub(crate) data: Vec<Vec<f32>>,
+    /// `[step][dim][channel]` full IG attributions.
+    pub(crate) full: Vec<Vec<Vec<f32>>>,
+    /// Channel order of `full`'s last axis.
+    pub(crate) feature_names: Vec<String>,
+    pub(crate) episode: u32,
+    pub(crate) ig_steps: usize,
     /// Column labels, index-aligned with each row.
-    action_labels: Vec<String>,
+    pub(crate) action_labels: Vec<String>,
     /// Row labels, index-aligned with `data`.
-    row_steps: Vec<u32>,
+    pub(crate) row_steps: Vec<u32>,
 }
 
 impl ExplainTab {
@@ -112,6 +130,7 @@ impl ExplainTab {
             ontology_error: None,
             bound_ontology: None,
             bound_key: None,
+            selected_cell: None,
         }
     }
 
@@ -245,6 +264,7 @@ impl ExplainTab {
 
                 let episodes = episodes_of(run).unwrap_or_default();
                 if !episodes.is_empty() {
+                    let episode_before = self.selected_episode;
                     egui::ComboBox::from_id_salt("explain_episode")
                         .selected_text(format!("Episode {}", self.selected_episode.unwrap_or(0)))
                         .show_ui(ui, |ui| {
@@ -256,6 +276,11 @@ impl ExplainTab {
                                 );
                             }
                         });
+                    // A different episode invalidates the selected cell: it
+                    // pointed into the old episode's grid.
+                    if self.selected_episode != episode_before {
+                        self.selected_cell = None;
+                    }
                     ui.separator();
                 }
             }
@@ -398,6 +423,13 @@ impl ExplainTab {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);
             }
             if let Some(h) = &self.heatmap_data {
+                // Name the episode the grid belongs to; a stale grid after
+                // an episode switch is visible instead of silent.
+                ui.label(format!(
+                    "Heatmap for episode {} ({} steps).",
+                    h.episode,
+                    h.row_steps.len()
+                ));
                 // One cell per (episode step, action dim): the summed IG
                 // attribution of that step for that action.
                 let max = h
@@ -406,6 +438,8 @@ impl ExplainTab {
                     .flatten()
                     .fold(0.0f32, |a, &b| a.max(b.abs()))
                     .max(1e-6);
+                let bound = self.bound_ontology.as_ref();
+                let action_dim = self.action_dim;
                 egui::Grid::new("attribution_heatmap").show(ui, |ui| {
                     // Column header: the action dimension each cell is for.
                     ui.label("step");
@@ -422,20 +456,71 @@ impl ExplainTab {
                             .get(i)
                             .map(|s| s.to_string())
                             .unwrap_or_else(|| format!("{i}"));
-                        ui.label(egui::RichText::new(step).small().weak());
-                        for &v in row.iter() {
+                        ui.label(egui::RichText::new(&step).small().weak());
+                        for (d, &v) in row.iter().enumerate() {
                             let t = (v / max).clamp(-1.0, 1.0);
                             let color = if t >= 0.0 {
                                 egui::Color32::from_rgb(40, (40.0 + 180.0 * t) as u8, 40)
                             } else {
                                 egui::Color32::from_rgb((40.0 + 180.0 * -t) as u8, 40, 40)
                             };
-                            let (_, rect) = ui.allocate_space(egui::vec2(36.0, 16.0));
+                            let (rect, resp) =
+                                ui.allocate_exact_size(egui::vec2(36.0, 16.0), egui::Sense::click());
                             ui.painter().rect_filled(rect, 2.0, color);
+                            if self.selected_cell == Some((i, d)) {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    2.0,
+                                    egui::Stroke::new(2.0, egui::Color32::WHITE),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if resp.clicked() {
+                                self.selected_cell = Some((i, d));
+                            }
+                            // The tooltip reads only stored values: the cell's
+                            // own sum, and the concept roll-up of the full
+                            // per-channel vector when an ontology is bound.
+                            resp.on_hover_ui(|ui| {
+                                let action = h
+                                    .action_labels
+                                    .get(d)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("dim {d}"));
+                                ui.label(format!("step {step}, {action}: {v:+.3}"));
+                                if let Some(bound) = bound {
+                                    if let Some(tree) = ontology_view::card_tree(h, i, d, bound) {
+                                        ui.label(format!(
+                                            "concepts  net {:+.2}  magnitude {:.2}",
+                                            tree.root.net, tree.root.magnitude
+                                        ));
+                                    }
+                                }
+                            });
                         }
                         ui.end_row();
                     }
                 });
+                // Episode-level concept summary for the selected action dim.
+                // IG here is COMPLETE per action dimension (unlike the
+                // partial, joint trace top-k above), so the line says so.
+                if let Some(bound) = bound {
+                    if let Some(tree) = ontology_view::episode_summary(h, action_dim, bound) {
+                        let action = h
+                            .action_labels
+                            .get(action_dim)
+                            .cloned()
+                            .unwrap_or_else(|| format!("dim {action_dim}"));
+                        ui.label(format!(
+                            "integrated gradients, {} steps, episode-mean baseline — {action} command, {}",
+                            h.ig_steps,
+                            tree.coverage.label()
+                        ));
+                        for line in ontology_view::concept_summary_lines(&tree, 5) {
+                            ui.label(format!("  {line}"));
+                        }
+                    }
+                }
             } else if self.computing_heatmap {
                 ui.spinner();
                 ui.label("Computing attribution…");
@@ -604,6 +689,7 @@ impl ExplainTab {
         let obs: Vec<Vec<f32>> = records.iter().map(|r| r.values.clone()).collect();
         self.heatmap_error = None;
         self.heatmap_data = None;
+        self.selected_cell = None;
         // The counterfactual works on one observation, so the first record of
         // the episode is the natural base.
         self.counterfactual_base = obs.first().cloned();
@@ -616,6 +702,7 @@ impl ExplainTab {
             baseline,
             row_steps,
             self.ig_steps,
+            episode,
         );
     }
 
@@ -633,6 +720,7 @@ impl ExplainTab {
         baseline: Vec<f32>,
         row_steps: Vec<u32>,
         steps: usize,
+        episode: u32,
     ) {
         let (tx, rx) = mpsc::channel();
         self.heatmap_rx = Some(rx);
@@ -661,7 +749,9 @@ impl ExplainTab {
                     .take(action_dim)
                     .map(|s| s.to_string())
                     .collect();
+                let feature_names = engine.feature_names.clone();
                 let mut data = Vec::with_capacity(obs.len());
+                let mut full = Vec::with_capacity(obs.len());
                 for o in &obs {
                     if o.len() != engine.obs_dim {
                         return Err(format!(
@@ -671,16 +761,26 @@ impl ExplainTab {
                         ));
                     }
                     let mut row = Vec::with_capacity(action_dim);
+                    // The full per-channel vector is retained alongside its
+                    // per-dim sum, so concept roll-ups never lose information
+                    // the grid collapsed away.
+                    let mut row_full = Vec::with_capacity(action_dim);
                     for d in 0..action_dim {
                         let attr = engine
                             .normalized_ig(o, d, steps, &baseline)
                             .map_err(|e| e.to_string())?;
-                        row.push(attr.into_iter().sum::<f32>());
+                        row.push(attr.iter().sum::<f32>());
+                        row_full.push(attr);
                     }
                     data.push(row);
+                    full.push(row_full);
                 }
                 Ok(HeatmapMsg::Ok {
                     data,
+                    full,
+                    feature_names,
+                    episode,
+                    ig_steps: steps,
                     action_labels,
                     row_steps,
                 })
@@ -699,17 +799,27 @@ impl ExplainTab {
         match rx.try_recv() {
             Ok(HeatmapMsg::Ok {
                 data,
+                full,
+                feature_names,
+                episode,
+                ig_steps,
                 action_labels,
                 row_steps,
             }) => {
                 self.heatmap_data = Some(HeatmapData {
                     data,
+                    full,
+                    feature_names,
+                    episode,
+                    ig_steps,
                     action_labels,
                     row_steps,
                 });
                 self.heatmap_error = None;
                 self.computing_heatmap = false;
                 self.heatmap_rx = None;
+                // The fresh grid has no selection yet.
+                self.selected_cell = None;
             }
             Ok(HeatmapMsg::Err(e)) => {
                 self.heatmap_error = Some(e);
@@ -1055,7 +1165,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut tab = ExplainTab::new();
-        tab.spawn_heatmap_job(dir.clone(), vec![vec![0.0; 19]], vec![0.0; 19], vec![0], 4);
+        tab.spawn_heatmap_job(dir.clone(), vec![vec![0.0; 19]], vec![0.0; 19], vec![0], 4, 0);
         assert!(tab.computing_heatmap);
 
         let start = std::time::Instant::now();
@@ -1075,18 +1185,26 @@ mod tests {
         let mut tab = ExplainTab::new();
         tab.computing_heatmap = true;
         tab.heatmap_rx = Some(rx);
+        let full = vec![vec![vec![0.1, 0.2, 0.3, 0.4]; 4]; 19];
         tx.send(HeatmapMsg::Ok {
             data: vec![vec![0.1; 4]; 19],
+            full: full.clone(),
+            feature_names: vec!["a".into(), "b".into(), "c".into(), "d".into()],
+            episode: 7,
+            ig_steps: 20,
             action_labels: ACTION_LABELS.iter().map(|s| s.to_string()).collect(),
             row_steps: (0..19u32).collect(),
         })
         .unwrap();
         tab.poll_results();
         assert!(!tab.computing_heatmap);
-        let heatmap = tab.heatmap_data.as_ref().expect("heatmap stored");
-        assert_eq!(heatmap.action_labels[1], "Pitch");
-        assert_eq!(heatmap.row_steps[3], 3);
-        assert_eq!(heatmap.data.len(), 19, "one row per observation");
+        let h = tab.heatmap_data.as_ref().expect("heatmap stored");
+        assert_eq!(h.episode, 7);
+        assert_eq!(h.ig_steps, 20);
+        assert_eq!(h.full, full);
+        assert_eq!(h.action_labels[1], "Pitch");
+        assert_eq!(h.row_steps[3], 3);
+        assert_eq!(h.data.len(), 19, "one row per observation");
     }
 
     #[test]
@@ -1212,6 +1330,36 @@ mod tests {
         assert!(std::fs::read_to_string(md).unwrap().contains("# Episode 1"));
         assert!(std::fs::read_to_string(html).unwrap().contains("<html>"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Shared builders for tests in sibling modules (`ontology_view`, ...).
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::HeatmapData;
+
+    /// Two rows x two dims x `names.len()` channels: `full[0][0] = 1.0`,
+    /// `full[1][0] = 3.0`, `full[0][1] = 2.0`, `full[1][1] = 4.0`, each value
+    /// repeated across every channel; `data` holds the per-row per-dim sums.
+    pub(crate) fn heatmap(names: Vec<String>) -> HeatmapData {
+        let ch = names.len();
+        let full: Vec<Vec<Vec<f32>>> = vec![
+            vec![vec![1.0; ch], vec![2.0; ch]],
+            vec![vec![3.0; ch], vec![4.0; ch]],
+        ];
+        let data: Vec<Vec<f32>> = full
+            .iter()
+            .map(|row| row.iter().map(|dim| dim.iter().sum::<f32>()).collect())
+            .collect();
+        HeatmapData {
+            data,
+            full,
+            feature_names: names,
+            episode: 1,
+            ig_steps: 20,
+            action_labels: vec!["Roll".into(), "Pitch".into()],
+            row_steps: vec![10, 11],
+        }
     }
 }
 
