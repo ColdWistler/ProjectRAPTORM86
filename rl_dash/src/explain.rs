@@ -2269,21 +2269,23 @@ pub fn concept_trend(
                 continue;
             }
 
-            let num_samples = trace.sample_steps.len() as f32;
+            // Trace arrays are parallel by contract; use the shorter one so a
+            // truncated trace still divides by the samples actually summed.
+            let num_samples = trace.sample_steps.len().min(trace.topk_features.len());
+            if num_samples == 0 {
+                continue;
+            }
             let mut magnitude_sum = 0.0f32;
 
-            for sample_idx in 0..trace.sample_steps.len() {
-                if sample_idx >= trace.topk_features.len() {
-                    break;
-                }
-                let tree = ontology_view::sample_tree(bound, feature_names, &trace.topk_features[sample_idx]);
+            for sample in trace.topk_features.iter().take(num_samples) {
+                let tree = ontology_view::sample_tree(bound, feature_names, sample);
 
                 if let Some(child) = tree.root.children.iter().find(|c| c.label == *label) {
                     magnitude_sum += child.magnitude;
                 }
             }
 
-            let mean_magnitude = magnitude_sum / num_samples;
+            let mean_magnitude = magnitude_sum / num_samples as f32;
             points.push([record.iteration as f64, mean_magnitude as f64]);
         }
 
