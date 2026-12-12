@@ -4,7 +4,7 @@
 use crate::flight::obs;
 use crate::flight::reader::{self, EpisodeMeta};
 use crate::flight::wire::Sample;
-use crate::model::RunModel;
+use crate::model::{RunModel, MetricsRecord};
 use eframe::egui;
 use egui_plot::{Line, Plot, PlotPoints};
 use std::sync::mpsc;
@@ -426,6 +426,29 @@ impl ExplainTab {
                 }
             }
         });
+
+        // Concept reliance trend panel
+        if let Some(run) = run {
+            if let Some(bound) = &self.bound_ontology {
+                let names = feature_names_for_run(run, &self.checkpoint_dir);
+                let trends = crate::explain::concept_trend(run, bound, &names);
+                if trends.is_empty() {
+                    ui.label("no decision traces in this run");
+                } else {
+                    ui.collapsing("Concept reliance — top-k trace, taken action (all dims) — partial", |ui| {
+                        let plot_id = egui::Id::new("concept_trend_plot");
+                        egui_plot::Plot::new(plot_id)
+                            .show(ui, |plot_ui| {
+                                for trend in &trends {
+                                    plot_ui.line(
+                                        egui_plot::Line::new(&trend.concept, egui_plot::PlotPoints::new(trend.points.clone())).name(&trend.concept),
+                                    );
+                                }
+                            });
+                    });
+                }
+            }
+        }
     }
 
     fn render_heatmap(&mut self, ui: &mut egui::Ui, _run: Option<&RunModel>) {
@@ -2143,6 +2166,134 @@ pub(crate) mod tests_support {
             row_steps: vec![10, 11],
         }
     }
+}
+
+#[test]
+fn concept_trend_averages_per_sample_and_skips_records_without_traces() {
+    let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+    run.records = vec![
+        crate::model::MetricsRecord {
+            iteration: 1,
+            decision_trace: Some(crate::model::DecisionTrace {
+                sample_steps: vec![0],
+                sample_episodes: vec![3],
+                topk_features: vec![vec![(0, 1.0), (10, 2.0)]],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        crate::model::MetricsRecord {
+            iteration: 2,
+            ..Default::default()
+        },
+        crate::model::MetricsRecord {
+            iteration: 3,
+            decision_trace: Some(crate::model::DecisionTrace {
+                sample_steps: vec![0],
+                sample_episodes: vec![4],
+                topk_features: vec![vec![(0, 0.5)]],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ];
+    let names = rl_agent::contracts::feature_names_for(19);
+    let bound = rl_agent::ontology::Ontology::embedded()
+        .unwrap()
+        .bind(&names)
+        .unwrap();
+    let trends = concept_trend(&run, &bound, &names);
+    let vehicle = trends.iter().find(|t| t.concept == "Vehicle state").unwrap();
+    assert_eq!(vehicle.points, vec![[1.0, 3.0], [3.0, 0.5]]);
+}
+
+/// A run-level concept reliance trend: a concept name and its mean-magnitude
+/// points across trace records.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
+pub struct ConceptTrend {
+    pub concept: String,
+    pub points: Vec<[f64; 2]>, // [iteration, mean magnitude over the trace samples]
+}
+
+/// Compute per-record mean magnitude for each root-child concept active in
+/// the bound ontology, across all records that carry a decision trace.
+///
+/// Points are emitted per record in declaration order; records without a trace
+/// are skipped. If the bound ontology is present but no records carry a trace,
+/// the caller should render a "no decision traces in this run" line instead.
+#[allow(dead_code)]
+pub fn concept_trend(
+    run: &RunModel,
+    bound: &rl_agent::ontology::BoundOntology,
+    feature_names: &[String],
+) -> Vec<ConceptTrend> {
+    let records_with_trace: Vec<(usize, &MetricsRecord)> = run
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.decision_trace.is_some())
+        .collect();
+
+    if records_with_trace.is_empty() {
+        return Vec::new();
+    }
+
+    // First pass: collect all unique root-child labels that appear in any tree.
+    let mut all_labels = std::collections::HashSet::new();
+    for (_, record) in &records_with_trace {
+        let trace = record.decision_trace.as_ref().unwrap();
+        for sample_idx in 0..trace.sample_steps.len() {
+            if sample_idx < trace.topk_features.len() {
+                let tree = ontology_view::sample_tree(bound, feature_names, &trace.topk_features[sample_idx]);
+                for child in &tree.root.children {
+                    all_labels.insert(child.label.clone());
+                }
+            }
+        }
+    }
+
+    let mut labels: Vec<String> = all_labels.into_iter().collect();
+    labels.sort(); // deterministic order
+
+    let mut trends = Vec::new();
+
+    for label in &labels {
+        let mut points = Vec::new();
+
+        for (_, record) in &records_with_trace {
+            let trace = record.decision_trace.as_ref().unwrap();
+
+            if trace.sample_steps.is_empty() {
+                // skip records with zero samples
+                continue;
+            }
+
+            let num_samples = trace.sample_steps.len() as f32;
+            let mut magnitude_sum = 0.0f32;
+
+            for sample_idx in 0..trace.sample_steps.len() {
+                if sample_idx >= trace.topk_features.len() {
+                    break;
+                }
+                let tree = ontology_view::sample_tree(bound, feature_names, &trace.topk_features[sample_idx]);
+
+                if let Some(child) = tree.root.children.iter().find(|c| c.label == *label) {
+                    magnitude_sum += child.magnitude;
+                }
+            }
+
+            let mean_magnitude = magnitude_sum / num_samples;
+            points.push([record.iteration as f64, mean_magnitude as f64]);
+        }
+
+        trends.push(ConceptTrend {
+            concept: label.clone(),
+            points,
+        });
+    }
+
+    trends
 }
 
 pub mod export;
