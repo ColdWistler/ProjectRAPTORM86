@@ -687,7 +687,8 @@ pub fn ranked_concepts(node: &NodeValue, n: usize) -> Vec<&NodeValue> {
     ranked
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+/// FNV-1a 64-bit hash of `bytes`.
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for b in bytes {
         hash ^= u64::from(*b);

@@ -1,5 +1,7 @@
 //! Episode decision-audit narrative generator.
 
+use crate::explain::ontology_view;
+use crate::explain::provenance::{Provenance, SourceKind};
 use crate::flight::wire::Sample;
 
 /// Report generated for an episode.
@@ -7,16 +9,30 @@ pub struct EpisodeReport {
     pub markdown: String,
 }
 
+/// Every input one episode report needs. Borrowed so the export path can
+/// build it once from the live tab state without cloning the episode.
+pub struct ReportContext<'a> {
+    pub run_dir: &'a std::path::Path,
+    pub title: &'a str,
+    pub frames: &'a [Sample],
+    pub feature_names: &'a [String],
+    pub trace: Option<&'a crate::model::DecisionTrace>,
+    pub violations: &'a [(u32, String)],
+    pub catalog: &'a [crate::model::RuleMeta],
+    pub attributions: &'a [(u32, Vec<f32>)],
+    pub action_dim: Option<usize>,
+    pub ontology: Option<&'a rl_agent::ontology::BoundOntology>,
+    pub provenance: &'a Provenance,
+}
+
 /// Build a decision-audit report for an episode.
-pub fn build_episode_report(
-    title: &str,
-    frames: &[Sample],
-    feature_names: &[String],
-    trace: Option<&crate::model::DecisionTrace>,
-    violations: &[(u32, String)],
-    catalog: &[crate::model::RuleMeta],
-    _attributions: &[(u32, Vec<f32>)],
-) -> EpisodeReport {
+pub fn build_episode_report(ctx: &ReportContext<'_>) -> EpisodeReport {
+    let title = ctx.title;
+    let frames = ctx.frames;
+    let feature_names = ctx.feature_names;
+    let trace = ctx.trace;
+    let violations = ctx.violations;
+    let catalog = ctx.catalog;
     let mut md = String::new();
 
     // Overview
@@ -51,6 +67,77 @@ pub fn build_episode_report(
         phase_counts[0], phase_counts[1], phase_counts[2]
     ));
 
+    // Provenance says where the numbers came from and how complete each
+    // attribution source is. It carries no wall-clock timestamp.
+    md.push_str(&ctx.provenance.to_markdown());
+
+    // Concept Summary: the complete per-action-dimension IG rolled up over
+    // the whole episode. Never substitute the partial trace top-k here.
+    md.push_str("## Concept Summary\n\n");
+    if let (Some(bound), Some(dim), false) =
+        (ctx.ontology, ctx.action_dim, ctx.attributions.is_empty())
+    {
+        let steps: Vec<std::collections::BTreeMap<String, f32>> = ctx
+            .attributions
+            .iter()
+            .map(|(_, values)| {
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        (
+                            feature_names
+                                .get(i)
+                                .cloned()
+                                .unwrap_or_else(|| format!("f{i}")),
+                            *v,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let tree = bound.attribute_series(&steps);
+        let action = crate::explain::action_label(dim);
+        let ig_steps = ctx
+            .provenance
+            .sources
+            .iter()
+            .find(|s| s.source == SourceKind::IntegratedGradients)
+            .and_then(|s| s.ig_steps)
+            .unwrap_or(0);
+        md.push_str(&format!(
+            "integrated gradients, {ig_steps} steps, episode-mean baseline — {action} command, complete\n\n"
+        ));
+        let mut children: Vec<&rl_agent::ontology::NodeValue> =
+            tree.root.children.iter().collect();
+        children.sort_by(|a, b| {
+            b.magnitude
+                .total_cmp(&a.magnitude)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        for child in children.iter().take(5) {
+            md.push_str(&format!(
+                "- {}: net {:+.3}, magnitude {:.3} ({})\n",
+                child.label,
+                child.net,
+                child.magnitude,
+                child.coverage.label()
+            ));
+        }
+        if !tree.unmapped.is_empty() {
+            let names: Vec<&str> = tree.unmapped.iter().map(|(n, _)| n.as_str()).collect();
+            md.push_str(&format!(
+                "- unmapped channels (not in ontology): {}\n",
+                names.join(", ")
+            ));
+        }
+        md.push('\n');
+    } else {
+        md.push_str(
+            "*No integrated-gradient attributions were computed for this episode; compute the heatmap first.*\n\n",
+        );
+    }
+
     // Key Decision Points. Trace samples are keyed by (episode, episode
     // step); transcribing them to replay frames by *position* picks the wrong
     // row as soon as the report covers more than one episode or the trace is
@@ -64,8 +151,12 @@ pub fn build_episode_report(
         frames.iter().map(|f| (f.step, f)).collect();
     if let Some(trace) = trace {
         if !trace.topk_features.is_empty() {
-            md.push_str("| Rollout step | Episode step | Phase | Top Drivers | Rationale |\n");
-            md.push_str("|--------------|--------------|-------|-------------|-----------|\n");
+            md.push_str(
+                "| Rollout step | Episode step | Phase | Top Drivers | Concept | Rationale |\n",
+            );
+            md.push_str(
+                "|--------------|--------------|-------|-------------|---------|-----------|\n",
+            );
             // Bound every parallel vector independently so a malformed trace
             // (e.g. more `sample_steps` than `topk_features`) renders a short
             // table instead of panicking the GUI.
@@ -119,11 +210,28 @@ pub fn build_episode_report(
                             .get(*idx)
                             .cloned()
                             .unwrap_or_else(|| format!("f{idx}"));
-                        format!("drove the action based on {name}")
+                        let path = ctx
+                            .ontology
+                            .map(|b| ontology_view::driver_path(b, feature_names, *idx))
+                            .unwrap_or(name);
+                        format!("drove the action based on {path}")
                     })
                     .unwrap_or_else(|| "unknown".to_string());
+                let concept = topk
+                    .first()
+                    .map(|(idx, _)| {
+                        ctx.ontology
+                            .map(|b| ontology_view::driver_path(b, feature_names, *idx))
+                            .unwrap_or_else(|| {
+                                feature_names
+                                    .get(*idx)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("f{idx}"))
+                            })
+                    })
+                    .unwrap_or_else(|| "—".to_string());
                 md.push_str(&format!(
-                    "| {step} | {episode_step} | {phase_name} | {} | {rationale} |\n",
+                    "| {step} | {episode_step} | {phase_name} | {} | {concept} | {rationale} |\n",
                     drivers.join(", "),
                 ));
             }
@@ -242,12 +350,88 @@ pub fn build_episode_report(
         md.push('\n');
     }
 
+    // Decision Appendix: the five steps with the largest complete IG
+    // magnitude, rolled up the same tree the rest of the app uses.
+    md.push_str("## Decision Appendix\n\n");
+    let appendix = ctx
+        .ontology
+        .filter(|_| !ctx.attributions.is_empty())
+        .map(|bound| {
+            let mut rows: Vec<(u32, f32, rl_agent::ontology::AttributionTree)> = ctx
+                .attributions
+                .iter()
+                .map(|(step, values)| {
+                    let map: std::collections::BTreeMap<String, f32> = values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            (
+                                feature_names
+                                    .get(i)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("f{i}")),
+                                *v,
+                            )
+                        })
+                        .collect();
+                    let tree = bound.attribute(&map);
+                    (*step, tree.root.magnitude, tree)
+                })
+                .collect();
+            rows.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            rows
+        });
+    match appendix {
+        Some(rows) => {
+            for (step, _, tree) in rows.iter().take(5) {
+                md.push_str(&format!("### Step {step}\n\n"));
+                render_node(&mut md, &tree.root, 0);
+                md.push('\n');
+            }
+        }
+        None => md.push_str(
+            "*No integrated-gradient attributions were computed for this episode; compute the heatmap first.*\n\n",
+        ),
+    }
+
+    md.push_str("## Limitations\n\n");
+    md.push_str(
+        "- Attribution shows what the policy's output is sensitive to; it is not proof of causation.\n",
+    );
+    md.push_str(
+        "- Top-k telemetry traces are partial and cover the taken action across all dimensions.\n",
+    );
+    md.push_str("- This report supports an assurance review; it does not certify the policy.\n\n");
+
     EpisodeReport { markdown: md }
+}
+
+/// Render one concept node as a nested markdown bullet, then its channels and
+/// children. Declaration order is preserved; the root itself is not listed.
+fn render_node(md: &mut String, node: &rl_agent::ontology::NodeValue, depth: usize) {
+    let indent = "  ".repeat(depth);
+    if depth > 0 {
+        md.push_str(&format!(
+            "{indent}- {}: net {:+.3}, magnitude {:.3} ({})\n",
+            node.label,
+            node.net,
+            node.magnitude,
+            node.coverage.label()
+        ));
+    }
+    for ch in &node.channels {
+        // Channels are formatted to one extra level so they read as leaves.
+        md.push_str(&format!("{indent}  - {} ({:+.3})\n", ch.name, ch.value));
+    }
+    for child in &node.children {
+        render_node(md, child, depth + 1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::explain::provenance::Provenance;
     use crate::flight::wire::Sample;
     use crate::model::DecisionTrace;
 
@@ -281,19 +465,29 @@ mod tests {
             entropy_per_step: vec![1.0, 1.2],
             ..Default::default()
         };
-        let report = build_episode_report(
-            "Run",
-            &frames(),
-            &["a".into(), "b".into()],
-            Some(&trace),
-            &[(3, "a-rule".to_string())],
-            &[crate::model::RuleMeta {
-                id: "a-rule".into(),
-                severity: "critical".into(),
-                description: "Never do the forbidden thing".into(),
-            }],
-            &[],
-        );
+        let frames = frames();
+        let names = vec!["a".to_string(), "b".to_string()];
+        let violations = vec![(3u32, "a-rule".to_string())];
+        let catalog = vec![crate::model::RuleMeta {
+            id: "a-rule".into(),
+            severity: "critical".into(),
+            description: "Never do the forbidden thing".into(),
+        }];
+        let provenance = test_provenance();
+        let ctx = ReportContext {
+            run_dir: std::path::Path::new("unused"),
+            title: "Run",
+            frames: &frames,
+            feature_names: &names,
+            trace: Some(&trace),
+            violations: &violations,
+            catalog: &catalog,
+            attributions: &[],
+            action_dim: None,
+            ontology: None,
+            provenance: &provenance,
+        };
+        let report = build_episode_report(&ctx);
         let md = report.markdown;
         assert!(md.contains("# Run"));
         assert!(md.contains("## Key Decision Points"));
@@ -309,8 +503,23 @@ mod tests {
 
     #[test]
     fn a_report_with_no_catalog_still_lists_its_violations() {
+        let frames = frames();
         let v = vec![(3, "a-rule".to_string())];
-        let a = build_episode_report("R", &frames(), &[], None, &v, &[], &[]).markdown;
+        let p = test_provenance();
+        let ctx = ReportContext {
+            run_dir: std::path::Path::new("unused"),
+            title: "R",
+            frames: &frames,
+            feature_names: &[],
+            trace: None,
+            violations: &v,
+            catalog: &[],
+            attributions: &[],
+            action_dim: None,
+            ontology: None,
+            provenance: &p,
+        };
+        let a = build_episode_report(&ctx).markdown;
         assert!(a.contains("| a-rule | — | 1 |"), "{a}");
         assert!(!a.contains("### Rules checked"), "{a}");
     }
@@ -323,8 +532,23 @@ mod tests {
             entropy_per_step: vec![1.0],
             ..Default::default()
         };
-        let report =
-            build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[], &[]);
+        let frames = frames();
+        let names = vec!["a".to_string()];
+        let p = test_provenance();
+        let ctx = ReportContext {
+            run_dir: std::path::Path::new("unused"),
+            title: "Bad",
+            frames: &frames,
+            feature_names: &names,
+            trace: Some(&trace),
+            violations: &[],
+            catalog: &[],
+            attributions: &[],
+            action_dim: None,
+            ontology: None,
+            provenance: &p,
+        };
+        let report = build_episode_report(&ctx);
         assert!(report.markdown.contains("## Key Decision Points"));
     }
 
@@ -336,17 +560,138 @@ mod tests {
             entropy_per_step: vec![0.5],
             ..Default::default()
         };
-        let report =
-            build_episode_report("Bad", &frames(), &["a".into()], Some(&trace), &[], &[], &[]);
+        let frames = frames();
+        let names = vec!["a".to_string()];
+        let p = test_provenance();
+        let ctx = ReportContext {
+            run_dir: std::path::Path::new("unused"),
+            title: "Bad",
+            frames: &frames,
+            feature_names: &names,
+            trace: Some(&trace),
+            violations: &[],
+            catalog: &[],
+            attributions: &[],
+            action_dim: None,
+            ontology: None,
+            provenance: &p,
+        };
+        let report = build_episode_report(&ctx);
         assert!(report.markdown.contains("f99"));
     }
 
     #[test]
     fn conformance_rows_are_sorted_and_deterministic() {
+        let frames = frames();
         let v = vec![(0, "z-rule".to_string()), (1, "a-rule".to_string())];
-        let a = build_episode_report("R", &frames(), &[], None, &v, &[], &[]).markdown;
-        let b = build_episode_report("R", &frames(), &[], None, &v, &[], &[]).markdown;
+        let p = test_provenance();
+        let ctx = ReportContext {
+            run_dir: std::path::Path::new("unused"),
+            title: "R",
+            frames: &frames,
+            feature_names: &[],
+            trace: None,
+            violations: &v,
+            catalog: &[],
+            attributions: &[],
+            action_dim: None,
+            ontology: None,
+            provenance: &p,
+        };
+        let a = build_episode_report(&ctx).markdown;
+        let b = build_episode_report(&ctx).markdown;
         assert_eq!(a, b);
         assert!(a.find("a-rule").unwrap() < a.find("z-rule").unwrap());
+    }
+
+    fn test_provenance() -> Provenance {
+        Provenance {
+            run_id: "run-1".into(),
+            git_commit: Some("abc123".into()),
+            checkpoint_dir: "checkpoints".into(),
+            checkpoint_digest: Some("0123456789abcdef".into()),
+            ontology_version: "uav.ontology.v1".into(),
+            ontology_digest: "fedcba9876543210".into(),
+            episode: 3,
+            action_dim: Some(1),
+            sources: vec![
+                crate::explain::provenance::SourceProvenance {
+                    source: crate::explain::provenance::SourceKind::Trace,
+                    method: "grad_input".into(),
+                    ig_steps: None,
+                    baseline: crate::explain::provenance::BaselineKind::Absent,
+                    coverage: rl_agent::ontology::Coverage::Partial { present: 5, total: 19 },
+                    scope: "taken action (all dims), top-k".into(),
+                },
+                crate::explain::provenance::SourceProvenance {
+                    source: crate::explain::provenance::SourceKind::IntegratedGradients,
+                    method: "integrated_gradients".into(),
+                    ig_steps: Some(20),
+                    baseline: crate::explain::provenance::BaselineKind::EpisodeMean,
+                    coverage: rl_agent::ontology::Coverage::Complete,
+                    scope: "Pitch command, full".into(),
+                },
+            ],
+        }
+    }
+
+    fn context<'a>(
+        frames: &'a [Sample],
+        names: &'a [String],
+        bound: &'a rl_agent::ontology::BoundOntology,
+        attributions: &'a [(u32, Vec<f32>)],
+        provenance: &'a Provenance,
+    ) -> ReportContext<'a> {
+        ReportContext {
+            run_dir: std::path::Path::new("unused"),
+            title: "Episode 3",
+            frames,
+            feature_names: names,
+            trace: None,
+            violations: &[],
+            catalog: &[],
+            attributions,
+            action_dim: Some(1),
+            ontology: Some(bound),
+            provenance,
+        }
+    }
+
+    #[test]
+    fn report_includes_provenance_concept_summary_and_limitations() {
+        let names = rl_agent::contracts::feature_names_for(19);
+        let bound = rl_agent::ontology::Ontology::embedded().unwrap().bind(&names).unwrap();
+        let mut v = vec![0.0f32; 19];
+        v[0] = 0.5; // gyro_p
+        v[1] = -0.2; // gyro_q
+        let attrs = vec![(10u32, v)];
+        let p = test_provenance();
+        let md = build_episode_report(&context(&frames(), &names, &bound, &attrs, &p)).markdown;
+        assert!(md.contains("## Provenance"), "{md}");
+        assert!(md.contains("## Concept Summary"), "{md}");
+        assert!(md.contains("Vehicle state"), "{md}");
+        assert!(md.contains("## Decision Appendix"), "{md}");
+        assert!(md.contains("## Limitations"), "{md}");
+        assert!(md.contains("not proof of causation") || md.contains("not causation"), "{md}");
+    }
+
+    #[test]
+    fn report_without_attributions_says_unavailable_instead_of_blank() {
+        let names = rl_agent::contracts::feature_names_for(19);
+        let bound = rl_agent::ontology::Ontology::embedded().unwrap().bind(&names).unwrap();
+        let p = test_provenance();
+        let md = build_episode_report(&context(&frames(), &names, &bound, &[], &p)).markdown;
+        assert!(md.contains("No integrated-gradient attributions"), "{md}");
+    }
+
+    #[test]
+    fn identical_inputs_produce_byte_identical_reports() {
+        let names = rl_agent::contracts::feature_names_for(19);
+        let bound = rl_agent::ontology::Ontology::embedded().unwrap().bind(&names).unwrap();
+        let attrs = vec![(10u32, vec![0.1f32; 19])];
+        let p = test_provenance();
+        let a = build_episode_report(&context(&frames(), &names, &bound, &attrs, &p)).markdown;
+        let b = build_episode_report(&context(&frames(), &names, &bound, &attrs, &p)).markdown;
+        assert_eq!(a, b);
     }
 }

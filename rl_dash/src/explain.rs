@@ -1146,22 +1146,14 @@ impl ExplainTab {
                 return;
             }
         };
-        let names = run
-            .manifest
-            .as_ref()
-            .and_then(|m| m.feature_names.clone())
-            .unwrap_or_default();
+        let names = feature_names_for_run(run, &self.checkpoint_dir);
         let trace = self
             .selected_iteration
             .and_then(|i| run.records.get(i))
             .and_then(|r| r.decision_trace.as_ref());
-        let violations: Vec<(u32, String)> = run
-            .records
-            .iter()
-            .filter_map(|r| r.conformance.as_ref())
-            .flat_map(|c| c.violating_steps.iter())
-            .map(|(step, rule)| (*step as u32, rule.clone()))
-            .collect();
+        // Violations joined to this episode's frames on (iteration, step);
+        // flattening every record would attribute other episodes' steps.
+        let violations = episode_violations(run, episode, &frames);
         // The rule catalog is identical across iterations, so the newest
         // record that has one is the run's catalog.
         let catalog: Vec<crate::model::RuleMeta> = run
@@ -1172,16 +1164,117 @@ impl ExplainTab {
             .map(|c| c.rules.clone())
             .unwrap_or_default();
         let title = format!("Episode {episode}");
-        match write_episode_reports(
-            &run.dir,
-            &title,
-            &frames,
-            &names,
+
+        // Full per-channel IG vectors for the selected action dimension,
+        // one per heatmap row, sorted by step. IG is COMPLETE per action
+        // dim; the trace top-k is PARTIAL and JOINT and is never substituted.
+        let attributions: Vec<(u32, Vec<f32>)> = match &self.heatmap_data {
+            Some(h) if self.action_dim < h.action_labels.len() => {
+                let mut a: Vec<(u32, Vec<f32>)> = Vec::new();
+                for (i, &step) in h.row_steps.iter().enumerate() {
+                    if let Some(vec) = h.full.get(i).and_then(|row| row.get(self.action_dim)) {
+                        a.push((step, vec.clone()));
+                    }
+                }
+                a.sort_by_key(|(step, _)| *step);
+                a
+            }
+            _ => Vec::new(),
+        };
+
+        let bound = self.bound_ontology.as_ref();
+        let run_id = run
+            .manifest
+            .as_ref()
+            .and_then(|m| m.run_id.clone())
+            .unwrap_or_else(|| {
+                run.dir
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+        let (ontology_version, ontology_digest) = match bound {
+            Some(b) => (b.version().to_string(), format!("{:016x}", b.content_hash())),
+            None => ("none".to_string(), "none".to_string()),
+        };
+        // The action dim is only provenance-worthy when attributions exist.
+        let action_dim = if attributions.is_empty() {
+            None
+        } else {
+            Some(self.action_dim)
+        };
+
+        let mut sources = Vec::new();
+        if let Some(t) = trace {
+            // The trace top-k is PARTIAL and JOINT: it ranks the taken
+            // action summed over all dims, so only the top-k channels appear.
+            let total = bound.map(|b| b.channel_count()).unwrap_or(t.obs_dim);
+            let present = t
+                .topk_features
+                .iter()
+                .map(Vec::len)
+                .max()
+                .unwrap_or(0)
+                .min(total);
+            sources.push(provenance::SourceProvenance {
+                source: provenance::SourceKind::Trace,
+                method: if t.method.is_empty() {
+                    "none".to_string()
+                } else {
+                    t.method.clone()
+                },
+                ig_steps: None,
+                baseline: provenance::BaselineKind::Absent,
+                coverage: rl_agent::ontology::Coverage::Partial { present, total },
+                scope: "taken action (all dims), top-k".to_string(),
+            });
+        }
+        if !attributions.is_empty() {
+            if let Some(h) = &self.heatmap_data {
+                let action = h
+                    .action_labels
+                    .get(self.action_dim)
+                    .cloned()
+                    .unwrap_or_else(|| action_label(self.action_dim));
+                sources.push(provenance::SourceProvenance {
+                    source: provenance::SourceKind::IntegratedGradients,
+                    method: "integrated_gradients".to_string(),
+                    ig_steps: Some(h.ig_steps),
+                    baseline: provenance::BaselineKind::EpisodeMean,
+                    coverage: rl_agent::ontology::Coverage::Complete,
+                    scope: format!("{action} command, full"),
+                });
+            }
+        }
+
+        let provenance = provenance::Provenance {
+            run_id,
+            git_commit: run.manifest.as_ref().and_then(|m| m.git_commit.clone()),
+            checkpoint_dir: self.checkpoint_dir.clone(),
+            checkpoint_digest: provenance::checkpoint_digest(std::path::Path::new(
+                &self.checkpoint_dir,
+            )),
+            ontology_version,
+            ontology_digest,
+            episode,
+            action_dim,
+            sources,
+        };
+
+        let ctx = narrative::ReportContext {
+            run_dir: &run.dir,
+            title: &title,
+            frames: &frames,
+            feature_names: &names,
             trace,
-            &violations,
-            &catalog,
-            &[],
-        ) {
+            violations: &violations,
+            catalog: &catalog,
+            attributions: &attributions,
+            action_dim,
+            ontology: bound,
+            provenance: &provenance,
+        };
+        match write_episode_reports(&ctx) {
             Ok((md, html)) => {
                 self.status = Some(format!("Wrote {} and {}", md.display(), html.display()));
             }
@@ -1276,6 +1369,15 @@ impl ExplainTab {
         }
         self.blocked_cache.value.clone()
     }
+}
+
+/// Human label for an action dimension; `dim {n}` beyond the known four,
+/// so a wider policy is named generically rather than mislabelled.
+pub(crate) fn action_label(dim: usize) -> String {
+    ACTION_LABELS
+        .get(dim)
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("dim {dim}"))
 }
 
 /// Feature names for a run: a non-empty manifest list wins; otherwise the
@@ -1653,32 +1755,15 @@ pub fn card_policy_stats(
 ///
 /// Both files land in `<run_dir>/explain/`; returning their paths lets the
 /// caller show exactly what was written.
-#[allow(clippy::too_many_arguments)]
 pub fn write_episode_reports(
-    run_dir: &std::path::Path,
-    title: &str,
-    frames: &[Sample],
-    feature_names: &[String],
-    trace: Option<&crate::model::DecisionTrace>,
-    violations: &[(u32, String)],
-    catalog: &[crate::model::RuleMeta],
-    attributions: &[(u32, Vec<f32>)],
+    ctx: &narrative::ReportContext<'_>,
 ) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
-    let out_dir = run_dir.join("explain");
+    let out_dir = ctx.run_dir.join("explain");
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
-    let episode = frames.first().map(|f| f.episode).unwrap_or(0);
+    let episode = ctx.frames.first().map(|f| f.episode).unwrap_or(0);
 
-    let markdown = super::explain::narrative::build_episode_report(
-        title,
-        frames,
-        feature_names,
-        trace,
-        violations,
-        catalog,
-        attributions,
-    )
-    .markdown;
-    let html = super::explain::export::to_html(&markdown, title);
+    let markdown = narrative::build_episode_report(ctx).markdown;
+    let html = export::to_html(&markdown, ctx.title);
 
     let md_path = out_dir.join(format!("ep_{episode:06}.md"));
     let html_path = out_dir.join(format!("ep_{episode:06}.html"));
@@ -1848,17 +1933,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("explain_export_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (md, html) = write_episode_reports(
-            &dir,
-            "Episode 1",
-            &[],
-            &["alpha".into()],
-            None,
-            &[],
-            &[],
-            &[],
-        )
-        .unwrap();
+        let names = vec!["alpha".into()];
+        let provenance = provenance::Provenance {
+            run_id: "export-test".into(),
+            git_commit: None,
+            checkpoint_dir: "checkpoints".into(),
+            checkpoint_digest: None,
+            ontology_version: "none".into(),
+            ontology_digest: "none".into(),
+            episode: 1,
+            action_dim: None,
+            sources: vec![],
+        };
+        let ctx = narrative::ReportContext {
+            run_dir: &dir,
+            title: "Episode 1",
+            frames: &[],
+            feature_names: &names,
+            trace: None,
+            violations: &[],
+            catalog: &[],
+            attributions: &[],
+            action_dim: None,
+            ontology: None,
+            provenance: &provenance,
+        };
+        let (md, html) = write_episode_reports(&ctx).unwrap();
         assert!(md.exists() && html.exists());
         assert!(std::fs::read_to_string(md).unwrap().contains("# Episode 1"));
         assert!(std::fs::read_to_string(html).unwrap().contains("<html>"));
@@ -2301,3 +2401,4 @@ pub fn concept_trend(
 pub mod export;
 pub mod narrative;
 pub mod ontology_view;
+pub mod provenance;
