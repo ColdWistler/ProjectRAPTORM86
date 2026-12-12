@@ -8,6 +8,11 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 Versions before `0.2.0` were never tagged or published. `0.2.0` (2026-11-05)
 and `0.3.0` (2026-12-07) are the tagged builds of the workspace.
 
+## [Unreleased]
+
+### Added
+- **Versioned UAV feature ontology with contract-aware binding and loud mismatch errors**; concept roll-up with net/magnitude/coverage; Quick Rationale concept paths; episode concept summary; decision card and notable timeline; concept reliance trend; export provenance and concept/appendix/limitations sections with byte-identical reports.
+
 ## 0.3.0 — 2026-12-07
 
 ### Added

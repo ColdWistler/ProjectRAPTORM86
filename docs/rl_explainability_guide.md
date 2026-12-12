@@ -227,7 +227,78 @@ Per-rule violation trend lines plus the latest violating steps, each labelled wi
 its rule's severity and description. This renders **what `metrics.jsonl`
 recorded** — see the limitations.
 
+### Ontology
+
+The Explain tab includes an **Ontology** path field (default `embedded`).
+- `embedded` loads the built-in `uav.ontology.v1` tree (`rl_agent/ontology/uav.toml`).
+- Any other value is treated as a TOML path; if the path is invalid the error is
+  shown and the flat channel list is displayed instead of a guessed tree.
+- The default ontology has two contracts: **19 avionics channels** or **35 avionics+
+  mission channels**. Binding is contract-aware: exactly the 19 avionics names →
+  avionics contract; exactly the 19 + 16 mission names → avionics + mission contract.
+  Any other cardinality or a mismatched channel-to-node assignment produces a loud
+  error naming the offending channel and node id.
+- When feature names are absent from a run, the flat channel list is rendered instead
+  of a guessed tree — no silent fallback to an unnamed hierarchy.
+
+### Episode concept summary
+
+Under the heatmap, a summary for the selected action dimension:
+
+- Each leaf's `magnitude` is summed across every computed step, rolled up the tree,
+  and the top-level concepts are ranked.
+- A row per concept: label, magnitude bar, net, coverage.
+- Header: method, IG steps, baseline (episode mean), episode, action dimension, step count.
+- Source/fidelity: **IG, complete per action dimension, episode-mean baseline**.
+
+### Decision card
+
+Clicking a heatmap cell selects `(row step, action dim)` and opens the card:
+
+- Identity: episode, rollout step, action dimension, phase (joined from the frame by
+  `(episode, step)`).
+- Policy: entropy, policy mean for that dimension (from the trace sample when the
+  step is traced; otherwise "not traced").
+- The concept tree, expandable: every node shows label, net, magnitude, and coverage;
+  leaves show the raw channel and its signed value.
+- Conformance: violations recorded at that step, with rule severity and description
+  from the catalog, plus any rule links on the node.
+- Source label: "IG, <action> command: complete".
+- Source/fidelity: **IG, complete per dimension**.
+
+### Notable decisions timeline
+
+A compact list above the card, each entry jumping into the card. Every entry carries
+`(iteration, rollout step, episode)` and the rule that produced it:
+
+- **Entropy spikes** — from the *selected iteration's* `DecisionTrace`, filtered to
+  `sample_episodes == selected episode`, using `entropy > 2× mean`. The entry keeps
+  the trace's `sample_episodes` and `sample_steps` (rollout step). It opens the card
+  only when a heatmap row with that `(episode, rollout step)` exists; otherwise it
+  is shown as "no stored observation at this step".
+- **Conformance violations** — the record's `iteration` is part of the key. A
+  violation `(step, rule)` in the record for iteration *i* joins to a frame with
+  `frame.iteration == i && frame.step == step`; the matching frame's `episode` selects
+  the episode. Filtering on `step` alone is forbidden because rollout step numbers
+  restart each iteration. A violation whose frame is no longer on disk is listed as
+  "unplaced (iteration *i*, step *s*)".
+- **Largest concept magnitudes** — the top N steps by root magnitude for the selected
+  dimension, when the heatmap is computed.
+- Source/fidelity: entries derived from trace (partial, joint) or IG (complete per dim);
+  unplaceable entries are labelled with iteration/step, never guessed.
+
+### Concept reliance trend
+
+From the per-iteration `DecisionTrace`, compute for each iteration the summed magnitude
+per top-level concept over its trace samples, normalized by the number of samples. Plot
+one line per concept across iterations. The panel is labelled **"top-k trace, taken action
+(all dims) — partial"**, and it is explicitly a trend, not a complete attribution. A run
+with no traces says so.
+
+Source/fidelity: **top-k trace, partial and joint over the taken action**.
+
 ### Export
+
 
 **Export Report** writes a Markdown and an HTML decision audit for the selected
 episode:
@@ -237,10 +308,31 @@ runs/<run_id>/explain/ep_NNNNNN.md
 runs/<run_id>/explain/ep_NNNNNN.html
 ```
 
-The report contains the episode narrative, the trace table (rollout step,
-episode step, phase, top drivers, rationale), and the conformance section with
-rules sorted by id — so two runs with the same violations produce byte-identical
-reports.
+The report contains five sections (rendered in order):
+
+- **`## Provenance`** — run id, git commit, checkpoint directory + digest,
+  ontology version + content hash, episode, action dimension, and one `SourceProvenance`
+  entry per source used. No wall-clock generation time; stable and sorted so two exports
+  of the same inputs are byte-identical.
+- **`## Concept Summary`** — the episode summary from §5.6.2 (ranked concepts by
+  magnitude, net, coverage). If the heatmap has not been computed, an explicit line
+  says "compute the heatmap first; this run has no stored attributions".
+- **`## Decision Appendix`** — for notable steps, the concept tree as nested Markdown
+  bullets with net/magnitude. Uses the same `AttributionTree` values as the decision
+  card.
+- **`## Limitations`** — attribution is not causation; top-k traces are partial and
+  joint over the taken action; the report supports assurance review but does not
+  certify the policy.
+- **Trace-vs-IG source disclosure** — each section labels its source: the trace is
+  "top-k trace, taken action (all dims), partial"; IG is "IG, <action> command:
+  complete". Mixed reports list both sources explicitly; the provenance block records
+  the per-source baseline and coverage.
+- **Byte-identical guarantee** — no generation timestamp in the body, deterministic
+  node ordering, sorted provenance, and FNV-1a hashes stable across runs. Two exports
+  of identical inputs produce byte-identical output.
+
+The conformance section still has rules sorted by id — so two runs with the same
+violations produce byte-identical reports.
 
 ---
 
@@ -276,6 +368,9 @@ check.
 
 These ship as-is in 0.3.0. Nothing here is claimed to work.
 
+- **Attribution is not causation.** Correlation from attribution does not imply
+  causal effect; the report supports assurance review but does not certify the
+- **policy**.
 - **Heavy attribution needs a recorded observation sidecar.** Runs recorded
   before stream v3, or with `--stream off`, have no `obs.bin`; the Explain tab
   says so explicitly.
@@ -295,6 +390,8 @@ These ship as-is in 0.3.0. Nothing here is claimed to work.
 - **The IG heatmap's latency budget is not asserted by a test.** It is known to
   run on a worker thread and known to be correct, but no test asserts a
   wall-clock bound.
+- **Top-k traces are partial and joint over the taken action.** They are never
+  per-dimension and should not be rendered or exported as complete attribution.
 
 ---
 
