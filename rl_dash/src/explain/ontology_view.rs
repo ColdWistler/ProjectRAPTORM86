@@ -57,7 +57,10 @@ pub fn ranked_concept_lines(tree: &AttributionTree, n: usize) -> Vec<String> {
 
 /// One `BTreeMap` from a `[dim][channel]` slice to channel names, naming
 /// unnamed channels `f{idx}` rather than dropping them.
-fn channel_map(heatmap: &super::HeatmapData, values: &[f32]) -> std::collections::BTreeMap<String, f32> {
+fn channel_map(
+    heatmap: &super::HeatmapData,
+    values: &[f32],
+) -> std::collections::BTreeMap<String, f32> {
     let mut map = std::collections::BTreeMap::new();
     for (idx, &v) in values.iter().enumerate() {
         let name = heatmap
@@ -141,7 +144,11 @@ pub fn tree_lines(node: &rl_agent::ontology::NodeValue) -> Vec<(usize, String)> 
 pub fn concept_summary_lines(tree: &AttributionTree, n: usize) -> Vec<String> {
     let mut lines = ranked_concept_lines(tree, n);
     if !tree.unmapped.is_empty() {
-        let names: Vec<&str> = tree.unmapped.iter().map(|(name, _)| name.as_str()).collect();
+        let names: Vec<&str> = tree
+            .unmapped
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
         lines.push(format!("unmapped (not in ontology): {}", names.join(", ")));
     }
     lines
@@ -163,9 +170,20 @@ mod tests {
     fn sample_tree_rolls_topk_into_concepts() {
         let (names, bound) = bound19();
         let tree = sample_tree(&bound, &names, &[(10, 0.5), (0, 0.2)]);
-        let vehicle = tree.root.children.iter().find(|n| n.id == "vehicle").unwrap();
+        let vehicle = tree
+            .root
+            .children
+            .iter()
+            .find(|n| n.id == "vehicle")
+            .unwrap();
         assert!((vehicle.net - 0.7).abs() < 1e-6);
-        assert_eq!(tree.coverage, rl_agent::ontology::Coverage::Partial { present: 2, total: 19 });
+        assert_eq!(
+            tree.coverage,
+            rl_agent::ontology::Coverage::Partial {
+                present: 2,
+                total: 19
+            }
+        );
     }
 
     #[test]
@@ -184,7 +202,10 @@ mod tests {
         let tree = sample_tree(&bound, &names, &[(0, 0.1), (10, 0.9)]);
         let lines = ranked_concept_lines(&tree, 2);
         assert!(lines[0].contains("Vehicle state"), "{lines:?}");
-        assert!(lines[0].contains("net +1.00") || lines[0].contains("net +0.90"), "{lines:?}");
+        assert!(
+            lines[0].contains("net +1.00") || lines[0].contains("net +0.90"),
+            "{lines:?}"
+        );
         assert!(lines.iter().any(|l| l.contains("magnitude")));
     }
 

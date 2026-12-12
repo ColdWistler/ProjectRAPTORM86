@@ -3,7 +3,10 @@ pub const ONTOLOGY_VERSION: &str = "uav.ontology.v1";
 use crate::contracts::{AVIONICS_FEATURE_NAMES, MISSION_FEATURE_NAMES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Contract { Avionics, Mission }
+pub enum Contract {
+    Avionics,
+    Mission,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
@@ -12,7 +15,10 @@ pub enum Coverage {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChannelValue { pub name: String, pub value: f32 }
+pub struct ChannelValue {
+    pub name: String,
+    pub value: f32,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeValue {
@@ -102,33 +108,57 @@ impl Ontology {
             }
             ids.push(id.clone());
 
-            let label = node.get("label").and_then(|v| v.as_str()).map(|s| s.to_string()).ok_or("node missing `label`")?;
+            let label = node
+                .get("label")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .ok_or("node missing `label`")?;
 
             // Collect parent string
-            let parent_str = node.get("parent").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let parent_str = node
+                .get("parent")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             parent_strings.push(parent_str);
 
             // Parse channels
-            let channels = node.get("channels").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()
-            }).unwrap_or_default();
+            let channels = node
+                .get("channels")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
 
             // Parse rules
-            let rules = node.get("rules").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()
-            }).unwrap_or_default();
+            let rules = node
+                .get("rules")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
 
             // Parse description
-            let description = node.get("description").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let description = node
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
 
             // Parse contract
-            let contract = node.get("contract").and_then(|v| v.as_str()).map(|s| {
-                match s {
+            let contract = node
+                .get("contract")
+                .and_then(|v| v.as_str())
+                .map(|s| match s {
                     "avionics" => Ok(Contract::Avionics),
                     "mission" => Ok(Contract::Mission),
                     other => Err(format!("unknown contract `{other}`")),
-                }
-            }).unwrap_or_else(|| Ok(Contract::Avionics));
+                })
+                .unwrap_or_else(|| Ok(Contract::Avionics));
             let contract = contract?;
 
             internal_nodes.push(InternalNode {
@@ -155,7 +185,9 @@ impl Ontology {
 
         // Step 4: Exactly one root; every other parent resolves
         // A root is a node with no parent string
-        let root_count = internal_nodes.iter().zip(&parent_strings)
+        let root_count = internal_nodes
+            .iter()
+            .zip(&parent_strings)
             .filter(|(_, ps)| ps.is_none())
             .count();
         if root_count != 1 {
@@ -177,7 +209,8 @@ impl Ontology {
         }
 
         // Build children map from parent links
-        let mut children_map: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+        let mut children_map: std::collections::HashMap<usize, Vec<usize>> =
+            std::collections::HashMap::new();
         for (i, node) in internal_nodes.iter_mut().enumerate() {
             if let Some(parent_idx) = node.parent {
                 children_map.entry(parent_idx).or_default().push(i);
@@ -188,14 +221,20 @@ impl Ontology {
         }
 
         // Step 5: Cycle detection via parent links
-        let root_idx = internal_nodes.iter().position(|n| n.parent.is_none()).unwrap();
+        let root_idx = internal_nodes
+            .iter()
+            .position(|n| n.parent.is_none())
+            .unwrap();
         for (i, _) in internal_nodes.iter().enumerate() {
             let mut visited = std::collections::HashSet::new();
             let mut current = i;
             let mut found_root = false;
             for _ in 0..internal_nodes.len() {
                 if visited.contains(&current) {
-                    return Err(format!("ontology has a cycle through node `{}`", internal_nodes[current].id));
+                    return Err(format!(
+                        "ontology has a cycle through node `{}`",
+                        internal_nodes[current].id
+                    ));
                 }
                 visited.insert(current);
                 if let Some(parent_idx) = internal_nodes[current].parent {
@@ -208,7 +247,10 @@ impl Ontology {
                 }
             }
             if !found_root {
-                return Err(format!("ontology has a cycle through node `{}`", internal_nodes[current].id));
+                return Err(format!(
+                    "ontology has a cycle through node `{}`",
+                    internal_nodes[current].id
+                ));
             }
         }
 
@@ -249,7 +291,9 @@ impl Ontology {
                 if node.contract != effective_contracts[parent_idx] {
                     return Err(format!(
                         "node {} contract {} conflicts with parent {} contract {}",
-                        node.id, node.contract.as_str(), internal_nodes[parent_idx].id,
+                        node.id,
+                        node.contract.as_str(),
+                        internal_nodes[parent_idx].id,
                         effective_contracts[parent_idx].as_str()
                     ));
                 }
@@ -271,11 +315,15 @@ impl Ontology {
         }
 
         // Step 7: A channel may appear in at most one leaf
-        let mut channel_owners: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut channel_owners: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         for (i, node) in internal_nodes.iter().enumerate() {
             for ch in &node.channels {
                 if let Some(&owner) = channel_owners.get(ch) {
-                    return Err(format!("channel `{ch}` appears in both `{}` and `{}`", internal_nodes[owner].id, node.id));
+                    return Err(format!(
+                        "channel `{ch}` appears in both `{}` and `{}`",
+                        internal_nodes[owner].id, node.id
+                    ));
                 }
                 channel_owners.insert(ch.clone(), i);
             }
@@ -292,7 +340,12 @@ impl Ontology {
                 }
                 // Mission channels can only appear in nodes with mission effective contract
                 if is_mission && effective_contracts[i] != Contract::Mission {
-                    return Err(format!("mission channel `{}` in node {} with {} contract", ch, node.id, effective_contracts[i].as_str()));
+                    return Err(format!(
+                        "mission channel `{}` in node {} with {} contract",
+                        ch,
+                        node.id,
+                        effective_contracts[i].as_str()
+                    ));
                 }
             }
         }
@@ -309,13 +362,18 @@ impl Ontology {
     }
 
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
-        let source = std::fs::read_to_string(path).map_err(|e| format!("failed to read ontology: {e}"))?;
+        let source =
+            std::fs::read_to_string(path).map_err(|e| format!("failed to read ontology: {e}"))?;
         Self::parse_str(&source)
     }
 
-    pub fn version(&self) -> &str { &self.version }
+    pub fn version(&self) -> &str {
+        &self.version
+    }
 
-    pub fn content_hash(&self) -> u64 { self.content_hash }
+    pub fn content_hash(&self) -> u64 {
+        self.content_hash
+    }
 
     /// Bind this ontology to one run's feature set.
     ///
@@ -334,23 +392,27 @@ impl Ontology {
             .collect();
         let names: BTreeSet<&str> = feature_names.iter().map(String::as_str).collect();
 
-        let active_contracts: BTreeSet<Contract> =
-            if feature_names.len() == 19 && names == avionics {
-                BTreeSet::from([Contract::Avionics])
-            } else if feature_names.len() == 35 && names == all {
-                BTreeSet::from([Contract::Avionics, Contract::Mission])
-            } else if feature_names.len() != 19 && feature_names.len() != 35 {
-                return Err(format!(
-                    "feature set has {} channels; expected 19 (avionics) or 35 (mission)",
-                    feature_names.len()
-                ));
+        let active_contracts: BTreeSet<Contract> = if feature_names.len() == 19 && names == avionics
+        {
+            BTreeSet::from([Contract::Avionics])
+        } else if feature_names.len() == 35 && names == all {
+            BTreeSet::from([Contract::Avionics, Contract::Mission])
+        } else if feature_names.len() != 19 && feature_names.len() != 35 {
+            return Err(format!(
+                "feature set has {} channels; expected 19 (avionics) or 35 (mission)",
+                feature_names.len()
+            ));
+        } else {
+            let contract = if feature_names.len() == 19 {
+                "avionics"
             } else {
-                let contract = if feature_names.len() == 19 { "avionics" } else { "mission" };
-                return Err(format!(
-                    "{}-channel feature set does not match the {contract} contract",
-                    feature_names.len()
-                ));
+                "mission"
             };
+            return Err(format!(
+                "{}-channel feature set does not match the {contract} contract",
+                feature_names.len()
+            ));
+        };
 
         // Effective contract per node, identical to the parse-time rule:
         // the root and its direct children use their own contract, deeper
@@ -367,7 +429,11 @@ impl Ontology {
         while let Some(i) = stack.pop() {
             let eff = effective[i];
             for &c in &self.nodes[i].children {
-                effective[c] = if i == root_idx { self.nodes[c].contract } else { eff };
+                effective[c] = if i == root_idx {
+                    self.nodes[c].contract
+                } else {
+                    eff
+                };
                 stack.push(c);
             }
         }
@@ -509,12 +575,18 @@ fn coverage_of(present: usize, total: usize) -> Coverage {
 }
 
 impl BoundOntology {
-    pub fn version(&self) -> &str { &self.version }
+    pub fn version(&self) -> &str {
+        &self.version
+    }
 
-    pub fn content_hash(&self) -> u64 { self.content_hash }
+    pub fn content_hash(&self) -> u64 {
+        self.content_hash
+    }
 
     /// Number of active leaf channels bound to this run.
-    pub fn channel_count(&self) -> usize { self.active_channels }
+    pub fn channel_count(&self) -> usize {
+        self.active_channels
+    }
 
     /// Active channel names in declaration order.
     pub fn channel_names(&self) -> Vec<&str> {
@@ -550,13 +622,21 @@ impl BoundOntology {
             let mut channels = Vec::new();
             for ch in &node.channels {
                 if let Some(&v) = values.get(ch) {
-                    channels.push(ChannelValue { name: ch.clone(), value: v });
+                    channels.push(ChannelValue {
+                        name: ch.clone(),
+                        value: v,
+                    });
                     net += v;
                     magnitude += v.abs();
                     present += 1;
                 }
             }
-            LeafRollup { channels, net, magnitude, present }
+            LeafRollup {
+                channels,
+                net,
+                magnitude,
+                present,
+            }
         };
         let (root, _, _) = self.build(self.root, &roll);
         let unmapped = values
@@ -565,7 +645,11 @@ impl BoundOntology {
             .map(|(k, v)| (k.clone(), *v))
             .collect();
         let coverage = root.coverage;
-        AttributionTree { root, unmapped, coverage }
+        AttributionTree {
+            root,
+            unmapped,
+            coverage,
+        }
     }
 
     /// Roll a series of steps up the tree. Leaf `channels` hold the net per
@@ -592,16 +676,25 @@ impl BoundOntology {
                     }
                 }
                 if seen {
-                    channels.push(ChannelValue { name: ch.clone(), value: channel_net });
+                    channels.push(ChannelValue {
+                        name: ch.clone(),
+                        value: channel_net,
+                    });
                     net += channel_net;
                     magnitude += channel_magnitude;
                     present += 1;
                 }
             }
-            LeafRollup { channels, net, magnitude, present }
+            LeafRollup {
+                channels,
+                net,
+                magnitude,
+                present,
+            }
         };
         let (root, _, _) = self.build(self.root, &roll);
-        let mut unmapped: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+        let mut unmapped: std::collections::BTreeMap<String, f32> =
+            std::collections::BTreeMap::new();
         for step in steps {
             for (k, v) in step {
                 if !self.channel_leaf.contains_key(k) {
@@ -611,7 +704,11 @@ impl BoundOntology {
         }
         let unmapped: Vec<(String, f32)> = unmapped.into_iter().collect();
         let coverage = root.coverage;
-        AttributionTree { root, unmapped, coverage }
+        AttributionTree {
+            root,
+            unmapped,
+            coverage,
+        }
     }
 
     /// Recursive roll-up; returns the node value plus (present, total)
@@ -698,12 +795,24 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 }
 
 impl Coverage {
-    pub fn is_complete(self) -> bool { matches!(self, Coverage::Complete) }
-    pub fn label(self) -> String { match self { Coverage::Complete => "complete".into(), Coverage::Partial { present, total } => format!("partial ({present}/{total})") } }
+    pub fn is_complete(self) -> bool {
+        matches!(self, Coverage::Complete)
+    }
+    pub fn label(self) -> String {
+        match self {
+            Coverage::Complete => "complete".into(),
+            Coverage::Partial { present, total } => format!("partial ({present}/{total})"),
+        }
+    }
 }
 
 impl Contract {
-    fn as_str(self) -> &'static str { match self { Contract::Avionics => "avionics", Contract::Mission => "mission" } }
+    fn as_str(self) -> &'static str {
+        match self {
+            Contract::Avionics => "avionics",
+            Contract::Mission => "mission",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -739,7 +848,9 @@ label = "Root"
 [[node]]
 id = "root"
 label = "Again""#;
-        assert!(Ontology::parse_str(dup).unwrap_err().contains("duplicate node id `root`"));
+        assert!(Ontology::parse_str(dup)
+            .unwrap_err()
+            .contains("duplicate node id `root`"));
 
         let missing = r#"version = "v1"
 [[node]]
@@ -749,7 +860,9 @@ label = "Root"
 id = "a"
 label = "A"
 parent = "nope""#;
-        assert!(Ontology::parse_str(missing).unwrap_err().contains("unknown parent `nope`"));
+        assert!(Ontology::parse_str(missing)
+            .unwrap_err()
+            .contains("unknown parent `nope`"));
 
         let cycle = r#"version = "v1"
 [[node]]
@@ -775,7 +888,9 @@ label = "R1"
 [[node]]
 id = "r2"
 label = "R2""#;
-        assert!(Ontology::parse_str(roots).unwrap_err().contains("exactly one root"));
+        assert!(Ontology::parse_str(roots)
+            .unwrap_err()
+            .contains("exactly one root"));
 
         let mixed = r#"version = "v1"
 [[node]]
@@ -790,7 +905,9 @@ channels = ["gyro_p"]
 id = "b"
 label = "B"
 parent = "a""#;
-        assert!(Ontology::parse_str(mixed).unwrap_err().contains("both channels and children"));
+        assert!(Ontology::parse_str(mixed)
+            .unwrap_err()
+            .contains("both channels and children"));
     }
 
     #[test]
@@ -809,7 +926,9 @@ id = "b"
 label = "B"
 parent = "root"
 channels = ["gyro_p"]"#;
-        assert!(Ontology::parse_str(dup).unwrap_err().contains("appears in both"));
+        assert!(Ontology::parse_str(dup)
+            .unwrap_err()
+            .contains("appears in both"));
 
         let unknown = r#"version = "v1"
 [[node]]
@@ -820,7 +939,9 @@ id = "a"
 label = "A"
 parent = "root"
 channels = ["not_a_channel"]"#;
-        assert!(Ontology::parse_str(unknown).unwrap_err().contains("unknown channel `not_a_channel`"));
+        assert!(Ontology::parse_str(unknown)
+            .unwrap_err()
+            .contains("unknown channel `not_a_channel`"));
 
         let misplaced = r#"version = "v1"
 [[node]]
@@ -831,7 +952,9 @@ id = "a"
 label = "A"
 parent = "root"
 channels = ["pickup_distance"]"#;
-        assert!(Ontology::parse_str(misplaced).unwrap_err().contains("mission channel"));
+        assert!(Ontology::parse_str(misplaced)
+            .unwrap_err()
+            .contains("mission channel"));
     }
 
     #[test]
@@ -849,7 +972,9 @@ id = "m"
 label = "Mission"
 parent = "v"
 contract = "mission""#;
-        assert!(Ontology::parse_str(src).unwrap_err().contains("conflicts with parent"));
+        assert!(Ontology::parse_str(src)
+            .unwrap_err()
+            .contains("conflicts with parent"));
     }
 
     #[test]
@@ -870,7 +995,9 @@ contract = "mission""#;
     #[test]
     fn bind_rejects_an_unknown_width_and_missing_coverage() {
         let ont = Ontology::embedded().unwrap();
-        let err = ont.bind(&crate::contracts::feature_names_for(7)).unwrap_err();
+        let err = ont
+            .bind(&crate::contracts::feature_names_for(7))
+            .unwrap_err();
         assert!(err.contains("7 channels"), "{err}");
 
         let partial = r#"
@@ -902,7 +1029,12 @@ channels = ["gyro_p"]
         values.insert("sim_time".to_string(), 0.1f32);
 
         let tree = bound.attribute(&values);
-        let vehicle = tree.root.children.iter().find(|n| n.id == "vehicle").unwrap();
+        let vehicle = tree
+            .root
+            .children
+            .iter()
+            .find(|n| n.id == "vehicle")
+            .unwrap();
         assert!((vehicle.net - 0.3).abs() < 1e-6);
         assert!((vehicle.magnitude - 0.7).abs() < 1e-6);
         assert!((tree.root.net - 0.4).abs() < 1e-6);
@@ -936,7 +1068,13 @@ channels = ["gyro_p"]
         values.insert("not_mapped".to_string(), 0.3f32);
 
         let tree = bound.attribute(&values);
-        assert_eq!(tree.coverage, Coverage::Partial { present: 1, total: 19 });
+        assert_eq!(
+            tree.coverage,
+            Coverage::Partial {
+                present: 1,
+                total: 19
+            }
+        );
         assert_eq!(tree.unmapped, vec![("not_mapped".to_string(), 0.3)]);
         assert_eq!(tree.root.magnitude, 0.5);
     }

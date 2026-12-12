@@ -83,19 +83,29 @@ impl Provenance {
             "- **Checkpoint digest**: {}\n",
             self.checkpoint_digest.as_deref().unwrap_or("—")
         ));
-        md.push_str(&format!("- **Ontology version**: {}\n", self.ontology_version));
-        md.push_str(&format!("- **Ontology digest**: {}\n", self.ontology_digest));
+        md.push_str(&format!(
+            "- **Ontology version**: {}\n",
+            self.ontology_version
+        ));
+        md.push_str(&format!(
+            "- **Ontology digest**: {}\n",
+            self.ontology_digest
+        ));
         md.push_str(&format!("- **Episode**: {}\n", self.episode));
         md.push_str(&format!(
             "- **Action dim**: {}\n",
-            self.action_dim.map(|d| d.to_string()).unwrap_or_else(|| "—".into())
+            self.action_dim
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| "—".into())
         ));
         for src in &self.sources {
             md.push_str(&format!(
                 "- source: {}, method: {}, IG steps: {}, baseline: {}, coverage: {}, scope: {}\n",
                 src.source.label(),
                 src.method,
-                src.ig_steps.map(|s| s.to_string()).unwrap_or_else(|| "—".into()),
+                src.ig_steps
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "—".into()),
                 src.baseline.label(),
                 src.coverage.label(),
                 src.scope,
@@ -186,7 +196,10 @@ mod tests {
                     method: "grad_input".into(),
                     ig_steps: None,
                     baseline: BaselineKind::Absent,
-                    coverage: Coverage::Partial { present: 5, total: 19 },
+                    coverage: Coverage::Partial {
+                        present: 5,
+                        total: 19,
+                    },
                     scope: "taken action (all dims), top-k".into(),
                 },
                 SourceProvenance {

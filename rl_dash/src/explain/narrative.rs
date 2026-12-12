@@ -108,8 +108,7 @@ pub fn build_episode_report(ctx: &ReportContext<'_>) -> EpisodeReport {
         md.push_str(&format!(
             "integrated gradients, {ig_steps} steps, episode-mean baseline — {action} command, complete\n\n"
         ));
-        let mut children: Vec<&rl_agent::ontology::NodeValue> =
-            tree.root.children.iter().collect();
+        let mut children: Vec<&rl_agent::ontology::NodeValue> = tree.root.children.iter().collect();
         children.sort_by(|a, b| {
             b.magnitude
                 .total_cmp(&a.magnitude)
@@ -620,7 +619,10 @@ mod tests {
                     method: "grad_input".into(),
                     ig_steps: None,
                     baseline: crate::explain::provenance::BaselineKind::Absent,
-                    coverage: rl_agent::ontology::Coverage::Partial { present: 5, total: 19 },
+                    coverage: rl_agent::ontology::Coverage::Partial {
+                        present: 5,
+                        total: 19,
+                    },
                     scope: "taken action (all dims), top-k".into(),
                 },
                 crate::explain::provenance::SourceProvenance {
@@ -660,7 +662,10 @@ mod tests {
     #[test]
     fn report_includes_provenance_concept_summary_and_limitations() {
         let names = rl_agent::contracts::feature_names_for(19);
-        let bound = rl_agent::ontology::Ontology::embedded().unwrap().bind(&names).unwrap();
+        let bound = rl_agent::ontology::Ontology::embedded()
+            .unwrap()
+            .bind(&names)
+            .unwrap();
         let mut v = vec![0.0f32; 19];
         v[0] = 0.5; // gyro_p
         v[1] = -0.2; // gyro_q
@@ -672,13 +677,19 @@ mod tests {
         assert!(md.contains("Vehicle state"), "{md}");
         assert!(md.contains("## Decision Appendix"), "{md}");
         assert!(md.contains("## Limitations"), "{md}");
-        assert!(md.contains("not proof of causation") || md.contains("not causation"), "{md}");
+        assert!(
+            md.contains("not proof of causation") || md.contains("not causation"),
+            "{md}"
+        );
     }
 
     #[test]
     fn report_without_attributions_says_unavailable_instead_of_blank() {
         let names = rl_agent::contracts::feature_names_for(19);
-        let bound = rl_agent::ontology::Ontology::embedded().unwrap().bind(&names).unwrap();
+        let bound = rl_agent::ontology::Ontology::embedded()
+            .unwrap()
+            .bind(&names)
+            .unwrap();
         let p = test_provenance();
         let md = build_episode_report(&context(&frames(), &names, &bound, &[], &p)).markdown;
         assert!(md.contains("No integrated-gradient attributions"), "{md}");
@@ -687,7 +698,10 @@ mod tests {
     #[test]
     fn identical_inputs_produce_byte_identical_reports() {
         let names = rl_agent::contracts::feature_names_for(19);
-        let bound = rl_agent::ontology::Ontology::embedded().unwrap().bind(&names).unwrap();
+        let bound = rl_agent::ontology::Ontology::embedded()
+            .unwrap()
+            .bind(&names)
+            .unwrap();
         let attrs = vec![(10u32, vec![0.1f32; 19])];
         let p = test_provenance();
         let a = build_episode_report(&context(&frames(), &names, &bound, &attrs, &p)).markdown;

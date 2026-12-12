@@ -4,7 +4,7 @@
 use crate::flight::obs;
 use crate::flight::reader::{self, EpisodeMeta};
 use crate::flight::wire::Sample;
-use crate::model::{RunModel, MetricsRecord};
+use crate::model::{MetricsRecord, RunModel};
 use eframe::egui;
 use egui_plot::{Line, Plot, PlotPoints};
 use std::sync::mpsc;
@@ -399,7 +399,9 @@ impl ExplainTab {
                             .topk_features
                             .get(i)
                             .and_then(|rows| rows.get(k))
-                            .map(|(idx, _)| format!("  [{}]", ontology_view::driver_path(b, &names, *idx)))
+                            .map(|(idx, _)| {
+                                format!("  [{}]", ontology_view::driver_path(b, &names, *idx))
+                            })
                             .unwrap_or_default(),
                         None => String::new(),
                     };
@@ -435,17 +437,23 @@ impl ExplainTab {
                 if trends.is_empty() {
                     ui.label("no decision traces in this run");
                 } else {
-                    ui.collapsing("Concept reliance — top-k trace, taken action (all dims) — partial", |ui| {
-                        let plot_id = egui::Id::new("concept_trend_plot");
-                        egui_plot::Plot::new(plot_id)
-                            .show(ui, |plot_ui| {
+                    ui.collapsing(
+                        "Concept reliance — top-k trace, taken action (all dims) — partial",
+                        |ui| {
+                            let plot_id = egui::Id::new("concept_trend_plot");
+                            egui_plot::Plot::new(plot_id).show(ui, |plot_ui| {
                                 for trend in &trends {
                                     plot_ui.line(
-                                        egui_plot::Line::new(&trend.concept, egui_plot::PlotPoints::new(trend.points.clone())).name(&trend.concept),
+                                        egui_plot::Line::new(
+                                            &trend.concept,
+                                            egui_plot::PlotPoints::new(trend.points.clone()),
+                                        )
+                                        .name(&trend.concept),
                                     );
                                 }
                             });
-                    });
+                        },
+                    );
                 }
             }
         }
@@ -1000,14 +1008,11 @@ impl ExplainTab {
             .as_ref()
             .and_then(|h| h.action_labels.get(dim).cloned())
             .unwrap_or_else(|| format!("dim {dim}"));
-        let frame = self
-            .card_frames
-            .as_ref()
-            .and_then(|(_, fs)| {
-                fs.iter()
-                    .find(|f| f.episode == episode && f.step == step)
-                    .cloned()
-            });
+        let frame = self.card_frames.as_ref().and_then(|(_, fs)| {
+            fs.iter()
+                .find(|f| f.episode == episode && f.step == step)
+                .cloned()
+        });
         let trace = self
             .selected_iteration
             .and_then(|i| run.records.get(i))
@@ -1056,7 +1061,9 @@ impl ExplainTab {
                 ui.label(format!("source: IG, {action} command: complete"));
                 match policy {
                     Some((entropy, mu)) => {
-                        ui.label(format!("policy: entropy {entropy:.3} · μ[{action}] {mu:+.3}"));
+                        ui.label(format!(
+                            "policy: entropy {entropy:.3} · μ[{action}] {mu:+.3}"
+                        ));
                     }
                     None => {
                         ui.label("policy: not traced");
@@ -1194,7 +1201,10 @@ impl ExplainTab {
                     .unwrap_or_default()
             });
         let (ontology_version, ontology_digest) = match bound {
-            Some(b) => (b.version().to_string(), format!("{:016x}", b.content_hash())),
+            Some(b) => (
+                b.version().to_string(),
+                format!("{:016x}", b.content_hash()),
+            ),
             None => ("none".to_string(), "none".to_string()),
         };
         // The action dim is only provenance-worthy when attributions exist.
@@ -1455,11 +1465,7 @@ pub fn top_driver_labels(
 /// skipped (checked cast, not a wrapping `as`). Frames passed in are already
 /// episode-scoped; the frame's own episode is checked anyway as a guard.
 /// Result is sorted by step then rule and deduplicated.
-pub fn episode_violations(
-    run: &RunModel,
-    episode: u32,
-    frames: &[Sample],
-) -> Vec<(u32, String)> {
+pub fn episode_violations(run: &RunModel, episode: u32, frames: &[Sample]) -> Vec<(u32, String)> {
     let mut out: Vec<(u32, String)> = Vec::new();
     for record in &run.records {
         let Ok(iteration) = u32::try_from(record.iteration) else {
@@ -1701,18 +1707,12 @@ pub fn notable_decisions(
     // required step/kind/rule display order is preserved) to make entries
     // equal on the dedup key adjacent for `dedup_by`.
     out.sort_by(|a, b| {
-        (
-            a.step,
-            kind_rank(&a.kind),
-            kind_rule(&a.kind),
-            a.iteration,
-        )
-            .cmp(&(
-                b.step,
-                kind_rank(&b.kind),
-                kind_rule(&b.kind),
-                b.iteration,
-            ))
+        (a.step, kind_rank(&a.kind), kind_rule(&a.kind), a.iteration).cmp(&(
+            b.step,
+            kind_rank(&b.kind),
+            kind_rule(&b.kind),
+            b.iteration,
+        ))
     });
     out.dedup_by(|a, b| {
         kind_rank(&a.kind) == kind_rank(&b.kind)
@@ -1784,7 +1784,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut tab = ExplainTab::new();
-        tab.spawn_heatmap_job(dir.clone(), vec![vec![0.0; 19]], vec![0.0; 19], vec![0], 4, 0);
+        tab.spawn_heatmap_job(
+            dir.clone(),
+            vec![vec![0.0; 19]],
+            vec![0.0; 19],
+            vec![0],
+            4,
+            0,
+        );
         assert!(tab.computing_heatmap);
 
         let start = std::time::Instant::now();
@@ -1905,7 +1912,10 @@ mod tests {
             feature_names: Some(vec!["manifest_name".into()]),
             ..Default::default()
         });
-        assert_eq!(feature_names_for_run(&run, dir.to_str().unwrap()), vec!["manifest_name"]);
+        assert_eq!(
+            feature_names_for_run(&run, dir.to_str().unwrap()),
+            vec!["manifest_name"]
+        );
 
         run.manifest = Some(crate::model::RunManifest::default());
         let cfg = rl_agent::net::NetConfig {
@@ -2013,17 +2023,18 @@ mod tests {
         }];
         let frames = vec![Sample::test_frame(4, 3)];
         let entries = notable_decisions(&run, Some(0), 4, &frames, None, 0, None, 5);
-        assert!(entries.iter().all(|e| !matches!(
-            e.kind,
-            NotableKind::EntropySpike { .. }
-        )), "{entries:?}");
+        assert!(
+            entries
+                .iter()
+                .all(|e| !matches!(e.kind, NotableKind::EntropySpike { .. })),
+            "{entries:?}"
+        );
 
         let frames3 = vec![Sample::test_frame(3, 0)];
         let entries3 = notable_decisions(&run, Some(0), 3, &frames3, None, 0, None, 5);
-        assert!(entries3.iter().any(|e| matches!(
-            e.kind,
-            NotableKind::EntropySpike { .. }
-        )));
+        assert!(entries3
+            .iter()
+            .any(|e| matches!(e.kind, NotableKind::EntropySpike { .. })));
     }
 
     #[test]
@@ -2057,13 +2068,16 @@ mod tests {
             }),
             ..Default::default()
         }];
-        let frames = vec![Sample {
-            iteration: 3,
-            ..Sample::test_frame(2, 4)
-        }, Sample {
-            iteration: 3,
-            ..Sample::test_frame(2, 6)
-        }];
+        let frames = vec![
+            Sample {
+                iteration: 3,
+                ..Sample::test_frame(2, 4)
+            },
+            Sample {
+                iteration: 3,
+                ..Sample::test_frame(2, 6)
+            },
+        ];
         assert_eq!(
             decision_violations(&run, 2, &frames, 6),
             vec!["rule-b".to_string()]
@@ -2098,10 +2112,7 @@ mod tests {
         assert_eq!(trace_sample_at(&trace, 4, 7), Some(1));
         assert_eq!(trace_sample_at(&trace, 3, 7), None);
         assert_eq!(trace_sample_at(&trace, 4, 0), None);
-        assert_eq!(
-            card_policy_stats(Some(&trace), 4, 7, 1),
-            Some((2.5, 1.2))
-        );
+        assert_eq!(card_policy_stats(Some(&trace), 4, 7, 1), Some((2.5, 1.2)));
         assert_eq!(card_policy_stats(Some(&trace), 3, 0, 9), None);
         assert_eq!(card_policy_stats(None, 3, 0, 0), None);
     }
@@ -2151,7 +2162,10 @@ mod tests {
         ];
         let entries = notable_decisions(&run, None, 4, &[], None, 0, None, 5);
         assert_eq!(entries.len(), 20, "capped at 20");
-        assert!(entries.windows(2).all(|w| w[0].step <= w[1].step), "{entries:?}");
+        assert!(
+            entries.windows(2).all(|w| w[0].step <= w[1].step),
+            "{entries:?}"
+        );
         assert_eq!(
             entries.iter().filter(|e| e.step == 0).count(),
             1,
@@ -2197,9 +2211,12 @@ mod tests {
             .find(|e| matches!(e.kind, NotableKind::Magnitude { .. }))
             .expect("magnitude entry");
         assert_eq!(m.iteration, None, "{entries:?}");
-        assert!(entries
-            .iter()
-            .any(|e| e.step == 11 && e.iteration.is_none()), "{entries:?}");
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.step == 11 && e.iteration.is_none()),
+            "{entries:?}"
+        );
         let label = notable_label(m);
         assert!(!label.contains("iteration"), "{label}");
         assert!(label.contains("step 10"), "{label}");
@@ -2235,7 +2252,10 @@ mod tests {
             .find(|e| matches!(e.kind, NotableKind::Conformance { .. }))
             .unwrap();
         let label = notable_label(v);
-        assert!(label.starts_with("unplaced (iteration 7, step 9)"), "{label}");
+        assert!(
+            label.starts_with("unplaced (iteration 7, step 9)"),
+            "{label}"
+        );
     }
 }
 
@@ -2304,7 +2324,10 @@ fn concept_trend_averages_per_sample_and_skips_records_without_traces() {
         .bind(&names)
         .unwrap();
     let trends = concept_trend(&run, &bound, &names);
-    let vehicle = trends.iter().find(|t| t.concept == "Vehicle state").unwrap();
+    let vehicle = trends
+        .iter()
+        .find(|t| t.concept == "Vehicle state")
+        .unwrap();
     assert_eq!(vehicle.points, vec![[1.0, 3.0], [3.0, 0.5]]);
 }
 
@@ -2346,7 +2369,11 @@ pub fn concept_trend(
         let trace = record.decision_trace.as_ref().unwrap();
         for sample_idx in 0..trace.sample_steps.len() {
             if sample_idx < trace.topk_features.len() {
-                let tree = ontology_view::sample_tree(bound, feature_names, &trace.topk_features[sample_idx]);
+                let tree = ontology_view::sample_tree(
+                    bound,
+                    feature_names,
+                    &trace.topk_features[sample_idx],
+                );
                 for child in &tree.root.children {
                     all_labels.insert(child.label.clone());
                 }
