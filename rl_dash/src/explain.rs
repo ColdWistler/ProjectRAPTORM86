@@ -932,23 +932,8 @@ impl ExplainTab {
                 return;
             }
             for e in &entries {
-                let detail = match &e.kind {
-                    NotableKind::EntropySpike { ratio } => format!("entropy spike ×{ratio:.1}"),
-                    NotableKind::Conformance { rule } => format!("violation {rule}"),
-                    // IG is the COMPLETE per-dim attribution, unlike the
-                    // partial joint trace top-k; the label says which is which.
-                    NotableKind::Magnitude { magnitude } => {
-                        format!("IG magnitude {magnitude:.2} (complete per dim)")
-                    }
-                };
-                let unplaced = || {
-                    format!(
-                        "unplaced (iteration {}, step {}) — {detail}",
-                        e.iteration, e.step
-                    )
-                };
                 if !e.placeable {
-                    ui.label(egui::RichText::new(unplaced()).weak());
+                    ui.label(egui::RichText::new(notable_label(e)).weak());
                     continue;
                 }
                 let row = self
@@ -956,16 +941,10 @@ impl ExplainTab {
                     .as_ref()
                     .and_then(|h| h.row_steps.iter().position(|&s| s == e.step));
                 let Some(row) = row else {
-                    ui.label(egui::RichText::new(unplaced()).weak());
+                    ui.label(egui::RichText::new(notable_label(e)).weak());
                     continue;
                 };
-                if ui
-                    .button(format!(
-                        "step {} — {detail} (iteration {})",
-                        e.step, e.iteration
-                    ))
-                    .clicked()
-                {
+                if ui.button(notable_label(e)).clicked() {
                     self.selected_cell = Some((row, self.action_dim));
                 }
             }
@@ -1410,7 +1389,10 @@ pub enum NotableKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NotableDecision {
     pub kind: NotableKind,
-    pub iteration: i64,
+    /// The record iteration the entry came from. `None` when no stored
+    /// record backs the entry (e.g. a magnitude row with no matching
+    /// frame): the UI must not invent an iteration for it.
+    pub iteration: Option<i64>,
     pub step: u32,
     pub episode: u32,
     /// `true` when a heatmap row exists for `step`, so the entry can be
@@ -1435,14 +1417,49 @@ fn kind_rule(kind: &NotableKind) -> &str {
     }
 }
 
+/// The source/rule part of a timeline label.
+fn notable_detail(kind: &NotableKind) -> String {
+    match kind {
+        NotableKind::EntropySpike { ratio } => format!("entropy spike ×{ratio:.1}"),
+        NotableKind::Conformance { rule } => format!("violation {rule}"),
+        // IG is the COMPLETE per-dim attribution, unlike the partial joint
+        // trace top-k; the label says which is which.
+        NotableKind::Magnitude { magnitude } => {
+            format!("IG magnitude {magnitude:.2} (complete per dim)")
+        }
+    }
+}
+
+/// Display label for one timeline entry. The iteration appears only when
+/// the entry actually carries one — a magnitude entry without a matching
+/// frame renders without an iteration rather than inventing `iteration 0`.
+fn notable_label(e: &NotableDecision) -> String {
+    let detail = notable_detail(&e.kind);
+    let iter = |e: &NotableDecision| match e.iteration {
+        Some(it) => format!("iteration {it}, "),
+        None => String::new(),
+    };
+    if e.placeable {
+        match e.iteration {
+            Some(it) => format!("step {} — {detail} (iteration {it})", e.step),
+            None => format!("step {} — {detail}", e.step),
+        }
+    } else {
+        // The conformance unplaced format stays exactly
+        // `unplaced (iteration 7, step 9) — …`.
+        format!("unplaced ({}step {}) — {detail}", iter(e), e.step)
+    }
+}
+
 /// Notable decisions of one episode: entropy spikes from the selected trace
 /// (filtered to this episode), conformance violations joined to frames on
 /// `(iteration, step)`, and the top heatmap rows by concept magnitude.
 ///
-/// Deduplicated by `(kind, iteration, step, rule)`, sorted by step then kind
-/// rank then rule, capped at 20. An entry is placeable only when the heatmap
-/// has a row with its step; a violation with no matching frame stays in the
-/// list as unplaced so it is reported rather than dropped.
+/// Deduplicated by `(kind, iteration, step, rule)`, sorted by step, then kind
+/// rank, then iteration (tiebreaker before rule so `dedup_by` sees equal keys
+/// adjacent), then rule; capped at 20. An entry is placeable only when the
+/// heatmap has a row with its step; a violation with no matching frame stays
+/// in the list as unplaced so it is reported rather than dropped.
 #[allow(clippy::too_many_arguments)]
 pub fn notable_decisions(
     run: &RunModel,
@@ -1487,7 +1504,7 @@ pub fn notable_decisions(
                             kind: NotableKind::EntropySpike {
                                 ratio: (e / mean) as f32,
                             },
-                            iteration: record.iteration,
+                            iteration: Some(record.iteration),
                             step,
                             episode,
                             placeable: row_has_step(step),
@@ -1517,7 +1534,7 @@ pub fn notable_decisions(
                 .any(|f| f.episode == episode && f.iteration == iteration && f.step == step);
             out.push(NotableDecision {
                 kind: NotableKind::Conformance { rule: rule.clone() },
-                iteration: record.iteration,
+                iteration: Some(record.iteration),
                 step,
                 episode,
                 placeable: matched && row_has_step(step),
@@ -1537,11 +1554,13 @@ pub fn notable_decisions(
         }
         rows.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (magnitude, step) in rows.into_iter().take(top_n) {
+            // The heatmap carries no iteration; take it from the matching
+            // frame when one exists, and leave it `None` otherwise rather
+            // than inventing `iteration 0`.
             let iteration = frames
                 .iter()
                 .find(|f| f.episode == episode && f.step == step)
-                .map(|f| i64::from(f.iteration))
-                .unwrap_or(0);
+                .map(|f| i64::from(f.iteration));
             out.push(NotableDecision {
                 kind: NotableKind::Magnitude { magnitude },
                 iteration,
@@ -1552,9 +1571,21 @@ pub fn notable_decisions(
         }
     }
 
+    // Iteration sits in the sort key (before rule) so that entries equal on
+    // the full dedup key land next to each other and `dedup_by` catches them.
     out.sort_by(|a, b| {
-        (a.step, kind_rank(&a.kind), kind_rule(&a.kind))
-            .cmp(&(b.step, kind_rank(&b.kind), kind_rule(&b.kind)))
+        (
+            a.step,
+            kind_rank(&a.kind),
+            a.iteration,
+            kind_rule(&a.kind),
+        )
+            .cmp(&(
+                b.step,
+                kind_rank(&b.kind),
+                b.iteration,
+                kind_rule(&b.kind),
+            ))
     });
     out.dedup_by(|a, b| {
         kind_rank(&a.kind) == kind_rank(&b.kind)
@@ -2001,6 +2032,85 @@ mod tests {
             1,
             "dedup by (kind, iteration, step, rule)"
         );
+    }
+
+    #[test]
+    fn dedup_catches_a_repeated_iteration_in_pathological_order() {
+        // The same (kind, iteration, step, rule) appearing as 1, 2, 1 must
+        // collapse the two iteration-1 entries; iteration is in the sort key
+        // so equal dedup keys land adjacent.
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        let rec = |iteration: i64| crate::model::MetricsRecord {
+            iteration,
+            conformance: Some(crate::model::ConformanceSummary {
+                violating_steps: vec![(5, "rule-a".to_string())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        run.records = vec![rec(1), rec(2), rec(1)];
+        let entries = notable_decisions(&run, None, 4, &[], None, 0, None, 5);
+        let step5: Vec<&NotableDecision> = entries.iter().filter(|e| e.step == 5).collect();
+        assert_eq!(step5.len(), 2, "iterations 1 and 2, not 1,2,1: {entries:?}");
+        assert_eq!(step5[0].iteration, Some(1));
+        assert_eq!(step5[1].iteration, Some(2));
+    }
+
+    #[test]
+    fn magnitude_entry_without_a_frame_carries_no_invented_iteration() {
+        let names = rl_agent::contracts::feature_names_for(19);
+        let bound = rl_agent::ontology::Ontology::embedded()
+            .unwrap()
+            .bind(&names)
+            .unwrap();
+        let h = crate::explain::tests_support::heatmap(names);
+        let run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        // No frames: the magnitude entry must not claim `iteration 0`.
+        let entries = notable_decisions(&run, None, 1, &[], Some(&h), 0, Some(&bound), 5);
+        let m = entries
+            .iter()
+            .find(|e| matches!(e.kind, NotableKind::Magnitude { .. }))
+            .expect("magnitude entry");
+        assert_eq!(m.iteration, None, "{entries:?}");
+        assert!(entries
+            .iter()
+            .any(|e| e.step == 11 && e.iteration.is_none()), "{entries:?}");
+        let label = notable_label(m);
+        assert!(!label.contains("iteration"), "{label}");
+        assert!(label.contains("step 10"), "{label}");
+
+        // With a matching frame, the frame's stored iteration is used.
+        let frames = vec![Sample {
+            iteration: 42,
+            ..Sample::test_frame(1, 11)
+        }];
+        let entries = notable_decisions(&run, None, 1, &frames, Some(&h), 0, Some(&bound), 5);
+        let m = entries
+            .iter()
+            .find(|e| matches!(e.kind, NotableKind::Magnitude { .. }) && e.step == 11)
+            .unwrap();
+        assert_eq!(m.iteration, Some(42));
+        assert!(notable_label(m).contains("(iteration 42)"));
+    }
+
+    #[test]
+    fn unplaced_conformance_label_keeps_the_required_format() {
+        let mut run = crate::model::RunModel::new(std::path::PathBuf::from("unused"));
+        run.records = vec![crate::model::MetricsRecord {
+            iteration: 7,
+            conformance: Some(crate::model::ConformanceSummary {
+                violating_steps: vec![(9, "no-frame".into())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let entries = notable_decisions(&run, None, 4, &[], None, 0, None, 5);
+        let v = entries
+            .iter()
+            .find(|e| matches!(e.kind, NotableKind::Conformance { .. }))
+            .unwrap();
+        let label = notable_label(v);
+        assert!(label.starts_with("unplaced (iteration 7, step 9)"), "{label}");
     }
 }
 
