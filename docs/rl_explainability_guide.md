@@ -247,7 +247,7 @@ Under the heatmap, a summary for the selected action dimension:
 
 - Each leaf's `magnitude` is summed across every computed step, rolled up the tree,
   and the top-level concepts are ranked.
-- A row per concept: label, magnitude bar, net, coverage.
+- A row per concept: label, net, magnitude, coverage (ranked by magnitude).
 - Header: method, IG steps, baseline (episode mean), episode, action dimension, step count.
 - Source/fidelity: **IG, complete per action dimension, episode-mean baseline**.
 
@@ -275,7 +275,7 @@ A compact list above the card, each entry jumping into the card. Every entry car
   `sample_episodes == selected episode`, using `entropy > 2× mean`. The entry keeps
   the trace's `sample_episodes` and `sample_steps` (rollout step). It opens the card
   only when a heatmap row with that `(episode, rollout step)` exists; otherwise it
-  is shown as "no stored observation at this step".
+  is shown as an unplaced entry labelled with its iteration and rollout step.
 - **Conformance violations** — the record's `iteration` is part of the key. A
   violation `(step, rule)` in the record for iteration *i* joins to a frame with
   `frame.iteration == i && frame.step == step`; the matching frame's `episode` selects
@@ -298,7 +298,6 @@ with no traces says so.
 Source/fidelity: **top-k trace, partial and joint over the taken action**.
 
 ### Export
-
 
 **Export Report** writes a Markdown and an HTML decision audit for the selected
 episode:
@@ -369,8 +368,7 @@ check.
 These ship as-is in 0.3.0. Nothing here is claimed to work.
 
 - **Attribution is not causation.** Correlation from attribution does not imply
-  causal effect; the report supports assurance review but does not certify the
-- **policy**.
+  causal effect; the report supports assurance review but does not certify the policy.
 - **Heavy attribution needs a recorded observation sidecar.** Runs recorded
   before stream v3, or with `--stream off`, have no `obs.bin`; the Explain tab
   says so explicitly.
@@ -380,8 +378,9 @@ These ship as-is in 0.3.0. Nothing here is claimed to work.
   Violations panel renders what `metrics.jsonl` recorded. A retroactive
   "re-check this old run" control is a follow-up.
 - **Attribution is per-episode in the GUI, not per-step.** The heatmap renders one
-  summarized cell per `(episode step, action dimension)`; per-step tooltips are
-  post-v1.
+  summarized cell per `(episode step, action dimension)`; cells have hover
+  tooltips showing the stored cell value and the concept roll-up; there is no
+  per-step time series yet.
 - **The engine uses the run's final normalizer.** Raw-unit counterfactuals use the
   final statistics; stored observations are already normalized, so IG and saliency
   on them are exact.

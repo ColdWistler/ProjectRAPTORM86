@@ -131,9 +131,13 @@ pub fn build_episode_report(ctx: &ReportContext<'_>) -> EpisodeReport {
             ));
         }
         md.push('\n');
-    } else {
+    } else if ctx.attributions.is_empty() {
         md.push_str(
             "*No integrated-gradient attributions were computed for this episode; compute the heatmap first.*\n\n",
+        );
+    } else {
+        md.push_str(
+            "*Integrated-gradient attributions are present, but no ontology is bound to this run; bind an ontology to roll them up.*\n\n",
         );
     }
 
@@ -150,6 +154,7 @@ pub fn build_episode_report(ctx: &ReportContext<'_>) -> EpisodeReport {
         frames.iter().map(|f| (f.step, f)).collect();
     if let Some(trace) = trace {
         if !trace.topk_features.is_empty() {
+            md.push_str("*Source: top-k trace, taken action (all dims) — partial.*\n\n");
             md.push_str(
                 "| Rollout step | Episode step | Phase | Top Drivers | Concept | Rationale |\n",
             );
@@ -388,8 +393,11 @@ pub fn build_episode_report(ctx: &ReportContext<'_>) -> EpisodeReport {
                 md.push('\n');
             }
         }
-        None => md.push_str(
+        None if ctx.attributions.is_empty() => md.push_str(
             "*No integrated-gradient attributions were computed for this episode; compute the heatmap first.*\n\n",
+        ),
+        None => md.push_str(
+            "*Integrated-gradient attributions are present, but no ontology is bound to this run; bind an ontology to roll them up.*\n\n",
         ),
     }
 
@@ -498,6 +506,10 @@ mod tests {
         // spells out what the rule asked for.
         assert!(md.contains("| a-rule | critical | 1 |"), "{md}");
         assert!(md.contains("Never do the forbidden thing"), "{md}");
+        assert!(
+            md.contains("top-k trace, taken action (all dims) — partial"),
+            "{md}"
+        );
     }
 
     #[test]
@@ -707,5 +719,27 @@ mod tests {
         let a = build_episode_report(&context(&frames(), &names, &bound, &attrs, &p)).markdown;
         let b = build_episode_report(&context(&frames(), &names, &bound, &attrs, &p)).markdown;
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn attributions_without_an_ontology_are_reported_honestly() {
+        let names = rl_agent::contracts::feature_names_for(19);
+        let p = test_provenance();
+        let ctx = ReportContext {
+            run_dir: std::path::Path::new("unused"),
+            title: "Episode 3",
+            frames: &[],
+            feature_names: &names,
+            trace: None,
+            violations: &[],
+            catalog: &[],
+            attributions: &[(10u32, vec![0.1f32; 19])],
+            action_dim: Some(1),
+            ontology: None,
+            provenance: &p,
+        };
+        let md = build_episode_report(&ctx).markdown;
+        assert!(md.contains("no ontology is bound"), "{md}");
+        assert!(!md.contains("No integrated-gradient attributions"), "{md}");
     }
 }

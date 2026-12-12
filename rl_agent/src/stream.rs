@@ -317,7 +317,7 @@ const _: () = assert!(std::mem::size_of::<Frame>() == FRAME_BYTES);
 pub struct ObsRecord {
     /// Episode counter, monotonic across the run.
     pub episode: u32,
-    /// Step index within the episode.
+    /// Rollout step (global across the run), not episode-relative.
     pub step: u32,
     /// Post-normalization observation vector (what the policy consumed).
     pub values: [f32; crate::contracts::MISSION_OBS_DIM],

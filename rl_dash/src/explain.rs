@@ -931,7 +931,7 @@ impl ExplainTab {
     /// card); an unplaced one renders as a weak label with its iteration and
     /// step, since no frame in this episode matches it.
     fn render_notable_decisions(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.collapsing("Notable Decisions", |ui| {
+        ui.collapsing("Notable Decisions (top 5)", |ui| {
             let Some(run) = run else {
                 ui.label("No run selected.");
                 return;
@@ -2334,7 +2334,6 @@ fn concept_trend_averages_per_sample_and_skips_records_without_traces() {
 /// A run-level concept reliance trend: a concept name and its mean-magnitude
 /// points across trace records.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)]
 pub struct ConceptTrend {
     pub concept: String,
     pub points: Vec<[f64; 2]>, // [iteration, mean magnitude over the trace samples]
@@ -2342,11 +2341,6 @@ pub struct ConceptTrend {
 
 /// Compute per-record mean magnitude for each root-child concept active in
 /// the bound ontology, across all records that carry a decision trace.
-///
-/// Points are emitted per record in declaration order; records without a trace
-/// are skipped. If the bound ontology is present but no records carry a trace,
-/// the caller should render a "no decision traces in this run" line instead.
-#[allow(dead_code)]
 pub fn concept_trend(
     run: &RunModel,
     bound: &rl_agent::ontology::BoundOntology,
