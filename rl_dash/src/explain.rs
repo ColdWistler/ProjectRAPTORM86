@@ -1,6 +1,7 @@
 //! Explain tab for rl_dash — decision trace rationale, attribution heatmaps,
 //! counterfactuals, and conformance violations.
 
+pub mod charts;
 pub mod episode;
 
 use crate::flight::obs;
