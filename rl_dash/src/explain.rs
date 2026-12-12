@@ -1571,20 +1571,21 @@ pub fn notable_decisions(
         }
     }
 
-    // Iteration sits in the sort key (before rule) so that entries equal on
-    // the full dedup key land next to each other and `dedup_by` catches them.
+    // Sort key holds exactly the full dedup key (with iteration last, so the
+    // required step/kind/rule display order is preserved) to make entries
+    // equal on the dedup key adjacent for `dedup_by`.
     out.sort_by(|a, b| {
         (
             a.step,
             kind_rank(&a.kind),
-            a.iteration,
             kind_rule(&a.kind),
+            a.iteration,
         )
             .cmp(&(
                 b.step,
                 kind_rank(&b.kind),
-                b.iteration,
                 kind_rule(&b.kind),
+                b.iteration,
             ))
     });
     out.dedup_by(|a, b| {
