@@ -1371,13 +1371,14 @@ impl ExplainTab {
     }
 }
 
-/// Human label for an action dimension; `dim {n}` beyond the known four,
-/// so a wider policy is named generically rather than mislabelled.
+/// Human label for an action dimension; `action` beyond the known four, so a
+/// wider policy is named generically rather than mislabelled. This matches the
+/// heatmap's own fallback so provenance scope and report headers agree.
 pub(crate) fn action_label(dim: usize) -> String {
     ACTION_LABELS
         .get(dim)
         .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("dim {dim}"))
+        .unwrap_or_else(|| "action".to_string())
 }
 
 /// Feature names for a run: a non-empty manifest list wins; otherwise the
