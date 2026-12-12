@@ -1,5 +1,6 @@
 //! Episode decision-audit narrative generator.
 
+use crate::explain::episode::episode_overview;
 use crate::explain::ontology_view;
 use crate::explain::provenance::{Provenance, SourceKind};
 use crate::flight::wire::Sample;
@@ -36,35 +37,17 @@ pub fn build_episode_report(ctx: &ReportContext<'_>) -> EpisodeReport {
     let mut md = String::new();
 
     // Overview
+    let o = episode_overview(frames);
     md.push_str(&format!("# {}\n\n", title));
     md.push_str("## Overview\n\n");
-    md.push_str(&format!("- **Steps**: {}\n", frames.len()));
-    md.push_str(&format!(
-        "- **Duration (sim)**: {:.1} s\n",
-        frames.last().map(|f| f.sim_time).unwrap_or(0.0)
-    ));
-
-    let outcome = if frames.iter().any(|f| f.flags != 0) {
-        if frames.last().map(|f| f.flags & 1 != 0).unwrap_or(false) {
-            "TERMINATED (crash)"
-        } else {
-            "TRUNCATED (step budget)"
-        }
-    } else {
-        "UNKNOWN"
-    };
-    md.push_str(&format!("- **Outcome**: {}\n\n", outcome));
+    md.push_str(&format!("- **Steps**: {}\n", o.steps));
+    md.push_str(&format!("- **Duration (sim)**: {:.1} s\n", o.duration_s));
+    md.push_str(&format!("- **Outcome**: {}\n\n", o.outcome.label()));
 
     // Phase step counts (if mission)
-    let mut phase_counts = [0, 0, 0];
-    for f in frames {
-        if f.phase < 3 {
-            phase_counts[f.phase as usize] += 1;
-        }
-    }
     md.push_str(&format!(
         "- **Phases**: Outbound {} steps, Capture {} steps, Return {} steps\n\n",
-        phase_counts[0], phase_counts[1], phase_counts[2]
+        o.phase_counts[0], o.phase_counts[1], o.phase_counts[2]
     ));
 
     // Provenance says where the numbers came from and how complete each
