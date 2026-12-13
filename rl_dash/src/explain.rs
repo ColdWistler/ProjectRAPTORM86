@@ -488,9 +488,9 @@ impl ExplainTab {
             if let Some(err) = &self.heatmap_error {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);
             }
-            // Clone data needed for the grid to avoid holding a borrow across set_focus.
-            let heatmap_clone = self.heatmap_data.clone();
-            if let Some(h) = heatmap_clone {
+            // Borrow heatmap data for rendering; track clicked cell to call set_focus after the borrow ends.
+            let mut clicked_cell: Option<(usize, usize)> = None;
+            if let Some(h) = self.heatmap_data.as_ref() {
                 // Name the episode the grid belongs to; a stale grid after
                 // an episode switch is visible instead of silent.
                 ui.label(format!(
@@ -508,8 +508,6 @@ impl ExplainTab {
                     .max(1e-6);
                 let bound = self.bound_ontology.as_ref();
                 let action_dim = self.action_dim;
-                // Track clicked cell to avoid borrow conflict with `h`.
-                let mut clicked_cell: Option<(usize, usize)> = None;
                 egui::Grid::new("attribution_heatmap").show(ui, |ui| {
                     // Column header: the action dimension each cell is for.
                     ui.label("step");
@@ -559,7 +557,7 @@ impl ExplainTab {
                                     .unwrap_or_else(|| format!("dim {d}"));
                                 ui.label(format!("step {step}, {action}: {v:+.3}"));
                                 if let Some(bound) = bound {
-                                    if let Some(tree) = ontology_view::card_tree(&h, i, d, bound) {
+                                    if let Some(tree) = ontology_view::card_tree(h, i, d, bound) {
                                         ui.label(format!(
                                             "concepts  net {:+.2}  magnitude {:.2}",
                                             tree.root.net, tree.root.magnitude
@@ -575,7 +573,7 @@ impl ExplainTab {
                 // IG here is COMPLETE per action dimension (unlike the
                 // partial, joint trace top-k above), so the line says so.
                 if let Some(bound) = bound {
-                    if let Some(tree) = ontology_view::episode_summary(&h, action_dim, bound) {
+                    if let Some(tree) = ontology_view::episode_summary(h, action_dim, bound) {
                         let action = h
                             .action_labels
                             .get(action_dim)
@@ -591,14 +589,15 @@ impl ExplainTab {
                         }
                     }
                 }
-                if let Some((i, d)) = clicked_cell {
-                    self.set_focus(i, d);
-                }
             } else if self.computing_heatmap {
                 ui.spinner();
                 ui.label("Computing attribution…");
             } else {
                 ui.label("Select an episode with an obs sidecar, then click Compute Heatmap.");
+            }
+            // Call set_focus after the immutable borrow of heatmap_data ends.
+            if let Some((i, d)) = clicked_cell {
+                self.set_focus(i, d);
             }
         });
     }
@@ -1035,8 +1034,8 @@ impl ExplainTab {
         else {
             return;
         };
-        // Clone heatmap data to avoid borrow conflicts with set_focus in closures.
-        let Some(heatmap) = self.heatmap_data.clone() else {
+        // Borrow heatmap data; extract small owned values we need before any closure mutates self.
+        let Some(heatmap) = self.heatmap_data.as_ref() else {
             ui.label("Compute the heatmap to see the attribution tree.");
             return;
         };
@@ -1045,6 +1044,25 @@ impl ExplainTab {
             .get(dim)
             .cloned()
             .unwrap_or_else(|| format!("dim {dim}"));
+        // For fallback 2 (no ontology): clone only the needed row's channel vector + feature names.
+        let fallback_channel_vec: Option<Vec<f32>> = if self.bound_ontology.is_none() {
+            heatmap.full.get(row).and_then(|r| r.get(dim)).cloned()
+        } else {
+            None
+        };
+        let fallback_feature_names: Option<Vec<String>> = if self.bound_ontology.is_none() {
+            Some(heatmap.feature_names.clone())
+        } else {
+            None
+        };
+        // For the tree path: compute card_tree up front (returns owned AttributionTree).
+        let tree_opt = self
+            .bound_ontology
+            .as_ref()
+            .and_then(|b| ontology_view::card_tree(heatmap, row, dim, b));
+        // Action labels for the dimension switcher.
+        let dim_labels = action_labels_for(Some(heatmap));
+
         let frame = self.card_frames.as_ref().and_then(|(_, fs)| {
             fs.iter()
                 .find(|f| f.episode == episode && f.step == step)
@@ -1124,8 +1142,7 @@ impl ExplainTab {
         // Dimension switcher
         ui.horizontal_wrapped(|ui| {
             ui.label("Dimension:");
-            let labels = action_labels_for(Some(&heatmap));
-            for (d, label) in labels.iter().enumerate() {
+            for (d, label) in dim_labels.iter().enumerate() {
                 if ui.selectable_label(self.action_dim == d, label).clicked() {
                     self.set_focus(row, d);
                 }
@@ -1142,21 +1159,18 @@ impl ExplainTab {
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     // Fallback 2: no ontology bound but row exists -> flat bars
                     if self.bound_ontology.is_none() {
-                        let bars = charts::channel_bars(
-                            &heatmap.feature_names,
-                            &heatmap.full[row][dim],
-                            10,
-                        );
-                        charts::draw_bars(ui, "decision_tree_bars", &bars, ui.available_width());
-                        ui.label(
-                            "no ontology bound — flat channel attribution (IG, complete per dim)",
-                        );
+                        if let (Some(channel_vec), Some(feature_names)) = (fallback_channel_vec.as_ref(), fallback_feature_names.as_ref()) {
+                            let bars = charts::channel_bars(feature_names, channel_vec, 10);
+                            charts::draw_bars(ui, &format!("decision_tree_bars_dim_{dim}"), &bars, ui.available_width());
+                            ui.label(
+                                "no ontology bound — flat channel attribution (IG, complete per dim)",
+                            );
+                        }
                         return;
                     }
 
                     // Fallback 3: card_tree is None
-                    let bound = self.bound_ontology.as_ref().unwrap();
-                    let Some(tree) = ontology_view::card_tree(&heatmap, row, dim, bound) else {
+                    let Some(tree) = tree_opt else {
                         ui.label("no stored attribution for this cell");
                         return;
                     };
