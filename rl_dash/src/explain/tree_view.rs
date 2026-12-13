@@ -78,30 +78,13 @@ fn coverage_to_string(cov: rl_agent::ontology::Coverage) -> String {
 }
 
 #[allow(dead_code)]
-fn has_visible_concept_children(
-    node: &NodeValue,
-    edges: &[SceneEdge],
-    collapsed: &BTreeSet<String>,
-) -> bool {
-    if collapsed.contains(&node.id) {
-        return false;
-    }
-    edges
-        .iter()
-        .any(|e| e.from == node.id && !collapsed.contains(&e.to))
-}
-
-#[allow(dead_code)]
-fn has_visible_channels(node: &NodeValue, collapsed: &BTreeSet<String>) -> bool {
-    if collapsed.contains(&node.id) {
-        return false;
-    }
-    !node.channels.is_empty()
-}
-
-#[allow(dead_code)]
-fn is_node_leaf(node: &NodeValue, edges: &[SceneEdge], collapsed: &BTreeSet<String>) -> bool {
-    !has_visible_concept_children(node, edges, collapsed) && !has_visible_channels(node, collapsed)
+fn count_hidden_descendants(node: &NodeValue) -> usize {
+    node.channels.len()
+        + node
+            .children
+            .iter()
+            .map(|c| 1 + count_hidden_descendants(c))
+            .sum::<usize>()
 }
 
 #[allow(dead_code)]
@@ -112,19 +95,19 @@ pub fn layout_tree(
 ) -> TreeScene {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
-    let mut hidden = 0usize;
 
     if root.children.is_empty() && root.channels.is_empty() {
         return TreeScene {
             nodes,
             edges,
             size: egui::vec2(0.0, 0.0),
-            hidden,
+            hidden: 0,
         };
     }
 
     let root_magnitude = root.magnitude.max(0.0);
     let mut cursor_y = 0.0f32;
+    let mut hidden = 0usize;
 
     #[allow(clippy::too_many_arguments)]
     fn layout_visible(
@@ -136,6 +119,7 @@ pub fn layout_tree(
         nodes: &mut Vec<SceneNode>,
         edges: &mut Vec<SceneEdge>,
         root_magnitude: f32,
+        hidden: &mut usize,
     ) {
         let is_collapsed = collapsed.contains(&node.id);
 
@@ -150,9 +134,13 @@ pub fn layout_tree(
             node.channels.iter().collect()
         };
 
-        let leaf = is_node_leaf(node, edges, collapsed);
+        let leaf = visible_concept_children.is_empty() && visible_channels.is_empty();
 
         let x = depth as f32 * (c.layer_width + c.layer_gap);
+
+        if is_collapsed {
+            *hidden += count_hidden_descendants(node);
+        }
 
         if leaf {
             let label_ellipsized = ellipsize(&node.label, c.max_label_chars);
@@ -240,26 +228,20 @@ pub fn layout_tree(
                     nodes,
                     edges,
                     root_magnitude,
+                    hidden,
                 );
+                let width = edge_width(child.magnitude.abs(), root_magnitude);
+                edges.push(SceneEdge {
+                    from: node.id.clone(),
+                    to: child.id.clone(),
+                    width,
+                    net: child.net,
+                });
             }
         }
     }
 
     for child in &root.children {
-        if collapsed.contains(child.id.as_str()) {
-            hidden += 1 + child.channels.len();
-            layout_visible(
-                child,
-                0,
-                collapsed,
-                c,
-                &mut cursor_y,
-                &mut nodes,
-                &mut edges,
-                root_magnitude,
-            );
-            continue;
-        }
         layout_visible(
             child,
             0,
@@ -269,6 +251,7 @@ pub fn layout_tree(
             &mut nodes,
             &mut edges,
             root_magnitude,
+            &mut hidden,
         );
     }
 
@@ -278,9 +261,11 @@ pub fn layout_tree(
         .map(|(i, n)| (n.id.clone(), i))
         .collect();
 
-    let mut adjustments: Vec<(String, f32)> = Vec::new();
+    let node_ids_rev: Vec<String> = nodes.iter().rev().map(|n| n.id.clone()).collect();
 
-    for node in nodes.iter().cloned() {
+    for id in node_ids_rev {
+        let idx = node_index[&id];
+        let node = &nodes[idx];
         if node.is_channel {
             continue;
         }
@@ -294,25 +279,17 @@ pub fn layout_tree(
             continue;
         }
 
-        let first_target = all_edge_targets.first();
-        let last_target = all_edge_targets.last();
+        let first_target = all_edge_targets.first().unwrap();
+        let last_target = all_edge_targets.last().unwrap();
 
-        let first_node_idx = node_index.get(first_target.unwrap());
-        let last_node_idx = node_index.get(last_target.unwrap());
+        let first_idx = node_index[first_target];
+        let last_idx = node_index[last_target];
 
-        if let (Some(&first_idx), Some(&last_idx)) = (first_node_idx, last_node_idx) {
-            let first = &nodes[first_idx];
-            let last = &nodes[last_idx];
-            let mid = (first.pos.y + last.pos.y) / 2.0;
-            let new_y = mid - node.size.y / 2.0;
-            adjustments.push((node.id.clone(), new_y));
-        }
-    }
-
-    for (id, new_y) in &adjustments {
-        if let Some(idx) = node_index.get(id) {
-            nodes[*idx].pos.y = *new_y;
-        }
+        let first = &nodes[first_idx];
+        let last = &nodes[last_idx];
+        let mid = (first.pos.y + last.pos.y) / 2.0;
+        let new_y = mid - node.size.y / 2.0;
+        nodes[idx].pos.y = new_y;
     }
 
     let scene_size = if nodes.is_empty() {
@@ -331,18 +308,6 @@ pub fn layout_tree(
         size: scene_size,
         hidden,
     }
-}
-
-#[allow(dead_code)]
-fn count_descendants(node: &NodeValue, collapsed: &BTreeSet<String>) -> usize {
-    if collapsed.contains(&node.id) {
-        return 0;
-    }
-    let mut count = node.channels.len();
-    for child in &node.children {
-        count += 1 + count_descendants(child, collapsed);
-    }
-    count
 }
 
 #[cfg(test)]
@@ -485,5 +450,51 @@ mod tests {
         let n = s.nodes.iter().find(|n| n.full_label == long).unwrap();
         assert!(n.label.chars().count() <= 29, "{}", n.label);
         assert!(n.label.ends_with('…'));
+    }
+
+    #[test]
+    fn concept_with_only_concept_children_is_non_leaf() {
+        let t = node(
+            "root",
+            "UAV",
+            vec![
+                node(
+                    "a",
+                    "Altitude",
+                    vec![node("a1", "Climb", vec![], vec![])],
+                    vec![],
+                ),
+                node("b", "Lateral", vec![], vec![ch("roll_rate", -0.2)]),
+            ],
+            vec![],
+        );
+        let s = layout_tree(&t, &BTreeSet::new(), &TreeConstraints::default());
+        let a = s.nodes.iter().find(|n| n.full_label == "Altitude").unwrap();
+        let a1 = s.nodes.iter().find(|n| n.full_label == "Climb").unwrap();
+        assert!(!a.is_channel);
+        assert!(!a1.is_channel);
+        assert!(s.edges.iter().any(|e| e.from == a.id && e.to == a1.id));
+    }
+
+    #[test]
+    fn collapsing_node_reports_full_descendant_count() {
+        let mut collapsed = BTreeSet::new();
+        collapsed.insert("a".to_string());
+        let s = scene(&collapsed);
+        assert_eq!(s.hidden, 3);
+        assert!(s.nodes.iter().any(|n| n.full_label == "Altitude"));
+        assert!(s.nodes.iter().all(|n| n.full_label != "Climb"
+            && n.full_label != "altitude"
+            && n.full_label != "vz"));
+    }
+
+    #[test]
+    fn nested_collapse_reports_partial_descendant_count() {
+        let mut collapsed = BTreeSet::new();
+        collapsed.insert("a1".to_string());
+        let s = scene(&collapsed);
+        assert_eq!(s.hidden, 1);
+        assert!(s.nodes.iter().any(|n| n.full_label == "Climb"));
+        assert!(s.nodes.iter().all(|n| n.full_label != "altitude"));
     }
 }
