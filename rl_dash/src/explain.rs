@@ -3,6 +3,7 @@
 
 pub mod charts;
 pub mod episode;
+pub mod tree_view;
 
 use crate::flight::obs;
 use crate::flight::reader::{self, EpisodeMeta};
