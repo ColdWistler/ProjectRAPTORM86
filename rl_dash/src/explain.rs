@@ -18,6 +18,9 @@ use std::sync::mpsc;
 /// suffix rather than a wrong name.
 const ACTION_LABELS: [&str; 4] = ["Roll", "Pitch", "Yaw", "Throttle"];
 
+/// How many notable decisions the timeline shows.
+const NOTABLE_TOP_N: usize = 5;
+
 /// Explain tab state and UI.
 pub struct ExplainTab {
     /// Checkpoint directory path. Seeded from the run's manifest on first
@@ -149,14 +152,25 @@ impl ExplainTab {
     pub fn ui(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         self.sync_selection(run);
         self.sync_ontology(run);
-        self.render_header(ui, run);
-        ui.separator();
-        self.render_quick_rationale(ui, run);
-        self.render_notable_decisions(ui, run);
-        self.render_heatmap(ui, run);
-        self.render_decision_tree(ui, run);
-        self.render_counterfactual(ui);
-        self.render_violations(ui, run);
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            self.render_header(ui, run);
+            ui.separator();
+            self.render_overview(ui, run);
+            ui.separator();
+            // Main area: heatmap and decision tree side by side if wide enough.
+            let available = ui.available_width();
+            if available >= 1000.0 {
+                ui.columns(2, |cols| {
+                    self.render_heatmap(&mut cols[0], run);
+                    self.render_decision_tree(&mut cols[1], run);
+                });
+            } else {
+                self.render_heatmap(ui, run);
+                self.render_decision_tree(ui, run);
+            }
+            self.render_timeline(ui, run);
+            self.render_details(ui, run);
+        });
     }
 
     /// Seed the selections the UI shows from the run itself.
@@ -229,6 +243,28 @@ impl ExplainTab {
         self.selected_cell = Some((row, dim));
         self.action_dim = dim;
         self.tree_collapsed.clear();
+    }
+
+    /// Index of the trace sample to show in Quick Rationale.
+    ///
+    /// If a heatmap cell is focused, match its rollout step to the trace's
+    /// `sample_steps`; otherwise return the newest available sample.
+    fn focused_sample_index(&self, trace: &crate::model::DecisionTrace) -> Option<usize> {
+        if let Some((row, _)) = self.selected_cell {
+            if let Some(h) = &self.heatmap_data {
+                if let Some(&step) = h.row_steps.get(row) {
+                    return trace
+                        .sample_steps
+                        .iter()
+                        .position(|&s| s == u64::from(step));
+                }
+            }
+        }
+        trace
+            .sample_steps
+            .len()
+            .min(trace.topk_features.len())
+            .checked_sub(1)
     }
 
     fn render_header(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
@@ -381,6 +417,82 @@ impl ExplainTab {
         }
     }
 
+    fn render_overview(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
+        ui.heading("Episode Overview");
+        let Some(run) = run else {
+            ui.label("No run selected.");
+            return;
+        };
+        let Some(episode) = self.selected_episode else {
+            ui.label("Select an episode.");
+            return;
+        };
+        self.ensure_card_frames(run, episode);
+        let Some((_, frames)) = &self.card_frames else {
+            ui.label(format!("no replay frames for episode {episode}"));
+            return;
+        };
+        if frames.is_empty() {
+            ui.label(format!("no replay frames for episode {episode}"));
+            return;
+        }
+
+        let overview = crate::explain::episode::episode_overview(frames);
+        ui.label(format!(
+            "{} steps · {:.1} s · {} · phases {}/{}/{}",
+            overview.steps,
+            overview.duration_s,
+            overview.outcome.label(),
+            overview.phase_counts[0],
+            overview.phase_counts[1],
+            overview.phase_counts[2]
+        ));
+
+        // Violations
+        let violations = episode_violations(run, episode, frames);
+        if violations.is_empty() {
+            ui.label("no violations in this episode");
+        } else {
+            let mut counts: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            for (_, rule) in violations {
+                *counts.entry(rule).or_insert(0) += 1;
+            }
+            let counts_vec: Vec<(String, usize)> = counts.into_iter().collect();
+            let n = counts_vec.len();
+            let bars = charts::violation_bars(&counts_vec);
+            ui.label(format!("violations in this episode ({n})"));
+            charts::draw_bars(ui, "overview_violations", &bars, ui.available_width());
+        }
+
+        // Concept reliance trend (moved from quick rationale)
+        if let Some(bound) = &self.bound_ontology {
+            let names = feature_names_for_run(run, &self.checkpoint_dir);
+            let trends = crate::explain::concept_trend(run, bound, &names);
+            if trends.is_empty() {
+                ui.label("no decision traces in this run");
+            } else {
+                ui.collapsing(
+                    "Concept reliance — top-k trace, taken action (all dims) — partial",
+                    |ui| {
+                        let plot_id = egui::Id::new("concept_trend_plot");
+                        egui_plot::Plot::new(plot_id).show(ui, |plot_ui| {
+                            for trend in &trends {
+                                plot_ui.line(
+                                    egui_plot::Line::new(
+                                        &trend.concept,
+                                        egui_plot::PlotPoints::new(trend.points.clone()),
+                                    )
+                                    .name(&trend.concept),
+                                );
+                            }
+                        });
+                    },
+                );
+            }
+        }
+    }
+
     fn render_quick_rationale(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         ui.collapsing("Quick Rationale (from telemetry)", |ui| {
             let trace = run
@@ -399,88 +511,57 @@ impl ExplainTab {
                 .map(|r| feature_names_for_run(r, &self.checkpoint_dir))
                 .unwrap_or_default();
             let bound = self.bound_ontology.as_ref();
-            let n = trace
+            let sample_idx = self.focused_sample_index(trace);
+            let Some(sample_idx) = sample_idx else {
+                ui.label("Select an iteration with a decision trace to see top features.");
+                return;
+            };
+            let step = trace
                 .sample_steps
-                .len()
-                .min(trace.topk_features.len())
-                .min(5);
-            for i in 0..n {
-                let step = trace.sample_steps.get(i).copied().unwrap_or_default();
-                ui.label(format!("Step {step}"));
-                if let (Some(bound), Some(rows)) = (bound, trace.topk_features.get(i)) {
-                    let tree = ontology_view::sample_tree(bound, &names, rows);
-                    for line in ontology_view::ranked_concept_lines(&tree, 3) {
-                        ui.label(format!("  concept: {line}"));
+                .get(sample_idx)
+                .copied()
+                .unwrap_or_default();
+            ui.label(format!("Step {step}"));
+            if let (Some(bound), Some(rows)) = (bound, trace.topk_features.get(sample_idx)) {
+                let tree = ontology_view::sample_tree(bound, &names, rows);
+                for line in ontology_view::ranked_concept_lines(&tree, 3) {
+                    ui.label(format!("  concept: {line}"));
+                }
+            }
+            let topk = trace
+                .topk_features
+                .get(sample_idx)
+                .cloned()
+                .unwrap_or_default();
+            let mut rows = charts::trace_driver_bars(&topk, &names, 5);
+            if let Some(bound) = bound {
+                for (k, row) in rows.iter_mut().enumerate() {
+                    if let Some((idx, _)) = topk.get(k) {
+                        row.note =
+                            format!("  [{}]", ontology_view::driver_path(bound, &names, *idx));
                     }
                 }
-                let labels = top_driver_labels(trace, &names, i);
-                for (k, label) in labels.iter().enumerate() {
-                    // With an ontology bound, annotate each raw driver with
-                    // its concept path; without one, render exactly the flat
-                    // list.
-                    let path = match bound {
-                        Some(b) => trace
-                            .topk_features
-                            .get(i)
-                            .and_then(|rows| rows.get(k))
-                            .map(|(idx, _)| {
-                                format!("  [{}]", ontology_view::driver_path(b, &names, *idx))
-                            })
-                            .unwrap_or_default(),
-                        None => String::new(),
-                    };
-                    ui.label(format!("  {label}{path}"));
-                }
-                if let Some(&h) = trace.entropy_per_step.get(i) {
-                    ui.label(format!("  entropy {h:.2}"));
-                }
-                // Gaussian policies log [μ(4), log σ(4)]; label both halves so
-                // a number is never printed under the wrong name.
-                if let Some(stats) = trace.action_stats.get(i) {
-                    let mean: Vec<String> =
-                        stats.iter().take(4).map(|v| format!("{v:+.2}")).collect();
-                    ui.label(format!("  μ [{}]", mean.join(", ")));
-                    if stats.len() > 4 {
-                        let log_sigma: Vec<String> = stats
-                            .iter()
-                            .skip(4)
-                            .take(4)
-                            .map(|v| format!("{v:+.2}"))
-                            .collect();
-                        ui.label(format!("  log σ [{}]", log_sigma.join(", ")));
-                    }
+            }
+            charts::draw_bars(ui, "quick_rationale_bars", &rows, ui.available_width());
+            if let Some(&h) = trace.entropy_per_step.get(sample_idx) {
+                ui.label(format!("  entropy {h:.2}"));
+            }
+            // Gaussian policies log [μ(4), log σ(4)]; label both halves so
+            // a number is never printed under the wrong name.
+            if let Some(stats) = trace.action_stats.get(sample_idx) {
+                let mean: Vec<String> = stats.iter().take(4).map(|v| format!("{v:+.2}")).collect();
+                ui.label(format!("  μ [{}]", mean.join(", ")));
+                if stats.len() > 4 {
+                    let log_sigma: Vec<String> = stats
+                        .iter()
+                        .skip(4)
+                        .take(4)
+                        .map(|v| format!("{v:+.2}"))
+                        .collect();
+                    ui.label(format!("  log σ [{}]", log_sigma.join(", ")));
                 }
             }
         });
-
-        // Concept reliance trend panel
-        if let Some(run) = run {
-            if let Some(bound) = &self.bound_ontology {
-                let names = feature_names_for_run(run, &self.checkpoint_dir);
-                let trends = crate::explain::concept_trend(run, bound, &names);
-                if trends.is_empty() {
-                    ui.label("no decision traces in this run");
-                } else {
-                    ui.collapsing(
-                        "Concept reliance — top-k trace, taken action (all dims) — partial",
-                        |ui| {
-                            let plot_id = egui::Id::new("concept_trend_plot");
-                            egui_plot::Plot::new(plot_id).show(ui, |plot_ui| {
-                                for trend in &trends {
-                                    plot_ui.line(
-                                        egui_plot::Line::new(
-                                            &trend.concept,
-                                            egui_plot::PlotPoints::new(trend.points.clone()),
-                                        )
-                                        .name(&trend.concept),
-                                    );
-                                }
-                            });
-                        },
-                    );
-                }
-            }
-        }
     }
 
     fn render_heatmap(&mut self, ui: &mut egui::Ui, _run: Option<&RunModel>) {
@@ -569,7 +650,7 @@ impl ExplainTab {
                         ui.end_row();
                     }
                 });
-                // Episode-level concept summary for the selected action dim.
+                // Episode-level concept summary bars for the selected action dim.
                 // IG here is COMPLETE per action dimension (unlike the
                 // partial, joint trace top-k above), so the line says so.
                 if let Some(bound) = bound {
@@ -580,12 +661,31 @@ impl ExplainTab {
                             .cloned()
                             .unwrap_or_else(|| format!("dim {action_dim}"));
                         ui.label(format!(
-                            "integrated gradients, {} steps, episode-mean baseline — {action} command, {}",
-                            h.ig_steps,
-                            tree.coverage.label()
+                            "integrated gradients, {} steps, episode-mean baseline — {action} command, complete",
+                            h.ig_steps
                         ));
-                        for line in ontology_view::concept_summary_lines(&tree, 5) {
-                            ui.label(format!("  {line}"));
+                        let total = tree.root.children.len();
+                        let bars = charts::concept_bars(&tree, 5);
+                        charts::draw_bars(ui, "concept_summary_bars", &bars, ui.available_width());
+                        if total > bars.len() {
+                            ui.collapsing(
+                                format!("+{} more concepts", total - bars.len()),
+                                |ui| {
+                                    let more_bars = charts::concept_bars(&tree, total);
+                                    charts::draw_bars(ui, "concept_summary_bars_more", &more_bars[5..], ui.available_width());
+                                },
+                            );
+                        }
+                        if !tree.unmapped.is_empty() {
+                            let names: Vec<&str> = tree
+                                .unmapped
+                                .iter()
+                                .map(|(name, _)| name.as_str())
+                                .collect();
+                            ui.colored_label(
+                                egui::Color32::LIGHT_YELLOW,
+                                format!("unmapped (not in ontology): {}", names.join(", ")),
+                            );
                         }
                     }
                 }
@@ -960,7 +1060,7 @@ impl ExplainTab {
     /// button that selects the matching heatmap cell (and thereby opens the
     /// card); an unplaced one renders as a weak label with its iteration and
     /// step, since no frame in this episode matches it.
-    fn render_notable_decisions(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
+    fn render_timeline(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         ui.collapsing("Notable Decisions (top 5)", |ui| {
             let Some(run) = run else {
                 ui.label("No run selected.");
@@ -971,43 +1071,79 @@ impl ExplainTab {
                 return;
             };
             self.ensure_card_frames(run, episode);
-            let entries = {
-                let frames: &[Sample] = self
-                    .card_frames
-                    .as_ref()
-                    .map(|(_, f)| f.as_slice())
-                    .unwrap_or(&[]);
-                notable_decisions(
-                    run,
-                    self.selected_iteration,
-                    episode,
-                    frames,
-                    self.heatmap_data.as_ref(),
-                    self.action_dim,
-                    self.bound_ontology.as_ref(),
-                    5,
-                )
-            };
+            let frames: &[Sample] = self
+                .card_frames
+                .as_ref()
+                .map(|(_, f)| f.as_slice())
+                .unwrap_or(&[]);
+            let entries = notable_decisions(
+                run,
+                self.selected_iteration,
+                episode,
+                frames,
+                self.heatmap_data.as_ref(),
+                self.action_dim,
+                self.bound_ontology.as_ref(),
+                NOTABLE_TOP_N,
+            );
             if entries.is_empty() {
                 ui.label("No notable decisions for this episode.");
                 return;
             }
-            for e in &entries {
-                if !e.placeable {
-                    ui.label(egui::RichText::new(notable_label(e)).weak());
-                    continue;
+            let heatmap_for_timeline = self.heatmap_data.as_ref().map(|h| charts::HeatmapData {
+                data: h.data.clone(),
+                full: h.full.clone(),
+                feature_names: h.feature_names.clone(),
+                episode: h.episode,
+                ig_steps: h.ig_steps,
+                action_labels: h.action_labels.clone(),
+                row_steps: h.row_steps.clone(),
+            });
+            let markers = charts::timeline_markers(&entries, heatmap_for_timeline.as_ref());
+            let max_step = self
+                .heatmap_data
+                .as_ref()
+                .map(|h| *h.row_steps.iter().max().unwrap_or(&1))
+                .unwrap_or_else(|| entries.iter().map(|e| e.step).max().unwrap_or(1))
+                .max(1);
+            let selected = charts::draw_timeline(ui, &markers, max_step);
+            if let Some(idx) = selected {
+                if idx < markers.len() {
+                    let m = &markers[idx];
+                    if m.placeable {
+                        if let Some(row) = m.row {
+                            self.set_focus(row, self.action_dim);
+                        }
+                    }
                 }
-                let row = self
-                    .heatmap_data
-                    .as_ref()
-                    .and_then(|h| h.row_steps.iter().position(|&s| s == e.step));
-                let Some(row) = row else {
+            }
+            ui.collapsing("entries", |ui| {
+                for e in &entries {
+                    if e.placeable {
+                        if let Some(h) = &self.heatmap_data {
+                            if let Some(row) = h.row_steps.iter().position(|&s| s == e.step) {
+                                if ui.button(notable_label(e)).clicked() {
+                                    self.set_focus(row, self.action_dim);
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     ui.label(egui::RichText::new(notable_label(e)).weak());
-                    continue;
-                };
-                if ui.button(notable_label(e)).clicked() {
-                    self.set_focus(row, self.action_dim);
                 }
+            });
+        });
+    }
+
+    /// Details panel: quick rationale, counterfactual, violations, export status.
+    fn render_details(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
+        ui.collapsing("Details", |ui| {
+            self.render_quick_rationale(ui, run);
+            self.render_counterfactual(ui);
+            self.render_violations(ui, run);
+            if let Some(status) = &self.status {
+                ui.separator();
+                ui.label(status);
             }
         });
     }
@@ -1569,6 +1705,7 @@ pub fn bind_ontology_for_path(
 ///
 /// Out-of-range feature indices are named `f<idx>` rather than dropped: the
 /// trace says the policy used that channel, so hiding it would be a lie.
+#[allow(dead_code)]
 pub fn top_driver_labels(
     trace: &crate::model::DecisionTrace,
     feature_names: &[String],
@@ -2419,6 +2556,51 @@ mod tests {
             label.starts_with("unplaced (iteration 7, step 9)"),
             "{label}"
         );
+    }
+
+    #[test]
+    fn focused_sample_prefers_the_focused_rollout_step_then_the_newest() {
+        let mut tab = ExplainTab::new();
+        let trace = crate::model::DecisionTrace {
+            sample_steps: vec![10, 42, 99],
+            topk_features: vec![vec![], vec![], vec![]],
+            ..Default::default()
+        };
+        tab.selected_cell = Some((1, 0));
+        tab.heatmap_data = Some(HeatmapData {
+            data: vec![vec![0.0], vec![0.0], vec![0.0]],
+            full: vec![vec![vec![0.0]]; 3],
+            feature_names: vec![],
+            episode: 1,
+            ig_steps: 20,
+            action_labels: vec!["Roll".into()],
+            row_steps: vec![10, 42, 99],
+        });
+        assert_eq!(tab.focused_sample_index(&trace), Some(1));
+        tab.selected_cell = None;
+        assert_eq!(tab.focused_sample_index(&trace), Some(2));
+    }
+
+    #[test]
+    fn the_timeline_and_the_fallback_list_use_the_same_entries() {
+        let entries = vec![
+            NotableDecision {
+                kind: NotableKind::Magnitude { magnitude: 1.0 },
+                iteration: None,
+                step: 20,
+                episode: 1,
+                placeable: true,
+            },
+            NotableDecision {
+                kind: NotableKind::Conformance { rule: "r".into() },
+                iteration: Some(7),
+                step: 30,
+                episode: 1,
+                placeable: false,
+            },
+        ];
+        let markers = charts::timeline_markers(&entries, None);
+        assert_eq!(markers.len(), entries.len());
     }
 }
 

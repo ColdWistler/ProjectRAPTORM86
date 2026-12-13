@@ -142,6 +142,7 @@ pub fn tree_lines(node: &rl_agent::ontology::NodeValue) -> Vec<(usize, String)> 
 
 /// Top-`n` root-child concept lines for an episode summary, plus an
 /// `unmapped` warning line when any channel value fell outside the ontology.
+#[allow(dead_code)]
 pub fn concept_summary_lines(tree: &AttributionTree, n: usize) -> Vec<String> {
     let mut lines = ranked_concept_lines(tree, n);
     if !tree.unmapped.is_empty() {
