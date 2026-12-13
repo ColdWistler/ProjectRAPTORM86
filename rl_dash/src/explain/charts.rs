@@ -30,19 +30,6 @@ pub const LANE_MAGNITUDE: u8 = 2;
 #[allow(dead_code)]
 pub const LANE_LABELS: [&str; 3] = ["entropy", "violation", "IG magnitude"];
 
-/// Heatmap data structure (re-exported from explain module for convenience).
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq)]
-pub struct HeatmapData {
-    pub data: Vec<Vec<f32>>,
-    pub full: Vec<Vec<Vec<f32>>>,
-    pub feature_names: Vec<String>,
-    pub episode: u32,
-    pub ig_steps: usize,
-    pub action_labels: Vec<String>,
-    pub row_steps: Vec<u32>,
-}
-
 /// Lane marker for the timeline.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
@@ -199,7 +186,7 @@ pub fn edge_width(magnitude: f32, root_magnitude: f32) -> f32 {
 #[allow(dead_code)]
 pub fn timeline_markers(
     entries: &[crate::explain::NotableDecision],
-    heatmap: Option<&HeatmapData>,
+    heatmap: Option<&super::HeatmapData>,
 ) -> Vec<LaneMarker> {
     let mut markers = Vec::with_capacity(entries.len());
     for (i, entry) in entries.iter().enumerate() {
@@ -221,6 +208,54 @@ pub fn timeline_markers(
         });
     }
     markers
+}
+
+// ---------------------------------------------------------------------------
+// Timeline geometry helpers (pure, testable)
+// ---------------------------------------------------------------------------
+
+/// Gutter width for lane labels on the left.
+pub const TIMELINE_GUTTER: f32 = 82.0;
+/// Right margin for the timeline.
+const TIMELINE_RIGHT_MARGIN: f32 = 8.0;
+
+/// Compute the x coordinate for a given step within the timeline rect.
+/// Pure function for testability.
+pub fn timeline_x(step: u32, max_step: u32, rect: egui::Rect) -> f32 {
+    if max_step == 0 {
+        return rect.min.x + TIMELINE_GUTTER;
+    }
+    let plot_width = rect.width() - TIMELINE_GUTTER - TIMELINE_RIGHT_MARGIN;
+    let t = (step as f32 / max_step as f32).clamp(0.0, 1.0);
+    rect.min.x + TIMELINE_GUTTER + t * plot_width
+}
+
+/// Find the marker entry at a given position, if within 8px.
+/// Returns the marker's `entry` index (not its position in the slice).
+/// Pure function for testability.
+pub fn hit_marker(
+    pos: egui::Pos2,
+    rect: egui::Rect,
+    markers: &[LaneMarker],
+    max_step: u32,
+) -> Option<usize> {
+    if markers.is_empty() {
+        return None;
+    }
+    let lane_height = 22.0;
+    let plot_top = rect.min.y + 8.0;
+    for m in markers {
+        let lane = m.lane as usize;
+        let x = timeline_x(m.step, max_step, rect);
+        let y = plot_top + lane as f32 * lane_height + 5.0;
+        let dx = pos.x - x;
+        let dy = pos.y - y;
+        if dx * dx + dy * dy <= 64.0 {
+            // 8px radius
+            return Some(m.entry);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -258,29 +293,112 @@ pub fn draw_bars(ui: &mut egui::Ui, _id_salt: &str, rows: &[BarRow], _width: f32
     }
 }
 
+/// Lane colours for the timeline.
+const LANE_COLOURS: [egui::Color32; 3] = [
+    egui::Color32::from_rgb(220, 60, 60),  // entropy spike (red)
+    egui::Color32::from_rgb(220, 180, 40), // violation (amber)
+    egui::Color32::from_rgb(60, 180, 60),  // IG magnitude (green)
+];
+
 /// Render the timeline into the given UI.
+/// Returns `Some(marker.entry)` when a placeable marker is clicked.
 #[allow(dead_code)]
 pub fn draw_timeline(ui: &mut egui::Ui, markers: &[LaneMarker], max_step: u32) -> Option<usize> {
-    let available_width = ui.available_width();
-    let _height = LANE_LABELS.len() as f32 * 22.0 + 24.0;
+    let lane_height = 22.0;
+    let n_lanes = LANE_LABELS.len();
+    let height = n_lanes as f32 * lane_height + 28.0;
+    let width = ui.available_width();
 
-    // Draw lane labels left.
-    for lane_name in LANE_LABELS.iter() {
-        let lane_name = *lane_name; // dereference &&str to &str
-        ui.label(egui::RichText::new(lane_name).small().weak());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+
+    // Background
+    ui.painter()
+        .rect_filled(rect, 0.0, egui::Color32::from_gray(245));
+
+    // Left gutter for lane labels
+    let gutter = TIMELINE_GUTTER;
+
+    // Draw lane separators and labels
+    for (lane_idx, label) in LANE_LABELS.iter().enumerate() {
+        let y = rect.min.y + 8.0 + lane_idx as f32 * lane_height;
+        // Lane label
+        ui.painter().text(
+            egui::pos2(gutter - 8.0, y + 5.0),
+            egui::Align2::RIGHT_CENTER,
+            *label,
+            egui::FontId::proportional(11.0),
+            egui::Color32::from_gray(100),
+        );
+        // Separator line
+        if lane_idx + 1 < n_lanes {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(gutter, y + lane_height),
+                    egui::pos2(rect.max.x - TIMELINE_RIGHT_MARGIN, y + lane_height),
+                ],
+                egui::Stroke::new(1.0, egui::Color32::from_gray(200)),
+            );
+        }
     }
 
-    // Draw step ticks and markers.
-    let lane_height = 20.0;
-    for (i, marker) in markers.iter().enumerate() {
-        let y = (i as f32) * lane_height + 12.0;
-        // Draw step tick marks.
-        if max_step > 0 {
-            let x = (marker.step as f32 / max_step as f32) * available_width;
-            // Draw a circle at the marker position.
-            let center = egui::pos2(x, y);
-            ui.painter()
-                .circle_filled(center, 4.0, egui::Color32::WHITE);
+    // Axis caption
+    ui.painter().text(
+        egui::pos2(rect.min.x + gutter, rect.max.y - 8.0),
+        egui::Align2::LEFT_BOTTOM,
+        "rollout step",
+        egui::FontId::proportional(10.0),
+        egui::Color32::from_gray(130),
+    );
+
+    // Tick marks at 0 and max_step
+    for step in [0u32, max_step] {
+        let x = timeline_x(step, max_step, rect);
+        ui.painter().line_segment(
+            [
+                egui::pos2(x, rect.min.y + 8.0),
+                egui::pos2(x, rect.max.y - 12.0),
+            ],
+            egui::Stroke::new(1.0, egui::Color32::from_gray(180)),
+        );
+        ui.painter().text(
+            egui::pos2(x, rect.max.y - 10.0),
+            egui::Align2::CENTER_TOP,
+            step.to_string(),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(130),
+        );
+    }
+
+    // Draw markers
+    for m in markers {
+        let lane = m.lane as usize;
+        let x = timeline_x(m.step, max_step, rect);
+        let y = rect.min.y + 8.0 + lane as f32 * lane_height + 5.0;
+        let color = LANE_COLOURS[lane.min(LANE_COLOURS.len() - 1)];
+        // Filled circle with outline
+        ui.painter().circle_filled(egui::pos2(x, y), 5.0, color);
+        ui.painter().circle_stroke(
+            egui::pos2(x, y),
+            5.0,
+            egui::Stroke::new(1.5, egui::Color32::from_gray(60)),
+        );
+    }
+
+    // Hover tooltip
+    if let Some(hover_pos) = response.hover_pos() {
+        if let Some(entry) = hit_marker(hover_pos, rect, markers, max_step) {
+            if let Some(m) = markers.iter().find(|m| m.entry == entry) {
+                response.clone().on_hover_text(&m.label);
+            }
+        }
+    }
+
+    // Click handling
+    if response.clicked() {
+        if let Some(pointer_pos) = response.interact_pointer_pos() {
+            if let Some(entry) = hit_marker(pointer_pos, rect, markers, max_step) {
+                return Some(entry);
+            }
         }
     }
 
@@ -408,7 +526,7 @@ mod tests {
                 placeable: false,
             },
         ];
-        let heatmap = HeatmapData {
+        let heatmap = crate::explain::HeatmapData {
             data: vec![vec![0.0]],
             full: vec![vec![vec![0.0]]],
             feature_names: vec![],
@@ -433,5 +551,60 @@ mod tests {
         assert_eq!(rows[0].label, "b");
         assert_eq!(rows[0].share, 1.0);
         assert_eq!(rows[1].share, 0.5);
+    }
+
+    #[test]
+    fn timeline_x_is_monotonic_and_clamps() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 100.0));
+        let x0 = timeline_x(0, 100, rect);
+        let x50 = timeline_x(50, 100, rect);
+        let x100 = timeline_x(100, 100, rect);
+        assert!(x0 < x50 && x50 < x100, "monotonic: {x0} < {x50} < {x100}");
+        // Clamping
+        assert!((timeline_x(150, 100, rect) - x100).abs() < 1e-6);
+        assert!((timeline_x(0, 0, rect) - x0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hit_marker_returns_entry_index() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 100.0));
+        let markers = vec![
+            LaneMarker {
+                entry: 0,
+                step: 10,
+                lane: 0,
+                label: "a".into(),
+                placeable: true,
+                row: None,
+            },
+            LaneMarker {
+                entry: 1,
+                step: 50,
+                lane: 1,
+                label: "b".into(),
+                placeable: true,
+                row: None,
+            },
+            LaneMarker {
+                entry: 2,
+                step: 90,
+                lane: 2,
+                label: "c".into(),
+                placeable: true,
+                row: None,
+            },
+        ];
+        // Hit marker 0
+        let x0 = timeline_x(10, 100, rect);
+        let y0 = rect.min.y + 8.0 + 0.0 * 22.0 + 5.0;
+        assert_eq!(hit_marker(egui::pos2(x0, y0), rect, &markers, 100), Some(0));
+        // Hit marker 1
+        let x1 = timeline_x(50, 100, rect);
+        let y1 = rect.min.y + 8.0 + 1.0 * 22.0 + 5.0;
+        assert_eq!(hit_marker(egui::pos2(x1, y1), rect, &markers, 100), Some(1));
+        // Far away
+        assert_eq!(hit_marker(egui::pos2(0.0, 0.0), rect, &markers, 100), None);
+        // Empty markers
+        assert_eq!(hit_marker(egui::pos2(x0, y0), rect, &[], 100), None);
     }
 }

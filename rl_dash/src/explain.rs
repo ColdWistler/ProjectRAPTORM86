@@ -1057,81 +1057,71 @@ impl ExplainTab {
     }
 
     /// Notable-decision timeline above the heatmap. A placeable entry is a
+    /// Notable-decision timeline above the heatmap. A placeable entry is a
     /// button that selects the matching heatmap cell (and thereby opens the
     /// card); an unplaced one renders as a weak label with its iteration and
     /// step, since no frame in this episode matches it.
     fn render_timeline(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.collapsing("Notable Decisions (top 5)", |ui| {
-            let Some(run) = run else {
-                ui.label("No run selected.");
-                return;
-            };
-            let Some(episode) = self.selected_episode else {
-                ui.label("Select an episode.");
-                return;
-            };
-            self.ensure_card_frames(run, episode);
-            let frames: &[Sample] = self
-                .card_frames
-                .as_ref()
-                .map(|(_, f)| f.as_slice())
-                .unwrap_or(&[]);
-            let entries = notable_decisions(
-                run,
-                self.selected_iteration,
-                episode,
-                frames,
-                self.heatmap_data.as_ref(),
-                self.action_dim,
-                self.bound_ontology.as_ref(),
-                NOTABLE_TOP_N,
-            );
-            if entries.is_empty() {
-                ui.label("No notable decisions for this episode.");
-                return;
-            }
-            let heatmap_for_timeline = self.heatmap_data.as_ref().map(|h| charts::HeatmapData {
-                data: h.data.clone(),
-                full: h.full.clone(),
-                feature_names: h.feature_names.clone(),
-                episode: h.episode,
-                ig_steps: h.ig_steps,
-                action_labels: h.action_labels.clone(),
-                row_steps: h.row_steps.clone(),
-            });
-            let markers = charts::timeline_markers(&entries, heatmap_for_timeline.as_ref());
-            let max_step = self
-                .heatmap_data
-                .as_ref()
-                .map(|h| *h.row_steps.iter().max().unwrap_or(&1))
-                .unwrap_or_else(|| entries.iter().map(|e| e.step).max().unwrap_or(1))
-                .max(1);
-            let selected = charts::draw_timeline(ui, &markers, max_step);
-            if let Some(idx) = selected {
-                if idx < markers.len() {
-                    let m = &markers[idx];
-                    if m.placeable {
-                        if let Some(row) = m.row {
-                            self.set_focus(row, self.action_dim);
-                        }
+        ui.heading("Notable Decisions (top 5)");
+        let Some(run) = run else {
+            ui.label("No run selected.");
+            return;
+        };
+        let Some(episode) = self.selected_episode else {
+            ui.label("Select an episode.");
+            return;
+        };
+        self.ensure_card_frames(run, episode);
+        let frames: &[Sample] = self
+            .card_frames
+            .as_ref()
+            .map(|(_, f)| f.as_slice())
+            .unwrap_or(&[]);
+        let entries = notable_decisions(
+            run,
+            self.selected_iteration,
+            episode,
+            frames,
+            self.heatmap_data.as_ref(),
+            self.action_dim,
+            self.bound_ontology.as_ref(),
+            NOTABLE_TOP_N,
+        );
+        if entries.is_empty() {
+            ui.label("No notable decisions for this episode.");
+            return;
+        }
+        let markers = charts::timeline_markers(&entries, self.heatmap_data.as_ref());
+        let max_step = self
+            .heatmap_data
+            .as_ref()
+            .map(|h| *h.row_steps.iter().max().unwrap_or(&1))
+            .unwrap_or_else(|| entries.iter().map(|e| e.step).max().unwrap_or(1))
+            .max(1);
+        let selected_entry = charts::draw_timeline(ui, &markers, max_step);
+        if let Some(entry) = selected_entry {
+            if let Some(m) = markers.iter().find(|m| m.entry == entry) {
+                if m.placeable {
+                    if let Some(row) = m.row {
+                        self.set_focus(row, self.action_dim);
                     }
                 }
             }
-            ui.collapsing("entries", |ui| {
-                for e in &entries {
-                    if e.placeable {
-                        if let Some(h) = &self.heatmap_data {
-                            if let Some(row) = h.row_steps.iter().position(|&s| s == e.step) {
-                                if ui.button(notable_label(e)).clicked() {
-                                    self.set_focus(row, self.action_dim);
-                                }
-                                continue;
+        }
+        ui.collapsing("entries", |ui| {
+            for e in &entries {
+                if e.placeable {
+                    if let Some(h) = &self.heatmap_data {
+                        if let Some(row) = h.row_steps.iter().position(|&s| s == e.step) {
+                            if ui.button(notable_label(e)).clicked() {
+                                self.set_focus(row, self.action_dim);
                             }
+                            continue;
                         }
                     }
-                    ui.label(egui::RichText::new(notable_label(e)).weak());
                 }
-            });
+                ui.label(egui::RichText::new(notable_label(e)).weak());
+            }
         });
     }
 
@@ -1702,33 +1692,6 @@ pub fn bind_ontology_for_path(
 }
 
 /// Signed attribution labels for one trace sample, in stored order.
-///
-/// Out-of-range feature indices are named `f<idx>` rather than dropped: the
-/// trace says the policy used that channel, so hiding it would be a lie.
-#[allow(dead_code)]
-pub fn top_driver_labels(
-    trace: &crate::model::DecisionTrace,
-    feature_names: &[String],
-    sample: usize,
-) -> Vec<String> {
-    trace
-        .topk_features
-        .get(sample)
-        .map(|rows| {
-            rows.iter()
-                .take(3)
-                .map(|(idx, attr)| {
-                    let name = feature_names
-                        .get(*idx)
-                        .cloned()
-                        .unwrap_or_else(|| format!("f{idx}"));
-                    format!("{name} ({attr:+.2})")
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// Violations of one episode, joined to frames on `(iteration, step)`.
 ///
 /// The same rollout step recurs in every iteration, so matching on step
@@ -2161,16 +2124,6 @@ mod tests {
             },
         ];
         assert_eq!(latest_trace_index(&run), Some(1));
-    }
-
-    #[test]
-    fn top_driver_labels_use_feature_names_and_tolerate_short_names() {
-        let trace = crate::model::DecisionTrace {
-            topk_features: vec![vec![(0, 0.5), (99, -0.2)]],
-            ..Default::default()
-        };
-        let labels = top_driver_labels(&trace, &["alpha".into()], 0);
-        assert_eq!(labels, vec!["alpha (+0.50)", "f99 (-0.20)"]);
     }
 
     #[test]
