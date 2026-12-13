@@ -67,6 +67,8 @@ pub struct ExplainTab {
     /// Selected heatmap cell `(row, action dim)`; cleared on a new
     /// computation, when the episode changes, and on a fresh result.
     selected_cell: Option<(usize, usize)>,
+    /// Collapsed tree node ids in the decision tree panel.
+    tree_collapsed: std::collections::BTreeSet<String>,
     /// Replay frames of the card's episode, loaded once and keyed by
     /// episode: `(episode, frames)`.
     card_frames: Option<(u32, Vec<Sample>)>,
@@ -98,6 +100,7 @@ enum HeatmapMsg {
 
 /// Heatmap data for rendering: one summed-IG cell per (step, action dim),
 /// plus the full per-channel vectors the summed cells were collapsed from.
+#[derive(Clone)]
 pub(crate) struct HeatmapData {
     pub(crate) data: Vec<Vec<f32>>,
     /// `[step][dim][channel]` full IG attributions.
@@ -138,6 +141,7 @@ impl ExplainTab {
             bound_ontology: None,
             bound_key: None,
             selected_cell: None,
+            tree_collapsed: std::collections::BTreeSet::new(),
             card_frames: None,
         }
     }
@@ -150,7 +154,7 @@ impl ExplainTab {
         self.render_quick_rationale(ui, run);
         self.render_notable_decisions(ui, run);
         self.render_heatmap(ui, run);
-        self.render_decision_card(ui, run);
+        self.render_decision_tree(ui, run);
         self.render_counterfactual(ui);
         self.render_violations(ui, run);
     }
@@ -218,6 +222,13 @@ impl ExplainTab {
             }
         }
         self.bound_key = Some(key);
+    }
+
+    /// Set the focused cell, sync the action dimension, and clear collapse state.
+    fn set_focus(&mut self, row: usize, dim: usize) {
+        self.selected_cell = Some((row, dim));
+        self.action_dim = dim;
+        self.tree_collapsed.clear();
     }
 
     fn render_header(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
@@ -301,19 +312,28 @@ impl ExplainTab {
             }
 
             ui.label("Action dim:");
+            let labels = action_labels_for(self.heatmap_data.as_ref());
+            let selected_text = labels
+                .get(self.action_dim)
+                .cloned()
+                .unwrap_or_else(|| action_label(self.action_dim));
+            let has_focused_row = self.selected_cell.map(|(r, _)| r).is_some();
             egui::ComboBox::from_id_salt("explain_action_dim")
-                .selected_text(match self.action_dim {
-                    0 => "Roll",
-                    1 => "Pitch",
-                    2 => "Yaw",
-                    3 => "Throttle",
-                    _ => "Unknown",
-                })
+                .selected_text(selected_text)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.action_dim, 0, "Roll");
-                    ui.selectable_value(&mut self.action_dim, 1, "Pitch");
-                    ui.selectable_value(&mut self.action_dim, 2, "Yaw");
-                    ui.selectable_value(&mut self.action_dim, 3, "Throttle");
+                    for (dim, label) in labels.iter().enumerate() {
+                        if ui.selectable_label(self.action_dim == dim, label).clicked() {
+                            if has_focused_row {
+                                if let Some((row, _)) = self.selected_cell {
+                                    self.set_focus(row, dim);
+                                }
+                            } else {
+                                self.action_dim = dim;
+                                self.selected_cell = None;
+                                self.tree_collapsed.clear();
+                            }
+                        }
+                    }
                 });
             ui.separator();
 
@@ -468,7 +488,9 @@ impl ExplainTab {
             if let Some(err) = &self.heatmap_error {
                 ui.colored_label(egui::Color32::LIGHT_RED, err);
             }
-            if let Some(h) = &self.heatmap_data {
+            // Clone data needed for the grid to avoid holding a borrow across set_focus.
+            let heatmap_clone = self.heatmap_data.clone();
+            if let Some(h) = heatmap_clone {
                 // Name the episode the grid belongs to; a stale grid after
                 // an episode switch is visible instead of silent.
                 ui.label(format!(
@@ -486,6 +508,8 @@ impl ExplainTab {
                     .max(1e-6);
                 let bound = self.bound_ontology.as_ref();
                 let action_dim = self.action_dim;
+                // Track clicked cell to avoid borrow conflict with `h`.
+                let mut clicked_cell: Option<(usize, usize)> = None;
                 egui::Grid::new("attribution_heatmap").show(ui, |ui| {
                     // Column header: the action dimension each cell is for.
                     ui.label("step");
@@ -522,7 +546,7 @@ impl ExplainTab {
                                 );
                             }
                             if resp.clicked() {
-                                self.selected_cell = Some((i, d));
+                                clicked_cell = Some((i, d));
                             }
                             // The tooltip reads only stored values: the cell's
                             // own sum, and the concept roll-up of the full
@@ -535,7 +559,7 @@ impl ExplainTab {
                                     .unwrap_or_else(|| format!("dim {d}"));
                                 ui.label(format!("step {step}, {action}: {v:+.3}"));
                                 if let Some(bound) = bound {
-                                    if let Some(tree) = ontology_view::card_tree(h, i, d, bound) {
+                                    if let Some(tree) = ontology_view::card_tree(&h, i, d, bound) {
                                         ui.label(format!(
                                             "concepts  net {:+.2}  magnitude {:.2}",
                                             tree.root.net, tree.root.magnitude
@@ -551,7 +575,7 @@ impl ExplainTab {
                 // IG here is COMPLETE per action dimension (unlike the
                 // partial, joint trace top-k above), so the line says so.
                 if let Some(bound) = bound {
-                    if let Some(tree) = ontology_view::episode_summary(h, action_dim, bound) {
+                    if let Some(tree) = ontology_view::episode_summary(&h, action_dim, bound) {
                         let action = h
                             .action_labels
                             .get(action_dim)
@@ -566,6 +590,9 @@ impl ExplainTab {
                             ui.label(format!("  {line}"));
                         }
                     }
+                }
+                if let Some((i, d)) = clicked_cell {
+                    self.set_focus(i, d);
                 }
             } else if self.computing_heatmap {
                 ui.spinner();
@@ -980,17 +1007,18 @@ impl ExplainTab {
                     continue;
                 };
                 if ui.button(notable_label(e)).clicked() {
-                    self.selected_cell = Some((row, self.action_dim));
+                    self.set_focus(row, self.action_dim);
                 }
             }
         });
     }
 
-    /// Decision card for the selected heatmap cell. Every number shown comes
-    /// from stored state (frame, trace, `AttributionTree`, violation join);
-    /// the UI layer does no math of its own.
-    fn render_decision_card(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
+    /// Decision tree panel for the selected heatmap cell. Replaces the old
+    /// collapsing text card with an interactive ontology tree, dimension
+    /// switcher, and fallback views.
+    fn render_decision_tree(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         let Some((row, dim)) = self.selected_cell else {
+            ui.label("Click a heatmap cell to explain a decision.");
             return;
         };
         let Some(run) = run else {
@@ -1007,10 +1035,15 @@ impl ExplainTab {
         else {
             return;
         };
-        let action = self
-            .heatmap_data
-            .as_ref()
-            .and_then(|h| h.action_labels.get(dim).cloned())
+        // Clone heatmap data to avoid borrow conflicts with set_focus in closures.
+        let Some(heatmap) = self.heatmap_data.clone() else {
+            ui.label("Compute the heatmap to see the attribution tree.");
+            return;
+        };
+        let action = heatmap
+            .action_labels
+            .get(dim)
+            .cloned()
             .unwrap_or_else(|| format!("dim {dim}"));
         let frame = self.card_frames.as_ref().and_then(|(_, fs)| {
             fs.iter()
@@ -1022,11 +1055,6 @@ impl ExplainTab {
             .and_then(|i| run.records.get(i))
             .and_then(|r| r.decision_trace.as_ref());
         let policy = card_policy_stats(trace, episode, step, dim);
-        let tree = self
-            .heatmap_data
-            .as_ref()
-            .zip(self.bound_ontology.as_ref())
-            .and_then(|(h, b)| ontology_view::card_tree(h, row, dim, b));
         let rules = {
             let frames: &[Sample] = self
                 .card_frames
@@ -1049,61 +1077,135 @@ impl ExplainTab {
             })
             .unwrap_or_default();
 
-        ui.collapsing(
-            format!("Decision Card — episode {episode}, step {step}, {action}"),
-            |ui| {
-                let phase = match frame.as_ref().map(|f| f.phase) {
-                    Some(crate::flight::wire::PHASE_NONE) => "phase none".to_string(),
-                    Some(p) => format!("phase {p}"),
-                    None => "phase unknown (no replay frame)".to_string(),
-                };
+        // Header
+        ui.heading(format!(
+            "Decision — episode {episode}, step {step}, {action} command"
+        ));
+        let phase = match frame.as_ref().map(|f| f.phase) {
+            Some(crate::flight::wire::PHASE_NONE) => "phase none".to_string(),
+            Some(p) => format!("phase {p}"),
+            None => "phase unknown (no replay frame)".to_string(),
+        };
+        ui.label(format!(
+            "episode {episode} · rollout step {step} · {action} command · {phase}"
+        ));
+        ui.label(format!("source: IG, {action} command: complete"));
+        match policy {
+            Some((entropy, mu)) => {
                 ui.label(format!(
-                    "episode {episode} · rollout step {step} · {action} command · {phase}"
+                    "policy: entropy {entropy:.3} · μ[{action}] {mu:+.3}"
                 ));
-                // IG is COMPLETE per action dimension; the trace top-k is
-                // PARTIAL and JOINT and is never rendered as this line.
-                ui.label(format!("source: IG, {action} command: complete"));
-                match policy {
-                    Some((entropy, mu)) => {
-                        ui.label(format!(
-                            "policy: entropy {entropy:.3} · μ[{action}] {mu:+.3}"
-                        ));
-                    }
-                    None => {
-                        ui.label("policy: not traced");
-                    }
+            }
+            None => {
+                ui.label("policy: not traced");
+            }
+        }
+
+        // Conformance
+        if rules.is_empty() {
+            ui.label("conformance: no violations at this step");
+        }
+        for rule in &rules {
+            match catalog.iter().find(|m| &m.id == rule) {
+                Some(m) => {
+                    ui.label(format!(
+                        "violation: {} [{}] {}",
+                        m.id, m.severity, m.description
+                    ));
                 }
-                match &tree {
-                    Some(tree) => {
-                        for (depth, line) in ontology_view::tree_lines(&tree.root) {
-                            ui.label(
-                                egui::RichText::new(format!("{}{line}", "  ".repeat(depth)))
-                                    .monospace(),
-                            );
+                None => {
+                    ui.label(format!("violation: {rule}"));
+                }
+            }
+        }
+
+        ui.separator();
+
+        // Dimension switcher
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Dimension:");
+            let labels = action_labels_for(Some(&heatmap));
+            for (d, label) in labels.iter().enumerate() {
+                if ui.selectable_label(self.action_dim == d, label).clicked() {
+                    self.set_focus(row, d);
+                }
+            }
+        });
+
+        ui.separator();
+
+        // Tree area with fallbacks
+        let max_height = 460.0;
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            .show(ui, |ui| {
+                egui::ScrollArea::horizontal().show(ui, |ui| {
+                    // Fallback 2: no ontology bound but row exists -> flat bars
+                    if self.bound_ontology.is_none() {
+                        let bars = charts::channel_bars(
+                            &heatmap.feature_names,
+                            &heatmap.full[row][dim],
+                            10,
+                        );
+                        charts::draw_bars(ui, "decision_tree_bars", &bars, ui.available_width());
+                        ui.label(
+                            "no ontology bound — flat channel attribution (IG, complete per dim)",
+                        );
+                        return;
+                    }
+
+                    // Fallback 3: card_tree is None
+                    let bound = self.bound_ontology.as_ref().unwrap();
+                    let Some(tree) = ontology_view::card_tree(&heatmap, row, dim, bound) else {
+                        ui.label("no stored attribution for this cell");
+                        return;
+                    };
+
+                    // Render the tree
+                    let scene = tree_view::layout_tree(
+                        &tree.root,
+                        &self.tree_collapsed,
+                        &tree_view::TreeConstraints::default(),
+                    );
+                    let hit = tree_view::draw_tree(ui, "decision_tree", scene.clone());
+
+                    // Handle click to toggle collapse
+                    if let Some(id) = hit.clicked {
+                        if self.tree_collapsed.contains(&id) {
+                            self.tree_collapsed.remove(&id);
+                        } else {
+                            self.tree_collapsed.insert(id);
                         }
                     }
-                    None => {
-                        ui.label("no ontology bound; no concept tree for this cell");
+
+                    // Show "Show all" button when there are collapsed branches
+                    if !self.tree_collapsed.is_empty() {
+                        ui.horizontal(|ui| {
+                            if ui.button("Show all").clicked() {
+                                self.tree_collapsed.clear();
+                            }
+                        });
                     }
-                }
-                if rules.is_empty() {
-                    ui.label("conformance: no violations at this step");
-                }
-                for rule in &rules {
-                    match catalog.iter().find(|m| &m.id == rule) {
-                        Some(m) => {
-                            ui.label(format!(
-                                "violation: {} [{}] {}",
-                                m.id, m.severity, m.description
-                            ));
-                        }
-                        None => {
-                            ui.label(format!("violation: {rule}"));
+
+                    // Show hidden count
+                    if scene.hidden > 0 {
+                        ui.label(format!("{} hidden by collapsed branches", scene.hidden));
+                    }
+
+                    // Show hovered node details (so hover data is readable without tooltip)
+                    if let Some(hovered_id) = hit.hovered {
+                        if let Some(node) = scene.nodes.iter().find(|n| n.id == hovered_id) {
+                            ui.separator();
+                            ui.label(format!("Node: {}", node.full_label));
+                            ui.label(format!("  net: {:+.3}", node.net));
+                            ui.label(format!("  magnitude: {:.3}", node.magnitude));
+                            if !node.coverage.is_empty() {
+                                ui.label(format!("  coverage: {}", node.coverage));
+                            }
                         }
                     }
-                }
-            },
-        );
+                });
+            });
     }
 
     fn render_violations(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
@@ -1393,6 +1495,21 @@ pub(crate) fn action_label(dim: usize) -> String {
         .get(dim)
         .map(|s| s.to_string())
         .unwrap_or_else(|| "action".to_string())
+}
+
+/// Labels for the action-dimension switcher. When a heatmap exists with a
+/// non-empty `action_labels`, those are used; otherwise the default
+/// `ACTION_LABELS` via `action_label`.
+pub(crate) fn action_labels_for(heatmap: Option<&HeatmapData>) -> Vec<String> {
+    heatmap
+        .and_then(|h| {
+            if h.action_labels.is_empty() {
+                None
+            } else {
+                Some(h.action_labels.clone())
+            }
+        })
+        .unwrap_or_else(|| (0..ACTION_LABELS.len()).map(action_label).collect())
 }
 
 /// Feature names for a run: a non-empty manifest list wins; otherwise the
@@ -1978,6 +2095,34 @@ mod tests {
         assert!(std::fs::read_to_string(md).unwrap().contains("# Episode 1"));
         assert!(std::fs::read_to_string(html).unwrap().contains("<html>"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn action_labels_come_from_the_heatmap_past_four_dims() {
+        let heatmap = HeatmapData {
+            data: vec![],
+            full: vec![],
+            feature_names: vec![],
+            episode: 1,
+            ig_steps: 20,
+            action_labels: (0..6).map(|i| format!("action {i}")).collect(),
+            row_steps: vec![],
+        };
+        let labels = action_labels_for(Some(&heatmap));
+        assert_eq!(labels.len(), 6);
+        assert_eq!(labels[4], "action 4");
+        let fallback = action_labels_for(None);
+        assert_eq!(fallback, vec!["Roll", "Pitch", "Yaw", "Throttle"]);
+    }
+
+    #[test]
+    fn focusing_a_cell_syncs_the_action_dim_and_clears_collapse() {
+        let mut tab = ExplainTab::new();
+        tab.tree_collapsed.insert("a".into());
+        tab.set_focus(3, 2);
+        assert_eq!(tab.selected_cell, Some((3, 2)));
+        assert_eq!(tab.action_dim, 2);
+        assert!(tab.tree_collapsed.is_empty());
     }
 
     #[test]

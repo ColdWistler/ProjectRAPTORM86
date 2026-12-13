@@ -115,6 +115,7 @@ pub fn card_tree(
 /// net, magnitude, and coverage, then its channels one indented
 /// `name (+value)` line each, then children recursed. Returns `(depth, line)`
 /// pairs so the UI can indent without doing any math of its own.
+#[allow(dead_code)]
 pub fn tree_lines(node: &rl_agent::ontology::NodeValue) -> Vec<(usize, String)> {
     fn walk(node: &rl_agent::ontology::NodeValue, depth: usize, out: &mut Vec<(usize, String)>) {
         out.push((

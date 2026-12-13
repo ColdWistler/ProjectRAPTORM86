@@ -57,6 +57,13 @@ pub struct TreeScene {
     pub hidden: usize,
 }
 
+/// Hit test result from `draw_tree`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TreeHit {
+    pub clicked: Option<String>,
+    pub hovered: Option<String>,
+}
+
 #[allow(dead_code)]
 fn ellipsize(label: &str, max_label_chars: usize) -> String {
     if label.chars().count() <= max_label_chars {
@@ -308,6 +315,89 @@ pub fn layout_tree(
         size: scene_size,
         hidden,
     }
+}
+
+/// Render the tree scene and return hit test results.
+pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: TreeScene) -> TreeHit {
+    let mut hit = TreeHit::default();
+    let id = ui.make_persistent_id(id_salt);
+    let response = ui.allocate_response(scene.size, egui::Sense::click_and_drag());
+
+    // Handle panning
+    let pan_offset = ui.data_mut(|d| d.get_temp::<egui::Vec2>(id).unwrap_or_default());
+    let pan_offset = if response.dragged() {
+        let new_pan = pan_offset + response.drag_delta();
+        ui.data_mut(|d| d.insert_temp(id, new_pan));
+        new_pan
+    } else {
+        pan_offset
+    };
+
+    let painter = ui.painter_at(response.rect);
+    let origin = response.rect.min.to_vec2() + pan_offset;
+
+    // Draw edges first (behind nodes)
+    let node_map: std::collections::HashMap<_, _> =
+        scene.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+    for edge in &scene.edges {
+        if let (Some(from), Some(to)) = (node_map.get(&edge.from), node_map.get(&edge.to)) {
+            let from_pos =
+                origin + from.pos.to_vec2() + egui::vec2(from.size.x / 2.0, from.size.y / 2.0);
+            let to_pos = origin + to.pos.to_vec2() + egui::vec2(to.size.x / 2.0, to.size.y / 2.0);
+            let color = if edge.net >= 0.0 {
+                egui::Color32::from_rgb(0, 128, 0)
+            } else {
+                egui::Color32::from_rgb(128, 0, 0)
+            };
+            painter.line_segment(
+                [from_pos.to_pos2(), to_pos.to_pos2()],
+                egui::Stroke::new(edge.width, color),
+            );
+        }
+    }
+
+    // Draw nodes and check hover/click
+    for node in &scene.nodes {
+        let rect = egui::Rect::from_min_size((origin + node.pos.to_vec2()).to_pos2(), node.size);
+        let node_response = ui.interact(rect, id.with(&node.id), egui::Sense::click());
+
+        // Node background
+        let bg_color = if node.is_channel {
+            egui::Color32::from_rgb(240, 240, 240)
+        } else {
+            egui::Color32::from_rgb(220, 230, 250)
+        };
+        painter.rect_filled(rect, 4.0, bg_color);
+        painter.rect_stroke(
+            rect,
+            4.0,
+            egui::Stroke::new(1.0, egui::Color32::from_gray(128)),
+            egui::StrokeKind::Inside,
+        );
+
+        // Node label
+        let text_color = if node.net >= 0.0 {
+            egui::Color32::from_rgb(0, 100, 0)
+        } else {
+            egui::Color32::from_rgb(100, 0, 0)
+        };
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            &node.label,
+            egui::FontId::proportional(12.0),
+            text_color,
+        );
+
+        if node_response.hovered() {
+            hit.hovered = Some(node.id.clone());
+        }
+        if node_response.clicked() {
+            hit.clicked = Some(node.id.clone());
+        }
+    }
+
+    hit
 }
 
 #[cfg(test)]
