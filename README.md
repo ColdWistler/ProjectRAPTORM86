@@ -13,7 +13,7 @@
   <a href="https://github.com/ColdWistler/ProjectRAPTORM86/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ColdWistler/ProjectRAPTORM86"></a>
   <a href="https://rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2021%20edition-orange?logo=rust"></a>
   <a href="https://godotengine.org"><img alt="Godot" src="https://img.shields.io/badge/Godot-4.7-blue?logo=godotengine"></a>
-  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.3.0"></a>
+  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.4.0"></a>
 </p>
 
 ---
@@ -394,7 +394,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Guide | Scope |
 |-------|-------|
-| [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) | Decision traces, conformance guidelines, obs sidecar, attribution, Explain tab **(0.3.0)** |
+| [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) | Decision traces, conformance guidelines, obs sidecar, attribution, visual Explain dashboard **(0.4.0 early build)** |
 | [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) | Trainer CLI, algorithms, hyper-parameters, telemetry, dashboard |
 | [`docs/rl_mission_guide.md`](docs/rl_mission_guide.md) | 35-ch mission contract, scenarios, heuristic, evaluation |
 | [`docs/rl_weather_guide.md`](docs/rl_weather_guide.md) | Weather observation/reward/curriculum integration |
@@ -406,6 +406,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| **v0.4.0 (early build)** | 2026-12-14 | Visual Explain dashboard: episode overview, ranked concept/driver/violation bars, drawn ontology decision tree (IG complete per action dim), clickable notable-decision timeline, and shared report/snapshot overview |
 | **v0.3.0** | 2026-12-07 | Decision tracing and explainability: per-iteration decision traces, obs sidecar (stream v3), Explain tab with IG/saliency heatmaps and counterfactuals, conformance guidelines, audit export |
 | **v0.2.0** | 2026-12-02 | Variable sweep (M-SWEEP Mini), engine-out thrust logic, 35-ch mission contract, 5 training algos, native dashboard, full validation suite |
 | v0.1.x | 2026-10 | Initial physics, GDExtension, PPO avionics training, wind tunnel |

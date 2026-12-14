@@ -10,8 +10,21 @@ and `0.3.0` (2026-12-07) are the tagged builds of the workspace.
 
 ## [Unreleased]
 
+## 0.4.0 — 2026-12-14 (early build)
+
 ### Added
+
+- **Visual Explain dashboard (`rl_dash`)** — the Explain tab is now a visual dashboard: episode overview strip, ranked concept/driver/violation bars, a drawn ontology decision tree for the selected `(episode, rollout step, action dimension)`, a clickable notable-decision timeline, and a collapsed Details panel.
+- **Shared episode overview** — the dashboard snapshot and episode report Overview section use the same `episode_overview` computation.
 - **Versioned UAV feature ontology with contract-aware binding and loud mismatch errors**; concept roll-up with net/magnitude/coverage; Quick Rationale concept paths; episode concept summary; decision card and notable timeline; concept reliance trend; export provenance and concept/appendix/limitations sections with byte-identical reports.
+
+### Changed
+
+- **Explain guide/spec** — `docs/rl_explainability_guide.md` documents the visual dashboard; the visual-dashboard design spec is marked implemented.
+
+### Fixed
+
+- **Explain fidelity/label correctness** — action dimensions past the fourth are labeled `action {n}` consistently; trace driver bars name the stored feature index (not rank position); ranked bars render inside their panel with char-safe labels; ontology node fill/coverage/edges match the spec encodings.
 
 ## 0.3.0 — 2026-12-07
 
