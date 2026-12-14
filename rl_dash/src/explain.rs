@@ -1301,7 +1301,7 @@ impl ExplainTab {
                         &self.tree_collapsed,
                         &tree_view::TreeConstraints::default(),
                     );
-                    let hit = tree_view::draw_tree(ui, "decision_tree", scene.clone());
+                    let hit = tree_view::draw_tree(ui, "decision_tree", &scene);
 
                     // Handle click to toggle collapse
                     if let Some(id) = hit.clicked {
@@ -1324,6 +1324,20 @@ impl ExplainTab {
                     // Show hidden count
                     if scene.hidden > 0 {
                         ui.label(format!("{} hidden by collapsed branches", scene.hidden));
+                    }
+
+                    // Channels that the ontology did not map stay visible as a
+                    // warning; they are not silently folded into a concept.
+                    if !tree.unmapped.is_empty() {
+                        let names: Vec<&str> = tree
+                            .unmapped
+                            .iter()
+                            .map(|(name, _)| name.as_str())
+                            .collect();
+                        ui.colored_label(
+                            egui::Color32::LIGHT_YELLOW,
+                            format!("unmapped (not in ontology): {}", names.join(", ")),
+                        );
                     }
 
                     // Show hovered node details (so hover data is readable without tooltip)

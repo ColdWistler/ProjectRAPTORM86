@@ -336,23 +336,13 @@ pub fn layout_tree(
 }
 
 /// Render the tree scene and return hit test results.
-pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: TreeScene) -> TreeHit {
+pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: &TreeScene) -> TreeHit {
     let mut hit = TreeHit::default();
     let id = ui.make_persistent_id(id_salt);
-    let response = ui.allocate_response(scene.size, egui::Sense::click_and_drag());
-
-    // Handle panning
-    let pan_offset = ui.data_mut(|d| d.get_temp::<egui::Vec2>(id).unwrap_or_default());
-    let pan_offset = if response.dragged() {
-        let new_pan = pan_offset + response.drag_delta();
-        ui.data_mut(|d| d.insert_temp(id, new_pan));
-        new_pan
-    } else {
-        pan_offset
-    };
+    let response = ui.allocate_response(scene.size, egui::Sense::click());
 
     let painter = ui.painter_at(response.rect);
-    let origin = response.rect.min.to_vec2() + pan_offset;
+    let origin = response.rect.min.to_vec2();
 
     // Draw edges first (behind nodes)
     let node_map: std::collections::HashMap<_, _> =
@@ -363,9 +353,9 @@ pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: TreeScene) -> TreeHit 
                 origin + from.pos.to_vec2() + egui::vec2(from.size.x / 2.0, from.size.y / 2.0);
             let to_pos = origin + to.pos.to_vec2() + egui::vec2(to.size.x / 2.0, to.size.y / 2.0);
             let color = if edge.net >= 0.0 {
-                egui::Color32::from_rgb(0, 128, 0)
+                egui::Color32::from_rgba_unmultiplied(0, 128, 0, 96)
             } else {
-                egui::Color32::from_rgb(128, 0, 0)
+                egui::Color32::from_rgba_unmultiplied(128, 0, 0, 96)
             };
             painter.line_segment(
                 [from_pos.to_pos2(), to_pos.to_pos2()],
@@ -396,10 +386,16 @@ pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: TreeScene) -> TreeHit 
         } else {
             egui::Color32::from_rgb(235, 235, 235)
         };
-        painter.rect_filled(rect, 4.0, bg_color);
+        // Channel leaves are pills; concepts use soft rounded rectangles.
+        let rounding = if node.is_channel {
+            node.size.y / 2.0
+        } else {
+            4.0
+        };
+        painter.rect_filled(rect, rounding, bg_color);
         painter.rect_stroke(
             rect,
-            4.0,
+            rounding,
             egui::Stroke::new(1.0, egui::Color32::from_gray(128)),
             egui::StrokeKind::Inside,
         );

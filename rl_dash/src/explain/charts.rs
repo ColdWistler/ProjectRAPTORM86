@@ -269,6 +269,8 @@ pub fn draw_bars(ui: &mut egui::Ui, _id_salt: &str, rows: &[BarRow], _width: f32
     if rows.is_empty() {
         return;
     }
+    // Colour intensity is relative to the largest bar in this chart.
+    let max_abs = rows.iter().map(|r| r.magnitude).fold(0.0f32, f32::max);
     for row in rows {
         ui.horizontal(|ui| {
             // Label text left, ellipsized to 24 chars without slicing bytes.
@@ -286,7 +288,7 @@ pub fn draw_bars(ui: &mut egui::Ui, _id_salt: &str, rows: &[BarRow], _width: f32
             let (rect, _) =
                 ui.allocate_exact_size(egui::vec2(bar_width, 12.0), egui::Sense::hover());
             ui.painter()
-                .rect_filled(rect, 2.0, bar_color(row.net, row.magnitude.abs()));
+                .rect_filled(rect, 2.0, bar_color(row.net, max_abs));
 
             // Value text: `net {:+0.3} · magnitude {0.3} · note`
             let text = format!("{:+.3} · {:.3} · {}", row.net, row.magnitude, row.note);

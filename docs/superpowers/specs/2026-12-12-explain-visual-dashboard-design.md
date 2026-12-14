@@ -193,8 +193,8 @@ dimension updates the focus, header combo, and concept summary together.
    `ScrollArea` with a count of hidden rows if clipped.
 
 **Encoding:**
-- Node fill: diverging colour by signed `net` (cool negative, warm positive),
-  text always shows the signed number and `magnitude`.
+- Node fill: diverging colour by signed `net` (green-leaning positive,
+  red-leaning negative), text always shows the signed number and `magnitude`.
 - Edge width: proportional to child `magnitude` share of root (1–6 px).
 - Edge colour: parent-child net sign, low alpha.
 - Coverage: node badge `complete` / `partial (n/m)`; root badge mirrors the
