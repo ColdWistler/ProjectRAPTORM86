@@ -915,12 +915,7 @@ impl ExplainTab {
                 if action_dim == 0 {
                     return Err("policy has no action dimensions".to_string());
                 }
-                let action_labels = ACTION_LABELS
-                    .iter()
-                    .chain(std::iter::repeat(&"action"))
-                    .take(action_dim)
-                    .map(|s| s.to_string())
-                    .collect();
+                let action_labels: Vec<String> = (0..action_dim).map(action_label).collect();
                 let feature_names = engine.feature_names.clone();
                 let mut data = Vec::with_capacity(obs.len());
                 let mut full = Vec::with_capacity(obs.len());
@@ -1057,9 +1052,8 @@ impl ExplainTab {
     }
 
     /// Notable-decision timeline above the heatmap. A placeable entry is a
-    /// Notable-decision timeline above the heatmap. A placeable entry is a
-    /// button that selects the matching heatmap cell (and thereby opens the
-    /// card); an unplaced one renders as a weak label with its iteration and
+    /// marker that selects the matching heatmap cell (and thereby opens the
+    /// tree); an unplaced one renders as a weak label with its iteration and
     /// step, since no frame in this episode matches it.
     fn render_timeline(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
         ui.heading("Notable Decisions (top 5)");
@@ -1627,14 +1621,14 @@ impl ExplainTab {
     }
 }
 
-/// Human label for an action dimension; `action` beyond the known four, so a
+/// Human label for an action dimension; `action {n}` beyond the known four, so a
 /// wider policy is named generically rather than mislabelled. This matches the
-/// heatmap's own fallback so provenance scope and report headers agree.
+/// heatmap's own labels so provenance scope and report headers agree.
 pub(crate) fn action_label(dim: usize) -> String {
     ACTION_LABELS
         .get(dim)
         .map(|s| s.to_string())
-        .unwrap_or_else(|| "action".to_string())
+        .unwrap_or_else(|| format!("action {dim}"))
 }
 
 /// Labels for the action-dimension switcher. When a heatmap exists with a
@@ -2199,6 +2193,13 @@ mod tests {
         assert!(std::fs::read_to_string(md).unwrap().contains("# Episode 1"));
         assert!(std::fs::read_to_string(html).unwrap().contains("<html>"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn action_label_names_unknown_dimensions() {
+        assert_eq!(action_label(0), "Roll");
+        assert_eq!(action_label(4), "action 4");
+        assert_eq!(action_label(7), "action 7");
     }
 
     #[test]
