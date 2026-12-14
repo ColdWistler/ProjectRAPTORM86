@@ -69,8 +69,12 @@ fn ellipsize(label: &str, max_label_chars: usize) -> String {
     if label.chars().count() <= max_label_chars {
         label.to_string()
     } else {
-        let first = &label[..max_label_chars - 1];
-        format!("{}…", first)
+        // Truncate by chars, not bytes: ontology labels may be non-ASCII.
+        let first: String = label
+            .chars()
+            .take(max_label_chars.saturating_sub(1))
+            .collect();
+        format!("{first}…")
     }
 }
 
@@ -150,10 +154,17 @@ pub fn layout_tree(
         }
 
         if leaf {
-            let label_ellipsized = ellipsize(&node.label, c.max_label_chars);
             let net = node.net;
             let magnitude = node.magnitude.abs();
             let coverage = coverage_to_string(node.coverage);
+            let label_ellipsized = ellipsize(
+                &node.label,
+                if coverage.is_empty() {
+                    c.max_label_chars
+                } else {
+                    c.max_label_chars.saturating_sub(8)
+                },
+            );
 
             let scene_node = SceneNode {
                 id: node.id.clone(),
@@ -205,10 +216,17 @@ pub fn layout_tree(
                 });
             }
 
-            let label_ellipsized = ellipsize(&node.label, c.max_label_chars);
             let net = node.net;
             let magnitude = node.magnitude.abs();
             let coverage = coverage_to_string(node.coverage);
+            let label_ellipsized = ellipsize(
+                &node.label,
+                if coverage.is_empty() {
+                    c.max_label_chars
+                } else {
+                    c.max_label_chars.saturating_sub(8)
+                },
+            );
 
             let scene_node = SceneNode {
                 id: node.id.clone(),
@@ -361,11 +379,22 @@ pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: TreeScene) -> TreeHit 
         let rect = egui::Rect::from_min_size((origin + node.pos.to_vec2()).to_pos2(), node.size);
         let node_response = ui.interact(rect, id.with(&node.id), egui::Sense::click());
 
-        // Node background
-        let bg_color = if node.is_channel {
-            egui::Color32::from_rgb(240, 240, 240)
+        // Node fill is diverging by signed net (warm positive, cool negative),
+        // kept light enough for the printed numbers to stay readable.
+        let bg_color = if node.net > 0.0 {
+            if node.is_channel {
+                egui::Color32::from_rgb(232, 246, 232)
+            } else {
+                egui::Color32::from_rgb(214, 239, 214)
+            }
+        } else if node.net < 0.0 {
+            if node.is_channel {
+                egui::Color32::from_rgb(248, 232, 232)
+            } else {
+                egui::Color32::from_rgb(242, 214, 214)
+            }
         } else {
-            egui::Color32::from_rgb(220, 230, 250)
+            egui::Color32::from_rgb(235, 235, 235)
         };
         painter.rect_filled(rect, 4.0, bg_color);
         painter.rect_stroke(
@@ -375,19 +404,28 @@ pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: TreeScene) -> TreeHit 
             egui::StrokeKind::Inside,
         );
 
-        // Node label
+        // Node label, with the coverage badge right-aligned beside it.
         let text_color = if node.net >= 0.0 {
             egui::Color32::from_rgb(0, 100, 0)
         } else {
             egui::Color32::from_rgb(100, 0, 0)
         };
         painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
+            rect.left_center() + egui::vec2(6.0, 0.0),
+            egui::Align2::LEFT_CENTER,
             &node.label,
             egui::FontId::proportional(12.0),
             text_color,
         );
+        if !node.coverage.is_empty() && !node.is_channel {
+            painter.text(
+                rect.right_center() - egui::vec2(6.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                &node.coverage,
+                egui::FontId::proportional(9.0),
+                egui::Color32::from_gray(90),
+            );
+        }
 
         if node_response.hovered() {
             hit.hovered = Some(node.id.clone());
@@ -525,6 +563,13 @@ mod tests {
             assert!(a.nodes.iter().any(|n| n.id == e.to));
             assert!((1.0..=6.0).contains(&e.width));
         }
+    }
+
+    #[test]
+    fn ellipsize_truncates_by_chars_not_bytes() {
+        let s = ellipsize("μ-α very long label", 8);
+        assert!(s.ends_with('…'));
+        assert_eq!(s.chars().count(), 8);
     }
 
     #[test]

@@ -107,9 +107,10 @@ pub fn trace_driver_bars(topk: &[(usize, f64)], names: &[String], n: usize) -> V
     }
     let mut rows: Vec<BarRow> = topk
         .iter()
-        .enumerate()
-        .map(|(i, &(idx, val))| BarRow {
-            label: names.get(i).cloned().unwrap_or_else(|| format!("f{}", idx)),
+        .map(|&(idx, val)| BarRow {
+            // `idx` is the feature/channel index stored in the trace; ranking
+            // position `i` is not the feature name.
+            label: names.get(idx).cloned().unwrap_or_else(|| format!("f{idx}")),
             net: val as f32,
             magnitude: val.abs() as f32,
             share: (val.abs() / max_abs) as f32,
@@ -268,28 +269,29 @@ pub fn draw_bars(ui: &mut egui::Ui, _id_salt: &str, rows: &[BarRow], _width: f32
     if rows.is_empty() {
         return;
     }
-    let avail_width = ui.available_width();
-    let mut x = 0.0f32;
     for row in rows {
-        // Label text left, ellipsized to 24 chars.
-        let display_label = if row.label.len() > 24 {
-            &row.label[..24]
-        } else {
-            &row.label
-        };
-        ui.label(egui::RichText::new(display_label).small());
+        ui.horizontal(|ui| {
+            // Label text left, ellipsized to 24 chars without slicing bytes.
+            let display_label = if row.label.chars().count() > 24 {
+                format!("{}…", row.label.chars().take(23).collect::<String>())
+            } else {
+                row.label.clone()
+            };
+            ui.label(egui::RichText::new(display_label).small());
 
-        // Bar rect width = share * width available per row.
-        let bar_width = row.share * (avail_width / rows.len() as f32);
-        let rect = egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(bar_width, 16.0));
-        let color = bar_color(row.net, row.magnitude.abs());
-        ui.painter().rect_filled(rect, 2.0, color);
+            // Bar length = magnitude share of the row span. Reserve room for
+            // the value text so a full-length bar cannot push it off-screen.
+            let bar_span = (ui.available_width() - 160.0).max(40.0);
+            let bar_width = (row.share.clamp(0.0, 1.0) * bar_span).max(2.0);
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(bar_width, 12.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 2.0, bar_color(row.net, row.magnitude.abs()));
 
-        // Value text: `net {:+0.3} · magnitude {0.3} · note`
-        let text = format!("{:+.3} · {:.3} · {}", row.net, row.magnitude, row.note);
-        ui.label(egui::RichText::new(text).small());
-
-        x += bar_width;
+            // Value text: `net {:+0.3} · magnitude {0.3} · note`
+            let text = format!("{:+.3} · {:.3} · {}", row.net, row.magnitude, row.note);
+            ui.label(egui::RichText::new(text).small());
+        });
     }
 }
 
@@ -481,9 +483,12 @@ mod tests {
     }
 
     #[test]
-    fn trace_driver_bars_keep_signed_values_and_out_of_range_names() {
-        let rows = trace_driver_bars(&[(0, 0.5), (7, -0.25)], &["a".to_string()], 3);
-        assert_eq!(rows[0].label, "a");
+    fn trace_driver_bars_name_the_stored_feature_index() {
+        // The second tuple names feature 2, not rank 1; out-of-range indices
+        // keep the `f<i>` fallback.
+        let names = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let rows = trace_driver_bars(&[(2, 0.5), (7, -0.25)], &names, 3);
+        assert_eq!(rows[0].label, "c");
         assert_eq!(rows[0].net, 0.5);
         assert_eq!(rows[1].label, "f7");
         assert_eq!(rows[1].net, -0.25);
