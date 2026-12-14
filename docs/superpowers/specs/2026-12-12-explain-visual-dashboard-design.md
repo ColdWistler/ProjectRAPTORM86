@@ -2,7 +2,7 @@
 
 **Project:** ProjectRAPTORM86
 **Date:** 2026-12-12
-**Status:** Approved (2026-12-12)
+**Status:** Implemented (2026-12-12)
 **Scope:** `rl_dash` Explain tab only. No telemetry, stream, model, or export-format
 changes.
 

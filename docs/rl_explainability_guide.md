@@ -183,16 +183,41 @@ cargo run -p rl_dash --release          # watches ./runs
 Selecting an iteration selects the newest trace; selecting an episode selects the
 first stored replay.
 
-### Quick Rationale
+The tab is a **visual dashboard**: a toolbar, an overview strip, a wide main area,
+a decision timeline, and a collapsed **Details** section. Everything sits inside
+one vertical scroll area. Above 1000 px the heatmap and the drawn decision tree sit
+side by side; below that they stack, each full width.
 
-Per traced step: the top drivers with their **feature names** (not indices) and
-the policy entropy. Instant — it reads telemetry already in memory, no engine.
+Clicking a heatmap cell focuses a decision for the tree and the concept bars.
+
+### Toolbar
+
+The wrapped toolbar carries run, checkpoint directory, ontology path, iteration,
+episode, action dimension, IG steps, **Compute Heatmap**, and **Export Report**. A
+successful ontology bind is reported as `Ontology bound: <version> (N channels)`; a
+bind failure is shown in full instead of a guessed tree. The Compute button names
+the missing prerequisite (checkpoint or obs sidecar) rather than sitting enabled
+and doing nothing.
+
+### Overview strip
+
+- **Episode snapshot** — one line: `N steps · S s · outcome · phases a/b/c`, from
+  the loaded replay frames. No replay frames says so explicitly.
+- **Concept reliance trend** — one line per top-level concept across iterations,
+  from the summed trace-sample magnitude per concept, normalized by sample count.
+  Labelled **top-k trace, taken action (all dims) — partial**; a run with no traces
+  says so.
+- **Violations in this episode** — a ranked bar per rule with how many times it
+  fired, plus the total. No violations says so. This renders **what
+  `metrics.jsonl` recorded** — see the limitations.
 
 ### Attribution heatmap
 
 Integrated-gradients attribution over the observation for **each action
-dimension**: rows are episode steps, columns are the four action dims
-(`Roll`, `Pitch`, `Yaw`, `Throttle`). Pick the dimension, press Compute.
+dimension**: rows are episode steps, columns are the action dimensions. With the
+default policy those are `Roll`, `Pitch`, `Yaw`, `Throttle`; a wider policy uses
+its own labels, and dimensions past the fourth are `action {n}`. Click a cell to
+focus that `(step, dimension)` decision for the tree and concept bars.
 
 The engine is loaded and run on a **worker thread** — Burn tensors are not `Send`,
 so a `Result` message is the only thing that crosses the thread boundary. A
@@ -207,25 +232,19 @@ It needs two things, and says which one is missing:
 Runs recorded before v3 or with `--stream off` get an explicit "no obs sidecar"
 message — never a substituted computation.
 
-### Counterfactual explorer
+### Concept summary bars
 
-Patch channels of a stored observation and compare the policy mean before and
-after. Two presets ship:
+Under the heatmap, for the selected action dimension:
 
-- **Zero control surface deflections** — writes a normalized `0`, which is the
-  channel's running **mean**, not a literal zero deflection. The label says so
-  because that distinction is invisible raw.
-- **Zero mission features** — zeroes the mission channels. On an avionics run
-  this says the run has no mission channels instead of silently comparing the
-  policy against itself.
-
-(There is no per-channel edit UI yet; the presets are what ships.)
-
-### Violations
-
-Per-rule violation trend lines plus the latest violating steps, each labelled with
-its rule's severity and description. This renders **what `metrics.jsonl`
-recorded** — see the limitations.
+- Each leaf's `magnitude` is summed across every computed step, rolled up the tree,
+  and the top-level concepts are ranked.
+- The top five render as horizontal bars: length = share of root magnitude, colour =
+  sign of `net`, text = `label  net ±x.xxx  magnitude x.xxx  (coverage)`.
+- **+N more concepts** expands the remaining bars. Unmapped channels are listed as a
+  labelled warning, not a bar.
+- Fidelity line: `integrated gradients, {ig_steps} steps, episode-mean baseline —
+  {action} command, complete`.
+- Source/fidelity: **IG, complete per action dimension, episode-mean baseline**.
 
 ### Ontology
 
@@ -241,61 +260,101 @@ The Explain tab includes an **Ontology** path field (default `embedded`).
 - When feature names are absent from a run, the flat channel list is rendered instead
   of a guessed tree — no silent fallback to an unnamed hierarchy.
 
-### Episode concept summary
+### Decision tree canvas
 
-Under the heatmap, a summary for the selected action dimension:
+This is the **decision card, drawn**. Clicking a heatmap cell (or a placeable
+timeline marker) selects `(row step, action dimension)`; the panel header keeps
+the card's fields:
 
-- Each leaf's `magnitude` is summed across every computed step, rolled up the tree,
-  and the top-level concepts are ranked.
-- A row per concept: label, net, magnitude, coverage (ranked by magnitude).
-- Header: method, IG steps, baseline (episode mean), episode, action dimension, step count.
-- Source/fidelity: **IG, complete per action dimension, episode-mean baseline**.
+- `Decision — episode {e}, step {s}, {action} command`, then a line with episode,
+  rollout step, action, and phase (known, `phase none`, or unknown when no replay
+  frame exists).
+- `source: IG, {action} command: complete`.
+- `policy: entropy … · μ[{action}] …`, or `policy: not traced`.
+- The step's conformance lines, with rule severity and description from the catalog.
 
-### Decision card
+A segmented **dimension switcher** uses the same labels as the heatmap and the
+toolbar. Changing it moves the focus, header combo, and concept summary together.
 
-Clicking a heatmap cell selects `(row step, action dim)` and opens the card:
+Layout and encoding:
 
-- Identity: episode, rollout step, action dimension, phase (joined from the frame by
-  `(episode, step)`).
-- Policy: entropy, policy mean for that dimension (from the trace sample when the
-  step is traced; otherwise "not traced").
-- The concept tree, expandable: every node shows label, net, magnitude, and coverage;
-  leaves show the raw channel and its signed value.
-- Conformance: violations recorded at that step, with rule severity and description
-  from the catalog, plus any rule links on the node.
-- Source label: "IG, <action> command: complete".
+- The root is excluded; its children are the top concepts. Left-to-right layered
+  layout: depth is the x layer, leaves stack vertically in declaration order, and
+  parents centre on their children.
+- Long labels are ellipsized at 28 characters; hovering a node prints the full
+  label, net, magnitude, and coverage underneath the tree.
+- Fill colour is diverging by signed `net`; the signed `net` and `magnitude` are
+  always printed, so colour is never the only sign channel. Edge width is
+  proportional to the child's magnitude share (1–6 px) and edge colour follows the
+  parent–child net sign at low alpha.
+- Coverage shows as a `complete` / `partial (n/m)` badge per node.
+- Clicking a node collapses or expands its subtree. **Show all** clears the
+  collapse state; `{n} hidden by collapsed branches` reports anything hidden, so a
+  branch never disappears without a count.
+- The tree fits the available width, gets a horizontal scrollbar when wider, and
+  sits in a vertical scroll area capped at 460 px.
 - Source/fidelity: **IG, complete per dimension**.
 
-### Notable decisions timeline
+Fallbacks are explicit and never substituted:
 
-A compact list above the card, each entry jumping into the card. Every entry carries
-`(iteration, rollout step, episode)` and the rule that produced it:
+- No cell focused → `Click a heatmap cell to explain a decision.`
+- Heatmap not computed → `Compute the heatmap to see the attribution tree.`
+- No ontology bound → flat **channel attribution bars** from the focused cell's
+  per-channel vector, labelled `no ontology bound — flat channel attribution (IG,
+  complete per dim)`.
+- No attribution for that cell → `no stored attribution for this cell`.
+
+### Decision timeline
+
+The notable-decisions chart has three lanes: **entropy**, **violation**, and **IG
+magnitude**. x is the rollout step. Markers are clickable: a placeable marker sets
+the focus and jumps the tree. Unplaceable entries are never drawn into a guessed
+cell; the expandable **entries** list below the chart shows them as weak labels
+with `unplaced (iteration i, step s)` and their iteration/rollout step.
+
+The chart and the list render the **same five entries** from one
+`notable_decisions` call (`NOTABLE_TOP_N = 5`), so a marker and a row always agree.
+Sources are labelled **trace (partial, joint) · IG (complete per dim)** according
+to the marker kinds present. Entries are the selected iteration's entropy spikes,
+iteration-keyed conformance violations, and the largest IG concept magnitudes for
+the selected dimension:
 
 - **Entropy spikes** — from the *selected iteration's* `DecisionTrace`, filtered to
   `sample_episodes == selected episode`, using `entropy > 2× mean`. The entry keeps
-  the trace's `sample_episodes` and `sample_steps` (rollout step). It opens the card
-  only when a heatmap row with that `(episode, rollout step)` exists; otherwise it
-  is shown as an unplaced entry labelled with its iteration and rollout step.
+  the trace's `sample_episodes` and `sample_steps` (rollout step). It opens a cell
+  only when a heatmap row with that `(episode, rollout step)` exists.
 - **Conformance violations** — the record's `iteration` is part of the key. A
   violation `(step, rule)` in the record for iteration *i* joins to a frame with
-  `frame.iteration == i && frame.step == step`; the matching frame's `episode` selects
-  the episode. Filtering on `step` alone is forbidden because rollout step numbers
-  restart each iteration. A violation whose frame is no longer on disk is listed as
-  "unplaced (iteration *i*, step *s*)".
-- **Largest concept magnitudes** — the top N steps by root magnitude for the selected
-  dimension, when the heatmap is computed.
-- Source/fidelity: entries derived from trace (partial, joint) or IG (complete per dim);
-  unplaceable entries are labelled with iteration/step, never guessed.
+  `frame.iteration == i && frame.step == step`; the matching frame's `episode`
+  selects the episode. Filtering on `step` alone is forbidden because rollout step
+  numbers restart each iteration.
+- **Largest concept magnitudes** — the top N steps by root magnitude for the
+  selected dimension, when the heatmap is computed.
+- Source/fidelity: entries derived from trace (partial, joint) or IG (complete per
+  dim); unplaceable entries are labelled with iteration/step, never guessed.
 
-### Concept reliance trend
+### Details (collapsed)
 
-From the per-iteration `DecisionTrace`, compute for each iteration the summed magnitude
-per top-level concept over its trace samples, normalized by the number of samples. Plot
-one line per concept across iterations. The panel is labelled **"top-k trace, taken action
-(all dims) — partial"**, and it is explicitly a trend, not a complete attribution. A run
-with no traces says so.
+Collapsed by default:
 
-Source/fidelity: **top-k trace, partial and joint over the taken action**.
+- **Quick Rationale bars** — the traced sample nearest the focused step, else the
+  newest sample. Signed horizontal bars with the exact feature names, plus entropy
+  and the policy mean/log σ. Labelled **top-k trace, taken action (all dims) —
+  partial**. Instant; telemetry already in memory, no engine.
+- **Counterfactual explorer** — patch channels of a stored observation and compare
+  the policy mean before and after. Two presets ship:
+  - **Zero control surface deflections** — writes a normalized `0`, the channel's
+    running **mean**, not a literal zero deflection. The label says so because the
+    distinction is invisible raw.
+  - **Zero mission features** — zeroes the mission channels. On an avionics run it
+    says the run has no mission channels instead of silently comparing the policy
+    against itself.
+
+  There is no per-channel edit UI yet; the presets are what ships.
+- **Violations** — the full per-rule trend lines plus the latest violating steps,
+  each labelled with its severity and description. This renders **what
+  `metrics.jsonl` recorded** — see the limitations.
+- **Export status** — the last export result, if any.
 
 ### Export
 
@@ -313,12 +372,12 @@ The report contains five sections (rendered in order):
   ontology version + content hash, episode, action dimension, and one `SourceProvenance`
   entry per source used. No wall-clock generation time; stable and sorted so two exports
   of the same inputs are byte-identical.
-- **`## Concept Summary`** — the episode summary from §5.6.2 (ranked concepts by
-  magnitude, net, coverage). If the heatmap has not been computed, an explicit line
-  says "compute the heatmap first; this run has no stored attributions".
+- **`## Concept Summary`** — the ranked concept summary (magnitude, net, coverage).
+  If the heatmap has not been computed, an explicit line says "compute the heatmap
+  first; this run has no stored attributions".
 - **`## Decision Appendix`** — for notable steps, the concept tree as nested Markdown
-  bullets with net/magnitude. Uses the same `AttributionTree` values as the decision
-  card.
+  bullets with net/magnitude. Uses the same `AttributionTree` values as the drawn
+  decision tree.
 - **`## Limitations`** — attribution is not causation; top-k traces are partial and
   joint over the taken action; the report supports assurance review but does not
   certify the policy.
@@ -377,10 +436,10 @@ These ship as-is in 0.3.0. Nothing here is claimed to work.
   at any old `frames.bin` — as an API. No dashboard control invokes it, so the
   Violations panel renders what `metrics.jsonl` recorded. A retroactive
   "re-check this old run" control is a follow-up.
-- **Attribution is per-episode in the GUI, not per-step.** The heatmap renders one
-  summarized cell per `(episode step, action dimension)`; cells have hover
-  tooltips showing the stored cell value and the concept roll-up; there is no
-  per-step time series yet.
+- **The heatmap is an episode summary; the tree explains one step.** The heatmap
+  renders one summed cell per `(episode step, action dimension)`, with hover
+  tooltips showing the stored cell value and the concept roll-up. The drawn tree
+  explains the selected step only; there is no per-step concept time series yet.
 - **The engine uses the run's final normalizer.** Raw-unit counterfactuals use the
   final statistics; stored observations are already normalized, so IG and saliency
   on them are exact.
