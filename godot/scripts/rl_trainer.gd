@@ -645,12 +645,25 @@ func _launch_dash() -> bool:
 	return true
 
 
+## Pick the newest rl_dash build rather than a fixed order.
+##
+## The old code always preferred `target/release`, so a stale release binary
+## built before a redesign kept winning over a freshly built debug one — Godot
+## then opened an old dashboard with no visible cause. Comparing modified
+## times makes whichever binary is current win; if neither exists the empty
+## result still drives the "not built" status message above.
 func _find_dash_binary() -> String:
+	var best: String = ""
+	var best_mtime := 0
 	for rel in ["res://../target/release/rl_dash", "res://../target/debug/rl_dash"]:
 		var p := ProjectSettings.globalize_path(rel)
-		if FileAccess.file_exists(p):
-			return p
-	return ""
+		if not FileAccess.file_exists(p):
+			continue
+		var m := FileAccess.get_modified_time(p)
+		if m > best_mtime:
+			best_mtime = m
+			best = p
+	return best
 
 
 func _set_buttons_running(running: bool) -> void:

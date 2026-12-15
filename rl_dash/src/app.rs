@@ -7,7 +7,7 @@ use sysinfo::{Disks, Networks, System};
 
 use crate::flight;
 use crate::model::*;
-use crate::{short_run_label, METRICS, POLL_MS, RESCAN_EVERY_POLLS};
+use crate::{friendly_run_label, short_run_label, METRICS, POLL_MS, RESCAN_EVERY_POLLS};
 
 pub(crate) struct DashApp {
     pub(crate) runs_root: PathBuf,
@@ -51,6 +51,8 @@ pub(crate) struct DashApp {
     /// KPI strip
     pub(crate) show_kpi: bool,
     pub(crate) kpi_expanded: Option<String>,
+    /// Left control panel visibility.
+    pub(crate) left_panel_open: bool,
     /// System resource monitor
     pub(crate) sys: System,
     pub(crate) sys_disks: Disks,
@@ -122,6 +124,7 @@ impl DashApp {
             hide_interrupted: false,
             show_kpi: true,
             kpi_expanded: None,
+            left_panel_open: true,
             sys,
             sys_disks,
             sys_networks,
@@ -500,6 +503,19 @@ impl eframe::App for DashApp {
     // egui ≥0.35 hands the app a root `Ui` instead of a bare `Context`.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = egui::Color32::from_rgb(18, 24, 34);
+        visuals.window_fill = egui::Color32::from_rgb(18, 24, 34);
+        visuals.extreme_bg_color = egui::Color32::from_rgb(12, 16, 24);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(35, 45, 62);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(50, 70, 100);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(60, 120, 190);
+        visuals.selection.bg_fill = egui::Color32::from_rgb(45, 110, 180);
+        visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(170, 220, 255));
+        visuals.hyperlink_color = egui::Color32::from_rgb(120, 190, 255);
+        visuals.warn_fg_color = egui::Color32::from_rgb(242, 204, 77);
+        visuals.error_fg_color = egui::Color32::from_rgb(242, 115, 102);
+        ctx.set_visuals(visuals);
         // egui may repaint more often than the poll cadence (input, animations),
         // so gate the file/system I/O on wall-clock time instead of frame count.
         if self.last_poll.elapsed() >= Duration::from_millis(POLL_MS) {
@@ -532,10 +548,12 @@ impl eframe::App for DashApp {
             self.metric = (self.metric + 1) % METRICS.len();
         }
 
-        egui::Panel::left("runs")
-            .resizable(true)
-            .default_size(320.0)
-            .show(ui, |ui| self.side_panel(ui));
+        if self.left_panel_open {
+            egui::Panel::left("runs")
+                .resizable(true)
+                .default_size(320.0)
+                .show(ui, |ui| self.side_panel(ui));
+        }
 
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -545,8 +563,8 @@ impl eframe::App for DashApp {
                 let cpu_usage = if let Some(c) = sys.cpus().first() { c.cpu_usage() } else { 0.0 };
                 let ram_used = sys.total_memory() - sys.available_memory();
                 let ram_total = sys.total_memory();
-                ui.add(egui::ProgressBar::new(cpu_usage / 100.0).text(format!("CPU {:.0}%", cpu_usage)));
-                ui.add(egui::ProgressBar::new(ram_used as f32 / ram_total as f32).text(format!("RAM {:.0}MB / {:.0}MB", ram_used / 1024 / 1024, ram_total / 1024 / 1024)));
+                ui.add(egui::ProgressBar::new((cpu_usage / 100.0).clamp(0.0,1.0)).fill(egui::Color32::from_rgb(77, 166, 242)).text(format!("CPU {:.0}%", cpu_usage)));
+                ui.add(egui::ProgressBar::new((ram_used as f32 / ram_total.max(1) as f32).clamp(0.0,1.0)).fill(egui::Color32::from_rgb(140, 217, 115)).text(format!("RAM {:.0}MB / {:.0}MB", ram_used / 1024 / 1024, ram_total / 1024 / 1024)));
 
                 let tab_ids = self.active_run_ids();
                 let tab_total = tab_ids.len();
@@ -576,31 +594,22 @@ impl eframe::App for DashApp {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            self.group_tab_bar(ui);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.view, ViewMode::Main, "Main Dashboard");
-                ui.selectable_value(&mut self.view, ViewMode::Detail, "Detailed Analysis");
-            });
-            ui.separator();
-            if self.show_kpi && self.view == ViewMode::Main {
-                self.kpi_strip(ui);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.group_tab_bar(ui);
                 ui.separator();
-            }
-            if self.view == ViewMode::Main {
-                // Main screen: compact overview - show chart + quick summaries
                 ui.horizontal(|ui| {
-                    ui.heading("Overview");
-                    ui.label(
-                        egui::RichText::new(
-                            "Click 'Detailed Analysis' for Heatmap/Table/Bar/Scatter/System/3D Flight",
-                        )
-                        .small()
-                        .weak(),
-                    );
+                    let panel_label = if self.left_panel_open { "◀ Hide controls" } else { "▶ Show controls" };
+                    if ui.selectable_label(self.left_panel_open, panel_label).clicked() {
+                        self.left_panel_open = !self.left_panel_open;
+                    }
+                    ui.separator();
+                    ui.selectable_value(&mut self.view, ViewMode::Main, "Main Dashboard");
+                    ui.selectable_value(&mut self.view, ViewMode::Detail, "Detailed Analysis");
                 });
-                self.plot_panel(ui);
-            } else {
+                ui.separator();
+                if self.view == ViewMode::Main {
+                    self.command_center_panel(ui);
+                } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Chart, "Chart");
                     ui.selectable_value(&mut self.detail_tab, DetailTab::Heatmap, "Heatmap");
@@ -623,6 +632,7 @@ impl eframe::App for DashApp {
                     DetailTab::Explain => self.explain_panel(ui),
                 }
             }
+            });
         });
     }
 }
@@ -694,7 +704,12 @@ impl DashApp {
 
     pub(crate) fn side_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.heading("rl_dash");
+        ui.horizontal(|ui| {
+            ui.heading("rl_dash");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Hide").clicked() { self.left_panel_open = false; }
+            });
+        });
         ui.label(
             egui::RichText::new(format!("runs: {}", self.runs_root.display()))
                 .weak()
@@ -749,29 +764,30 @@ impl DashApp {
         });
 
         ui.horizontal_wrapped(|ui| {
-            let follow = &mut self.follow_live;
-            ui.checkbox(follow, "Follow live run");
+            ui.checkbox(&mut self.follow_live, "Follow live run");
             ui.checkbox(&mut self.show_kpi, "KPIs");
-            if ui.button("Rescan").clicked() {
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(egui::Button::new("Rescan").fill(egui::Color32::from_rgb(45, 90, 140))).clicked() {
                 self.rescan();
             }
-            if ui.button("Clear data").clicked() {
+            if ui.add(egui::Button::new("Select all").fill(egui::Color32::from_rgb(45, 110, 75))).clicked() {
+                for id in self.active_run_ids() {
+                    self.visible.insert(id, true);
+                }
+            }
+            if ui.add(egui::Button::new("Uncheck all").fill(egui::Color32::from_rgb(90, 80, 45))).clicked() {
+                for id in self.active_run_ids() {
+                    self.visible.insert(id, false);
+                }
+            }
+            if ui.add(egui::Button::new("Clear data").fill(egui::Color32::from_rgb(120, 55, 55))).clicked() {
                 self.runs.clear();
                 self.visible.clear();
                 self.last_update.clear();
                 self.active_group = None;
                 self.banner =
                     Some("Data cleared. Click Rescan to reload runs from disk.".to_string());
-            }
-            if ui.button("Select all").clicked() {
-                for id in self.active_run_ids() {
-                    self.visible.insert(id, true);
-                }
-            }
-            if ui.button("Uncheck all").clicked() {
-                for id in self.active_run_ids() {
-                    self.visible.insert(id, false);
-                }
             }
         });
 
@@ -780,7 +796,7 @@ impl DashApp {
         }
 
         ui.separator();
-        ui.collapsing("Sort & Filter", |ui| {
+        egui::CollapsingHeader::new("Sort & Filter").id_salt("sort_filter_header").show(ui, |ui| {
             egui::ComboBox::from_label("Sort by")
                 .selected_text(match self.sort_by {
                     SortKey::Name => "Name",
@@ -891,45 +907,29 @@ impl DashApp {
                 ui.horizontal(|ui| {
                     let vis = self.visible.entry(id.clone()).or_insert(true);
                     ui.checkbox(vis, "");
-                    let label = if is_newest {
-                        format!("{id} ◀")
-                    } else {
-                        id.clone()
-                    };
-                    ui.label(egui::RichText::new(label).monospace());
+                    let display = friendly_run_label(&id);
+                    let label = if is_newest { format!("{display}  ◀ latest") } else { display.clone() };
+                    ui.colored_label(color, egui::RichText::new(label).strong());
+                });
+                ui.horizontal_wrapped(|ui| {
                     let status_text = if live && stale_secs > 30 {
-                        "● stale"
+                        "stale"
                     } else if live {
-                        "● live"
+                        "live"
                     } else {
                         status.as_str()
                     };
-                    ui.colored_label(color, status_text);
+                    ui.colored_label(color, egui::RichText::new(format!("● {status_text}")).small());
+                    ui.label(egui::RichText::new(format!("{} pts", series_len)).small().weak());
+                    if let Some(algo) = run.manifest.as_ref().and_then(|m| m.algo.clone()) {
+                        ui.label(egui::RichText::new(algo).small().weak());
+                    }
+                    if live && stale_secs < u64::MAX {
+                        ui.label(egui::RichText::new(format!("{}s ago", stale_secs)).small().weak());
+                    }
                 });
-                if run.error.is_none() {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "    {} · {} pts{}{}",
-                            run.manifest
-                                .as_ref()
-                                .and_then(|m| m.algo.clone())
-                                .unwrap_or_else(|| "?".into()),
-                            series_len,
-                            run.manifest
-                                .as_ref()
-                                .and_then(|m| m.git_commit.clone())
-                                .map(|c| format!(" · {c}"))
-                                .unwrap_or_default(),
-                            if live && stale_secs < u64::MAX {
-                                format!(" · {}s ago", stale_secs)
-                            } else {
-                                String::new()
-                            }
-                        ))
-                        .weak()
-                        .small(),
-                    );
-                } else if let Some(err) = &run.error {
+                ui.label(egui::RichText::new(format!("id: {}", short_run_label(&id))).small().weak().monospace());
+                if let Some(err) = &run.error {
                     ui.label(egui::RichText::new(format!("    {err}")).weak().small());
                 }
             }

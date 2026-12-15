@@ -8,6 +8,16 @@ use serde::Deserialize;
 
 pub const MAX_RECORDS: usize = 300_000;
 
+/// Mean of a slice, ignoring NaN/inf and returning `None` for no usable data.
+/// (`f64::NAN` is quieter to filter here than to sprinkle guards at call sites.)
+fn mean_of(vals: &[f64]) -> Option<f64> {
+    let usable: Vec<f64> = vals.iter().copied().filter(|v| v.is_finite()).collect();
+    if usable.is_empty() {
+        return None;
+    }
+    Some(usable.iter().sum::<f64>() / usable.len() as f64)
+}
+
 /// Short human label for a burn backend path (`..::WgpuDevice` → `WgpuDevice`).
 pub fn short_backend(backend: Option<&str>) -> &str {
     backend
@@ -576,6 +586,44 @@ impl RunModel {
         } else {
             Some(s.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max))
         }
+    }
+
+    /// Mean of the last `window` points, or `None` when there is no data.
+    ///
+    /// Used for the headline tiles' "recent" half of a delta: an isolated
+    /// iteration is noise, an average over a window is a trend.
+    pub fn recent_mean(&self, key: &str, window: usize) -> Option<f64> {
+        let sp = self.sparkline(key, window);
+        mean_of(&sp)
+    }
+
+    /// Mean of the `window` points *before* the last `window` — the baseline a
+    /// delta is measured against.
+    pub fn prior_mean(&self, key: &str, window: usize) -> Option<f64> {
+        let s = self.series_for(key, XMode::Iteration);
+        if window == 0 || s.len() < 2 * window {
+            // Not enough history for two disjoint windows.
+            return None;
+        }
+        // The `window` points immediately *before* the recent window, so the
+        // two halves of the delta never overlap.
+        let end = s.len() - window;
+        let start = end - window;
+        mean_of(&s[start..end].iter().map(|p| p[1]).collect::<Vec<_>>())
+    }
+
+    /// Rolling mean and standard deviation of the whole series.
+    ///
+    /// The alert thresholds are dynamic for the reason the dashboard-design
+    /// guidance gives: a static cutoff fires constantly and gets ignored, while
+    /// "further from the metric's own baseline than N sigmas" fires only on a
+    /// real change.
+    pub fn rolling_stats(&self, key: &str) -> Option<(f64, f64)> {
+        let s = self.series_for(key, XMode::Iteration);
+        let vals: Vec<f64> = s.iter().map(|p| p[1]).filter(|v| v.is_finite()).collect();
+        let mean = mean_of(&vals)?;
+        let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64;
+        Some((mean, var.sqrt()))
     }
 
     /// X-coordinate for every logged record under the selected axis mode.

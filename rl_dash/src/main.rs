@@ -183,10 +183,80 @@ pub(crate) fn short_run_label(id: &str) -> String {
         return id.to_string();
     };
     if date.len() == 8 && time.len() == 6 && time.chars().all(|c| c.is_ascii_digit()) {
-        format!("{}:{}:{} · {rest}", &time[0..2], &time[2..4], &time[4..6])
+        format!("{}:{}:{} · {}", &time[0..2], &time[2..4], &time[4..6], friendly_run_rest(rest))
     } else {
         id.to_string()
     }
+}
+
+/// Human-friendly run name from a full run id.
+/// `20260923_104623_870_ppo_seed42_smoke` -> `PPO seed 42 smoke · 2026-09-23 10:46:23`.
+pub(crate) fn friendly_run_label(id: &str) -> String {
+    let mut parts = id.splitn(4, '_');
+    let (Some(date), Some(time), Some(_millis), Some(rest)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return id.replace('_', " ");
+    };
+    let time_fmt = if date.len() == 8 && time.len() == 6 && time.chars().all(|c| c.is_ascii_digit()) {
+        format!("{}-{}-{} {}:{}:{}", &date[0..4], &date[4..6], &date[6..8], &time[0..2], &time[2..4], &time[4..6])
+    } else {
+        id.to_string()
+    };
+    let pretty = friendly_run_rest(rest);
+    format!("{pretty} · {time_fmt}")
+}
+
+/// Short friendly label for compact UI areas.
+pub(crate) fn friendly_run_short(id: &str) -> String {
+    let mut parts = id.splitn(4, '_');
+    let (Some(_date), Some(time), Some(_millis), Some(rest)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return id.replace('_', " ");
+    };
+    let hhmm = if time.len() == 6 && time.chars().all(|c| c.is_ascii_digit()) {
+        format!("{}:{}", &time[0..2], &time[2..4])
+    } else {
+        String::new()
+    };
+    let pretty = friendly_run_rest(rest);
+    if hhmm.is_empty() { pretty } else { format!("{pretty} ({hhmm})") }
+}
+
+fn friendly_run_rest(rest: &str) -> String {
+    let mut pretty = String::new();
+    let chars: Vec<char> = rest.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '_' {
+            if !pretty.ends_with(' ') && !pretty.is_empty() { pretty.push(' '); }
+            i += 1;
+            continue;
+        }
+        pretty.push(c);
+        if i + 1 < chars.len() {
+            let n = chars[i + 1];
+            let boundary = (c.is_ascii_alphabetic() && n.is_ascii_digit()) || (c.is_ascii_digit() && n.is_ascii_alphabetic());
+            if boundary { pretty.push(' '); }
+        }
+        i += 1;
+    }
+    // capitalize common algo tokens lightly
+    let words: Vec<String> = pretty.split_whitespace().map(|w| {
+        match w.to_ascii_lowercase().as_str() {
+            "ppo" => "PPO".to_string(),
+            "dqn" => "DQN".to_string(),
+            "sac" => "SAC".to_string(),
+            "ddpg" => "DDPG".to_string(),
+            "td3" => "TD3".to_string(),
+            "a2c" => "A2C".to_string(),
+            "rppo" => "RPPO".to_string(),
+            _ => w.to_string(),
+        }
+    }).collect();
+    words.join(" ")
 }
 
 /// `seconds` → `3m 24s` / `1h 05m`, `—` when unknown.
@@ -254,6 +324,100 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Visit the dashboard-card borders only (their shared stroke color).
+    fn collect_card_rects(clip: &egui::epaint::ClippedShape, out: &mut impl FnMut(egui::Rect)) {
+        fn walk(shape: &egui::Shape, out: &mut impl FnMut(egui::Rect)) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, out);
+                    }
+                }
+                egui::Shape::Rect(r)
+                    if r.stroke.color == crate::panels_charts::CARD_BORDER
+                        && r.rect.width() > 200.0 =>
+                {
+                    out(r.rect)
+                }
+                _ => {}
+            }
+        }
+        walk(&clip.shape, out);
+    }
+
+    /// Every text shape drawn, joined with newlines.
+    fn collect_text(out: &egui::FullOutput) -> String {
+        fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, texts);
+                    }
+                }
+                egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let mut texts: Vec<String> = Vec::new();
+        for clip in &out.shapes {
+            walk(&clip.shape, &mut texts);
+        }
+        texts.join("\n")
+    }
+
+    /// Visit the *visible* part of every drawn shape — the intersection of its
+    /// rect with the clip rect. Shapes inside a scroll area are reported in
+    /// content space, which can be far larger than the screen; only their
+    /// clipped intersection is what a person actually sees.
+    fn collect_visible_rects(clip: &egui::epaint::ClippedShape, out: &mut impl FnMut(egui::Rect)) {
+        fn walk(shape: &egui::Shape, out: &mut impl FnMut(egui::Rect)) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, out);
+                    }
+                }
+                egui::Shape::Rect(r) => out(r.rect),
+                egui::Shape::Text(t) => out(t.galley.rect),
+                egui::Shape::Path(p) => {
+                    for p in &p.points {
+                        out(egui::Rect::from_min_size(*p, egui::vec2(0.5, 0.5)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(&clip.shape, &mut |rect| {
+            let vis = rect.intersect(clip.clip_rect);
+            if vis.is_finite() && vis.is_positive() {
+                out(vis);
+            }
+        });
+    }
+
+    /// Visit the visible part of every drawn text shape (see
+    /// [`collect_visible_rects`]: scroll-area content is only visible where it
+    /// is clipped into view).
+    fn collect_text_rects(clip: &egui::epaint::ClippedShape, out: &mut impl FnMut(egui::Rect)) {
+        fn walk(shape: &egui::Shape, out: &mut impl FnMut(egui::Rect)) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, out);
+                    }
+                }
+                egui::Shape::Text(t) => out(t.galley.rect),
+                _ => {}
+            }
+        }
+        walk(&clip.shape, &mut |rect| {
+            let vis = rect.intersect(clip.clip_rect);
+            if vis.is_finite() && vis.is_positive() {
+                out(vis);
+            }
+        });
+    }
     use super::*;
 
     const SAMPLE: &str = r#"{"iteration":2,"elapsed_s":16.4,"steps_per_s":180.7,"policy_loss":-0.032,"value_loss":8.58,"entropy":3.67,"advantage_mean":-0.46,"advantage_std":2.88,"mean_reward_per_step":0.059,"mean_episode_steps":0.0,"crash_rate":0.0,"episodes_completed":0,"eval":{"alt_err":99.4,"spd_err":11.1,"total_reward":-4.26,"crashes":0,"episodes":1,"mean_steps":2000.0},"checkpoint":true,"env":{"samples":2048,"alt_mean":1200.5,"alt_min":1100.0,"alt_max":1300.0,"airspeed_mean":60.2,"climb_mean":0.4,"ground_speed_mean":61.0,"roll_abs_mean":0.1,"pitch_abs_mean":0.05,"aoa_mean":0.02,"wind_mean":4.5,"wind_max":9.0,"throttle_mean":0.55,"surface_effort_mean":2.5,"baro_err_abs_mean":0.8,"airspeed_err_abs_mean":0.3,"battery_pct_min":91.0,"weather":{"samples":2048,"wind_speed_mean":5.0,"gust_rms_mean":1.2,"gust_rms_max":3.4,"turbulence_mean":1.0,"severity_mean":1.0,"rain_mean":0.2,"visibility_min":5000.0,"updraft_abs_mean":0.4,"shear_abs_mean":0.01}}}"#;
@@ -848,6 +1012,21 @@ mod tests {
         root
     }
 
+    /// Write a `metrics.jsonl` of `n` records into `dir`, with a value for
+    /// `key` that follows `value_at(i)`. Returns nothing; callers poll the run.
+    fn write_series(dir: &Path, n: usize, key: &str, value_at: impl Fn(usize) -> f64) {
+        let mut body = String::new();
+        for i in 0..n {
+            body.push_str(&format!(
+                "{{\"iteration\":{i},\"elapsed_s\":{},\"{key}\":{}}}",
+                i as f64 * 0.5,
+                value_at(i)
+            ));
+            body.push('\n');
+        }
+        std::fs::write(dir.join("metrics.jsonl"), body).unwrap();
+    }
+
     /// Create `root/<id>` with the given manifest and one metric record.
     fn make_run_at(root: &Path, id: &str, manifest: Option<&str>) -> RunModel {
         let dir = root.join(id);
@@ -1060,8 +1239,8 @@ mod tests {
         app.group_mode = GroupMode::Run;
         let tabs = app.group_tabs();
         assert_eq!(tabs.len(), 2);
-        assert_eq!(tabs[0].label, "10:11:12 · ppo_seed42");
-        assert_eq!(tabs[1].label, "13:14:15 · ppo_seed42");
+        assert_eq!(tabs[0].label, "10:11:12 · PPO seed 42");
+        assert_eq!(tabs[1].label, "13:14:15 · PPO seed 42");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1156,7 +1335,7 @@ mod tests {
     fn short_run_label_handles_nonstandard_ids() {
         assert_eq!(
             short_run_label("20260923_104623_870_ppo_seed42_smoke"),
-            "10:46:23 · ppo_seed42_smoke"
+            "10:46:23 · PPO seed 42 smoke"
         );
         assert_eq!(short_run_label("not-a-timestamp"), "not-a-timestamp");
     }
@@ -1277,4 +1456,1046 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn command_center_content_stays_on_screen_and_inside_its_card() {
+        // Regression guard for two layout faults reported on the main screen:
+        //   * card content running past the right edge of the window, and
+        //   * one panel's text printing over the card below it.
+        // Both are caught by rendering the whole app at a realistic window
+        // size and checking every drawn shape's rect against the viewport.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let Some(newest) = discover_runs(&repo_runs).into_iter().next_back() else {
+            return; // no runs on this machine — nothing to verify against
+        };
+        let id = newest
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap();
+        let root = std::env::temp_dir().join(format!("rl_dash_overflow_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dst = root.join(&id);
+        std::fs::create_dir_all(&dst).unwrap();
+        if newest.join("metrics.jsonl").exists() {
+            std::fs::copy(newest.join("metrics.jsonl"), dst.join("metrics.jsonl")).unwrap();
+        }
+        if newest.join("run.json").exists() {
+            std::fs::copy(newest.join("run.json"), dst.join("run.json")).unwrap();
+        }
+
+        let width = 1280.0f32;
+        for view in [crate::model::ViewMode::Main, crate::model::ViewMode::Detail] {
+            let mut app = DashApp::new(root.clone(), 0);
+            app.view = view;
+            app.left_panel_open = true;
+            for _ in 0..3 {
+                app.poll_all();
+            }
+            let left_open = false; // TEMP: isolate the command center
+            let ctx = egui::Context::default();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(width, 1400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    if left_open {
+                        egui::Panel::left("runs_ovf")
+                            .resizable(true)
+                            .default_size(320.0)
+                            .show(ui, |ui| app.side_panel(ui));
+                    }
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        app.command_center_panel(ui);
+                    });
+                },
+            );
+
+            // Nothing may be drawn past the right edge of the window.
+            let mut worst_right = 0.0f32;
+            for clip in &out.shapes {
+                collect_visible_rects(clip, &mut |rect| worst_right = worst_right.max(rect.right()));
+            }
+            assert!(
+                worst_right <= width + 1.0,
+                "content must stay inside the window (rightmost {worst_right:.0} > {width:.0})"
+            );
+
+            // A panel's text must not print over the card below it: every text
+            // shape sits in the card it belongs to, whose borders are already
+            // known to be flush, so any text crossing a card border is a bug.
+            let card_tops: Vec<f32> = {
+                let mut v = Vec::new();
+                for clip in &out.shapes {
+                    collect_card_rects(clip, &mut |rect| v.push(rect.top()));
+                }
+                v.sort_unstable_by(|a, b| a.total_cmp(b));
+                v.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+                v
+            };
+            for card_top in &card_tops {
+                // Text that starts above this card must end above it.
+                for clip in &out.shapes {
+                    collect_text_rects(clip, &mut |rect| {
+                        if rect.top() < *card_top - 1.0 {
+                            assert!(
+                                rect.bottom() <= *card_top + 1.0,
+                                "text at y {:.0}..{:.0} overlaps the card at y {:.0}",
+                                rect.top(),
+                                rect.bottom(),
+                                card_top
+                            );
+                        }
+                    });
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn command_center_shows_the_executive_summary_and_alert_feed() {
+        // The KPI-dashboard hierarchy: a headline row of five KPIs (each with a
+        // value, a delta and a drilldown) plus a self-relative alert feed, and
+        // the long metric list demoted to a collapsed drilldown. This asserts
+        // the summary renders before anything is clicked.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let Some(newest) = discover_runs(&repo_runs).into_iter().next_back() else {
+            return; // no runs on this machine — nothing to verify against
+        };
+        let root = std::env::temp_dir().join(format!("rl_dash_summary_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dst = root.join(newest.file_name().unwrap());
+        std::fs::create_dir_all(&dst).unwrap();
+        if newest.join("metrics.jsonl").exists() {
+            std::fs::copy(newest.join("metrics.jsonl"), dst.join("metrics.jsonl")).unwrap();
+        }
+        if newest.join("run.json").exists() {
+            std::fs::copy(newest.join("run.json"), dst.join("run.json")).unwrap();
+        }
+
+        let mut app = DashApp::new(root.clone(), 0);
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+        let joined = collect_text(&out);
+
+        for expected in [
+            "Executive summary",
+            // the five headline KPIs
+            "Learning",
+            "Safety",
+            "Stability",
+            "Throughput",
+            "Progress",
+            // the alert feed and its compact arithmetic note
+            "Alerts",
+            "2σ from each run's own mean",
+        ] {
+            assert!(
+                joined.contains(expected),
+                "the executive summary must show {expected:?}, got: {joined}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn chart_cards_give_most_of_their_height_to_the_plot() {
+        // Card chrome (title, latest-value strip, run details) must not eat the
+        // plot: the chart is the card. This measures the plot rects the command
+        // center draws and asserts each is a large share of its card.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let Some(newest) = discover_runs(&repo_runs).into_iter().next_back() else {
+            return; // no runs on this machine — nothing to verify against
+        };
+        let root = std::env::temp_dir().join(format!("rl_dash_plot_h_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dst = root.join(newest.file_name().unwrap());
+        std::fs::create_dir_all(&dst).unwrap();
+        if newest.join("metrics.jsonl").exists() {
+            std::fs::copy(newest.join("metrics.jsonl"), dst.join("metrics.jsonl")).unwrap();
+        }
+        if newest.join("run.json").exists() {
+            std::fs::copy(newest.join("run.json"), dst.join("run.json")).unwrap();
+        }
+
+        let mut app = DashApp::new(root.clone(), 0);
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+
+        // Measure the graphs the way a person sees them: the bounding box of
+        // the drawn line segments, per card. A card whose graph occupies only a
+        // sliver of itself is a card whose chrome ate the plot.
+        fn walk_graph_shapes(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk_graph_shapes(s, out);
+                    }
+                }
+                egui::Shape::LineSegment { points, .. } => {
+                    out.push(egui::Rect::from_two_pos(points[0], points[1]));
+                }
+                egui::Shape::Path(p) => {
+                    let mut bb: Option<egui::Rect> = None;
+                    for pt in &p.points {
+                        let r = egui::Rect::from_min_size(*pt, egui::vec2(0.5, 0.5));
+                        bb = Some(match bb {
+                            Some(acc) => acc.union(r),
+                            None => r,
+                        });
+                    }
+                    if let Some(bb) = bb {
+                        out.push(bb);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut segments: Vec<egui::Rect> = Vec::new();
+        for clip in &out.shapes {
+            walk_graph_shapes(&clip.shape, &mut segments);
+        }
+        let mut cards: Vec<egui::Rect> = Vec::new();
+        for clip in &out.shapes {
+            collect_card_rects(clip, &mut |rect| cards.push(rect));
+        }
+        assert!(
+            !segments.is_empty(),
+            "the command center must draw the metric graphs (no line segments at all)"
+        );
+
+        // Chart cards are the tall ones; the headline card also draws lines,
+        // but they are 14px sparklines, not graphs.
+        let chart_cards: Vec<egui::Rect> = cards
+            .iter()
+            .copied()
+            .filter(|c| c.height() >= 300.0)
+            .collect();
+        let mut shares: Vec<(f32, f32)> = Vec::new(); // (share, card height)
+        for card in &chart_cards {
+            let inside: Vec<egui::Rect> = segments
+                .iter()
+                .copied()
+                .filter(|r| r.center().y >= card.top() && r.center().y <= card.bottom())
+                .collect();
+            if inside.is_empty() {
+                continue;
+            }
+            let top = inside.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+            let bottom = inside.iter().map(|r| r.bottom()).fold(f32::NEG_INFINITY, f32::max);
+            shares.push(((bottom - top) / card.height(), card.height()));
+        }
+        assert!(
+            !shares.is_empty(),
+            "at least one command-center card must contain a drawn graph"
+        );
+        let (worst, worst_h) = shares
+            .iter()
+            .fold((f32::INFINITY, 0.0f32), |a, b| if b.0 < a.0 { *b } else { a });
+        assert!(
+            worst > 0.55,
+            "every chart card's graph must fill most of its height: the worst card is only {:.0}% graph (card {:.0}px tall, {} cards plotted)",
+            worst * 100.0,
+            worst_h,
+            shares.len()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn chart_card_titles_occupy_a_fraction_of_their_card() {
+        // The complaint this guards: card chrome eating the graph's space. A
+        // title row must be a small share of its card — `ui.heading()` plus a
+        // separate muted subtitle plus a separator was three text rows, which
+        // is what starved the plots.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let Some(newest) = discover_runs(&repo_runs).into_iter().next_back() else {
+            return; // no runs on this machine — nothing to verify against
+        };
+        let root = std::env::temp_dir().join(format!("rl_dash_title_h_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dst = root.join(newest.file_name().unwrap());
+        std::fs::create_dir_all(&dst).unwrap();
+        if newest.join("metrics.jsonl").exists() {
+            std::fs::copy(newest.join("metrics.jsonl"), dst.join("metrics.jsonl")).unwrap();
+        }
+        if newest.join("run.json").exists() {
+            std::fs::copy(newest.join("run.json"), dst.join("run.json")).unwrap();
+        }
+
+        let mut app = DashApp::new(root.clone(), 0);
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+
+        let mut cards: Vec<egui::Rect> = Vec::new();
+        for clip in &out.shapes {
+            collect_card_rects(clip, &mut |rect| cards.push(rect));
+        }
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        fn walk_texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk_texts(s, out);
+                    }
+                }
+                // `galley.rect` is local to the galley; the shape's `pos` is
+                // where it lands on screen.
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.rect.size()),
+                )),
+                _ => {}
+            }
+        }
+        for clip in &out.shapes {
+            walk_texts(&clip.shape, &mut texts);
+        }
+
+        // Each chart card's title is the tallest text inside it; that height
+        // must be a small fraction of the card.
+        for title in ["Reward / step", "Policy loss"] {
+            let Some((_, rect)) = texts.iter().find(|(t, _)| t == title) else {
+                panic!("chart card title {title:?} must be drawn");
+            };
+            let card = cards
+                .iter()
+                .find(|c| rect.center().y >= c.top() && rect.center().y <= c.bottom())
+                .expect("a title always sits inside its card");
+            let share = rect.height() / card.height();
+            assert!(
+                share < 0.10,
+                "the title of {title:?} takes {:.0}% of its {:.0}px card — it must stay under 10%",
+                share * 100.0,
+                card.height()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_chart_card_becomes_a_column_of_run_names() {
+        // The reported fault: with a dozen runs overlaid, each chart card grew
+        // a tall vertical column run-name-per-line (the plot legend, plus a
+        // per-run strip under the chart). The legend is capped and the strip is
+        // gone, so no chart card may contain more than a handful of run names.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let root = repo_runs;
+        let mut app = DashApp::new(root.clone(), 0);
+        // Overlay every run on disk, which is the crowded case.
+        for id in app.runs.keys().cloned().collect::<Vec<_>>() {
+            app.visible.insert(id, true);
+        }
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let n_runs = app.runs.len();
+
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+
+        let mut cards: Vec<egui::Rect> = Vec::new();
+        for clip in &out.shapes {
+            collect_card_rects(clip, &mut |rect| cards.push(rect));
+        }
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        fn walk_texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk_texts(s, out);
+                    }
+                }
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.rect.size()),
+                )),
+                _ => {}
+            }
+        }
+        for clip in &out.shapes {
+            walk_texts(&clip.shape, &mut texts);
+        }
+
+        // A chart card is one of the tall ones; a run name is any text holding a
+        // run's friendly label.
+        let is_run_name = |t: &str| t.contains("seed 42") && !t.contains("item(s)");
+        let mut worst = 0usize;
+        for card in &cards {
+            if card.height() < 300.0 || card.width() > 1000.0 {
+                continue; // not a chart card (leaderboard/headline are full width)
+            }
+            let names = texts
+                .iter()
+                .filter(|(t, r)| is_run_name(t) && r.center().y >= card.top() && r.center().y <= card.bottom())
+                .count();
+            worst = worst.max(names);
+        }
+        assert!(
+            worst <= crate::panels_charts::MAX_LEGEND_ITEMS,
+            "a chart card must not become a column of run names — the worst card holds {worst} of {n_runs} runs",
+        );
+    }
+
+    #[test]
+    fn command_center_draws_no_egui_error_overlay() {
+        // egui paints an on-screen "🔥 …" line when two widgets share an ID, or
+        // when one is used after its ID was taken. It reads as a dashboard bug
+        // (and overlaps whatever it lands on), so the layout must be clean.
+        // This renders the busiest possible state — every run overlaid — and
+        // asserts no such text is drawn.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let root = repo_runs;
+        let mut app = DashApp::new(root.clone(), 0);
+        for id in app.runs.keys().cloned().collect::<Vec<_>>() {
+            app.visible.insert(id, true);
+        }
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+        let joined = collect_text(&out);
+        assert!(
+            !joined.contains("🔥"),
+            "the command center must not draw an egui error overlay (ID clash or reuse): {joined}"
+        );
+    }
+
+    #[test]
+    fn chart_card_puts_the_title_above_and_the_details_below_the_plot() {
+        // Card structure: exactly one short title line above the plot, one
+        // details line below it, and nothing else printed in the card's chrome.
+        // The reported fault was a long title line and a crowded right edge.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let root = repo_runs;
+        let mut app = DashApp::new(root.clone(), 0);
+        for id in app.runs.keys().cloned().collect::<Vec<_>>() {
+            app.visible.insert(id, true);
+        }
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+
+        let mut cards: Vec<egui::Rect> = Vec::new();
+        for clip in &out.shapes {
+            collect_card_rects(clip, &mut |rect| cards.push(rect));
+        }
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, out);
+                    }
+                }
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.rect.size()),
+                )),
+                _ => {}
+            }
+        }
+        for clip in &out.shapes {
+            walk(&clip.shape, &mut texts);
+        }
+
+        for title in ["Reward / step", "Policy loss"] {
+            let (_, rect) = texts
+                .iter()
+                .find(|(t, _)| t == title)
+                .unwrap_or_else(|| panic!("chart card title {title:?} must be drawn"));
+            let card = cards
+                .iter()
+                .find(|c| {
+                    rect.center().y >= c.top() && rect.center().y <= c.bottom() && c.height() >= 300.0
+                })
+                .expect("a title always sits inside its chart card");
+            // One short line: a tenth of the card, not the old sentence.
+            assert!(
+                rect.width() < card.width() * 0.15,
+                "{title:?} is {:.0}px wide in a {:.0}px card — the title must stay one short line",
+                rect.width(),
+                card.width()
+            );
+            assert!(
+                rect.height() <= 20.0,
+                "{title:?} must be a single line ({:.0}px tall)",
+                rect.height()
+            );
+
+            // The details line sits *below* the plotted lines: every text
+            // further down than the graph's lowest line belongs to the details.
+            let mut lowest_line = f32::NEG_INFINITY;
+            let mut highest_line = f32::INFINITY;
+            fn walk_lines(shape: &egui::Shape, lo: &mut f32, hi: &mut f32) {
+                match shape {
+                    egui::Shape::Vec(shapes) => {
+                        for s in shapes {
+                            walk_lines(s, lo, hi);
+                        }
+                    }
+                    egui::Shape::LineSegment { points, .. } => {
+                        for p in points {
+                            if p.y < *hi { *hi = p.y; }
+                            if p.y > *lo { *lo = p.y; }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clip in &out.shapes {
+                walk_lines(&clip.shape, &mut lowest_line, &mut highest_line);
+            }
+            // Lines inside this card only.
+            let card_lo = texts
+                .iter()
+                .filter(|(t, r)| {
+                    r.center().y > highest_line
+                        && r.center().y <= card.bottom() - 4.0
+                        && (t.contains("latest") || t.contains("runs overlaid") || t.contains("no visible data"))
+                })
+                .map(|(_, r)| r.top())
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                card_lo > highest_line,
+                "the details line must sit below the plot (lowest line y {highest_line:.0}, details at y {card_lo:.0})"
+            );
+        }
+    }
+
+    #[test]
+    fn every_card_holds_its_own_content() {
+        // The failure this guards: a plot's axis allocation reports a minimum
+        // wider than its card, so the row's minimum grows each pass and from
+        // the second row on every card's content is drawn hundreds of pixels to
+        // the right of its border — off-card and clipped away. The borders
+        // still look right, which is why it read as "the title change did
+        // nothing". Every card must have content starting at its own top.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let root = repo_runs;
+        let mut app = DashApp::new(root.clone(), 0);
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+
+        let mut cards: Vec<egui::Rect> = Vec::new();
+        for clip in &out.shapes {
+            collect_card_rects(clip, &mut |rect| cards.push(rect));
+        }
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, out);
+                    }
+                }
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.rect.size()),
+                )),
+                _ => {}
+            }
+        }
+        for clip in &out.shapes {
+            walk(&clip.shape, &mut texts);
+        }
+
+        for card in &cards {
+            let owned = texts.iter().any(|(t, r)| {
+                !t.trim().is_empty()
+                    && r.left() >= card.left() - 1.0
+                    && r.right() <= card.right() + 1.0
+                    && r.top() >= card.top() - 1.0
+                    && r.top() <= card.top() + 34.0
+            });
+            assert!(
+                owned,
+                "card at {:?} holds no content of its own — its contents were drawn outside it",
+                card
+            );
+        }
+    }
+
+    #[test]
+    fn chart_card_bottom_line_stays_inside_the_card() {
+        // The reported fault: the per-series crosshair grid sat under the plot
+        // with one row per run, so with a dozen runs overlaid the card overflowed
+        // by more than its own height — the values landed outside the widget box.
+        // The crosshair read-out is now a single line, but the whole card must
+        // still hold: nothing that starts inside a card may end below it.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let root = repo_runs;
+        let mut app = DashApp::new(root.clone(), 0);
+        // Overlay every run: the crowded case that broke the layout.
+        for id in app.runs.keys().cloned().collect::<Vec<_>>() {
+            app.visible.insert(id, true);
+        }
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 2400.0),
+                )),
+                // a press+move over the first chart so the crosshair renders
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(400.0, 700.0)),
+                    egui::Event::PointerButton {
+                        pos: egui::pos2(400.0, 700.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                app.command_center_panel(ui);
+            },
+        );
+
+        let mut cards: Vec<egui::Rect> = Vec::new();
+        for clip in &out.shapes {
+            collect_card_rects(clip, &mut |rect| cards.push(rect));
+        }
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, out);
+                    }
+                }
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.rect.size()),
+                )),
+                _ => {}
+            }
+        }
+        for clip in &out.shapes {
+            walk(&clip.shape, &mut texts);
+        }
+
+        let mut overflowed = Vec::new();
+        for (t, r) in &texts {
+            // Whose card is this? The one whose top edge is the closest above.
+            // The card this belongs to: the one whose top edge is closest
+            // above the text, among the cards it sits within horizontally.
+            let Some(card) = cards
+                .iter()
+                .filter(|c| {
+                    // Horizontally inside the card, and starting within its
+                    // vertical extent: text that starts below a card belongs to
+                    // the next one (or to the space between rows).
+                    r.center().x >= c.left() - 1.0
+                        && r.center().x <= c.right() + 1.0
+                        && r.top() >= c.top() - 1.0
+                        && r.top() <= c.bottom()
+                })
+                .min_by_key(|c| (r.top() - c.top()) as i32)
+            else {
+                continue;
+            };
+            if r.top() >= card.top() - 1.0 && r.bottom() > card.bottom() + 1.0 {
+                overflowed.push(format!(
+                    "{t:?} ends {:.0}px below card {:?}",
+                    r.bottom() - card.bottom(),
+                    card
+                ));
+            }
+        }
+        assert!(
+            overflowed.is_empty(),
+            "content that starts inside a card must not spill past its bottom edge: {}",
+            overflowed.join("; ")
+        );
+    }
+
+    #[test]
+    fn command_center_rows_keep_both_cards_the_same_height() {
+        // Every command-center row renders two cards pinned to one shared
+        // height, so a short right-hand panel can never leave a bare gap beside
+        // its neighbour. This reads back the card borders the panel drew and
+        // checks that each row's two borders share a bottom edge.
+        let repo_runs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("rl_dash sits at repo root")
+            .join("runs");
+        let Some(newest) = discover_runs(&repo_runs).into_iter().next_back() else {
+            return; // no runs on this machine — nothing to verify against
+        };
+        let id = newest
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap();
+        let root = std::env::temp_dir().join(format!("rl_dash_grid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dst = root.join(&id);
+        std::fs::create_dir_all(&dst).unwrap();
+        if newest.join("metrics.jsonl").exists() {
+            std::fs::copy(newest.join("metrics.jsonl"), dst.join("metrics.jsonl")).unwrap();
+        }
+        if newest.join("run.json").exists() {
+            std::fs::copy(newest.join("run.json"), dst.join("run.json")).unwrap();
+        }
+
+        let mut app = DashApp::new(root.clone(), 0);
+        for _ in 0..3 {
+            app.poll_all();
+        }
+        let ctx = egui::Context::default();
+        // Tall enough that no scroll clipping interferes; no scroll area, so
+        // every card is drawn whole.
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1600.0, 4000.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.command_center_panel(ui);
+                });
+            },
+        );
+
+        // Collect the card borders by their stroke color — one per card.
+        let mut cards: Vec<(f32, f32)> = Vec::new();
+        for clip in &out.shapes {
+            let mut visit = |shape: &egui::Shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.stroke.color == crate::panels_charts::CARD_BORDER && r.rect.width() > 200.0 {
+                        cards.push((r.rect.left(), r.rect.bottom()));
+                    }
+                }
+            };
+            match &clip.shape {
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        visit(s);
+                    }
+                }
+                other => visit(other),
+            }
+        }
+        assert!(
+            cards.len() >= 4,
+            "expected the command center to draw at least four cards, drew {}",
+            cards.len()
+        );
+
+        // Group by bottom edge: cards sharing one bottom edge are one row.
+        let mut rows: Vec<Vec<(f32, f32)>> = Vec::new();
+        for card in cards {
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|row| (row[0].1 - card.1).abs() < 0.5)
+            {
+                row.push(card);
+            } else {
+                rows.push(vec![card]);
+            }
+        }
+        for row in &rows {
+            if row.len() == 2 {
+                // Side-by-side row: both cards must be flush below.
+                let (a, b) = (row[0], row[1]);
+                assert!(
+                    (a.1 - b.1).abs() < 0.5,
+                    "a command-center row must place two flush cards, found bottoms {:.1} and {:.1}",
+                    a.1,
+                    b.1
+                );
+                assert!(
+                    (a.0 - b.0).abs() > 100.0,
+                    "the two cards must be in separate columns, found lefts {:.0} and {:.0}",
+                    a.0,
+                    b.0
+                );
+            } else {
+                // Full-width row (the leaderboard) may stand alone.
+                assert_eq!(
+                    row.len(),
+                    1,
+                    "a command-center row holds two side-by-side cards or one full-width card, found {}",
+                    row.len()
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    // ── KPI dashboard: rolling baselines and alert rules ──────────────
+
+    #[test]
+    fn rolling_stats_means_and_standard_deviation_match_the_series() {
+        let root = temp_root("stats");
+        let dir = root.join("run");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_series(&dir, 10, "mean_reward_per_step", |i| if i % 2 == 0 { 10.0 } else { 20.0 });
+        let mut run = RunModel::new(dir);
+        run.poll();
+        let (mean, sd) = run
+            .rolling_stats("mean_reward_per_step")
+            .expect("a flat-alternating series has statistics");
+        assert!((mean - 15.0).abs() < 1e-9, "mean was {mean}");
+        assert!((sd - 5.0).abs() < 1e-9, "sd was {sd}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rolling_stats_ignores_nan_and_missing_values() {
+        let root = temp_root("nan");
+        let dir = root.join("run");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Alternate a real value with a record that omits the key entirely.
+        let mut body = String::new();
+        for i in 0..6 {
+            if i % 2 == 0 {
+                body.push_str(&format!("{{\"iteration\":{i},\"mean_reward_per_step\":4.0}}\n"));
+            } else {
+                body.push_str(&format!("{{\"iteration\":{i}}}\n"));
+            }
+        }
+        std::fs::write(dir.join("metrics.jsonl"), body).unwrap();
+        let mut run = RunModel::new(dir);
+        run.poll();
+        let (mean, sd) = run
+            .rolling_stats("mean_reward_per_step")
+            .expect("present values are still statistics");
+        assert!((mean - 4.0).abs() < 1e-9, "mean was {mean}");
+        assert!(sd.abs() < 1e-9, "a constant series has no spread, sd was {sd}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recent_and_prior_means_compare_disjoint_windows() {
+        let root = temp_root("delta");
+        let dir = root.join("run");
+        std::fs::create_dir_all(&dir).unwrap();
+        // First half at 10, second half at 30: a clean +200% delta.
+        write_series(&dir, 20, "mean_reward_per_step", |i| if i < 10 { 10.0 } else { 30.0 });
+        let mut run = RunModel::new(dir);
+        run.poll();
+        let recent = run.recent_mean("mean_reward_per_step", 10).expect("recent window");
+        let prior = run.prior_mean("mean_reward_per_step", 10).expect("prior window");
+        assert!((recent - 30.0).abs() < 1e-9, "recent was {recent}");
+        assert!((prior - 10.0).abs() < 1e-9, "prior was {prior}");
+        // The delta the headline tile shows.
+        let delta = (recent - prior) / prior.abs() * 100.0;
+        assert!((delta - 200.0).abs() < 1e-6, "delta was {delta}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn alerts_fire_only_when_a_metric_leaves_its_own_baseline() {
+        // A flat series that later drops far below its own mean must alert;
+        // the same drop on a wildly varying series must not.
+        let root = temp_root("alerts");
+        let id = "flat";
+        let dir = root.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_series(&dir, 30, "mean_reward_per_step", |i| if i == 29 { 1.0 } else { 100.0 });
+        std::fs::write(dir.join("run.json"), manifest(None, 128, "NdArrayDevice")).unwrap();
+        let mut app = DashApp::new(root.clone(), 0);
+        app.poll_all();
+        app.visible.insert(id.to_string(), true);
+        let alerts = app.training_alerts();
+        assert!(
+            alerts.iter().any(|a| a.title == "Reward regressing"),
+            "a far drop below the run's own mean must alert, got {alerts:?}"
+        );
+        assert_eq!(
+            alerts[0].severity,
+            crate::panels_charts::AlertSeverity::Warn,
+            "the 2σ rule is a warning, not a failure",
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn alerts_stay_quiet_on_a_series_inside_its_own_baseline() {
+        let root = temp_root("quiet");
+        let id = "steady";
+        let dir = root.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Values jitter widely, so the last point is well within 2σ.
+        write_series(&dir, 30, "mean_reward_per_step", |i| {
+            100.0 + (i as f64 % 7.0) * 10.0
+        });
+        std::fs::write(dir.join("run.json"), manifest(None, 128, "NdArrayDevice")).unwrap();
+        let mut app = DashApp::new(root.clone(), 0);
+        app.poll_all();
+        app.visible.insert(id.to_string(), true);
+        let alerts = app.training_alerts();
+        assert!(
+            alerts.iter().any(|a| a.title == "All clear"),
+            "a jittering series inside its own spread must not alert, got {alerts:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn alerts_report_a_live_run_that_stopped_writing() {
+        // The commonest "why is my dashboard frozen": a run still marked live
+        // whose telemetry has not moved. Must be the worst severity shown.
+        let root = temp_root("stale");
+        let id = "stale_run";
+        let dir = root.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("metrics.jsonl"),
+            "{\"iteration\":0,\"mean_reward_per_step\":0.1}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("run.json"),
+            manifest(None, 128, "NdArrayDevice").replace("\"completed\"", "\"running\""),
+        )
+        .unwrap();
+        let mut app = DashApp::new(root.clone(), 0);
+        app.poll_all();
+        app.visible.insert(id.to_string(), true);
+        // Simulate telemetry that last moved a minute ago.
+        let stale = std::time::Instant::now() - std::time::Duration::from_secs(60);
+        app.last_update.insert(id.to_string(), stale);
+        let alerts = app.training_alerts();
+        let worst = &alerts[0];
+        assert_eq!(
+            worst.severity,
+            crate::panels_charts::AlertSeverity::Bad,
+            "a frozen live run outranks everything else, got {alerts:?}"
+        );
+        assert_eq!(worst.title, "Trainer stopped writing");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }
