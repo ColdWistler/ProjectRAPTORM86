@@ -87,6 +87,14 @@ Port `rl_dash` in place to GPUI. Preserve UI-free logic modules (`model.rs`, `fl
 - **Chart/3D reimplementation size:** biggest effort; mitigate by porting data model first, then charts, then flight, then explain.
 - **Performance regression if work leaks to UI thread:** enforce snapshot/worker boundary; keep explain heatmap off-thread.
 
+## Resolved decisions (builder check)
+
+1. **Dirty worktree:** base the rewrite on current working file contents (do NOT revert). `rl_dash/src/explain.rs` already has local edits and is preserved as the port baseline. Do not touch unrelated dirty files (`flight_gd/*`, `.agents/`, `.cargo/`, `scripts/`, `skills-lock.json`). `Cargo.lock`/`README.md` changes only when required by the port and committed intentionally.
+2. **Chart interaction parity (functional):** keep hover crosshair + value readout, legend/labels, tooltips, resize responsiveness, and all existing data features/markers/toggles. Omit drag-pan/box-zoom/selection-zoom unless trivial (custom GPUI charts); document as limitation.
+3. **GPUI baseline:** pin the latest `gpui` crates.io release verified to build on Linux (X11/Wayland); record the exact version in the plan. Known published baseline is 0.2.2; 0.3.0 was announced on the new `zed-industries/gpui` repo. Fall back to a pinned git rev of `zed-industries/gpui` only if the crates.io release cannot support the port.
+4. **UI/worker contract:** worker owns canonical state. UI sends commands over a channel (`Rescan`, `ClearData`, selection/filter changes that need reload, flight episode load, explain export, heatmap compute, etc.). Worker performs all IO/parse/sysinfo/flight decode/export and emits snapshots/status; UI renders only. Clear/export are async commands with status surfaced in snapshot.
+5. **Explain fidelity:** functional parity for every listed capability/control (iteration/episode selection, checkpoint dir, trace/timeline/details, heatmap compute+view, counterfactuals, conformance, ontology/tree, export, status/errors) with equivalent interactions; visual layout may differ from egui.
+
 ## Verification
 
 - `cargo test -p rl_dash` passes.
