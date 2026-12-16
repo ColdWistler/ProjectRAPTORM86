@@ -2,7 +2,7 @@
 name = "rl_dash"
 version.workspace = true
 edition.workspace = true
-description = "Native desktop dashboard for rl_agent training telemetry (egui/eframe)"
+description = "Native desktop dashboard for rl_agent training telemetry (GPUI)"
 
 [dependencies]
 # GPUI (Zed UI framework). Pinned for Linux X11/Wayland build reproducibility.
