@@ -309,7 +309,12 @@ impl MetricsRecord {
 
 // ── Run model ────────────────────────────────────────────────────────
 
+
 /// Horizontal axis of the chart: what each record's x-coordinate means.
+///
+/// The dashboard's own [`crate::state::XMode`] selects which one the UI asks
+/// for; this enum is the model-side vocabulary the series cache is keyed on.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum XMode {
     /// PPO iteration number (the index each telemetry row is stamped with).
@@ -321,6 +326,7 @@ pub enum XMode {
 }
 
 impl XMode {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             XMode::Iteration => "iteration",
@@ -331,12 +337,14 @@ impl XMode {
 }
 
 /// Top-level layout: main dashboard or detailed views.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewMode {
     Main,
     Detail,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailTab {
     Chart,
@@ -350,6 +358,7 @@ pub enum DetailTab {
 }
 
 /// How runs are grouped into the dashboard's tabs.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupMode {
     /// Human model name (`--name`), falling back to the architecture signature
@@ -362,8 +371,10 @@ pub enum GroupMode {
 }
 
 impl GroupMode {
+    #[allow(dead_code)]
     pub const ALL: [GroupMode; 3] = [GroupMode::Model, GroupMode::Run, GroupMode::Architecture];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             GroupMode::Model => "Model",
@@ -372,6 +383,7 @@ impl GroupMode {
         }
     }
 
+    #[allow(dead_code)]
     pub fn hint(self) -> &'static str {
         match self {
             GroupMode::Model => "One tab per --name label (unnamed runs group by architecture)",
@@ -382,6 +394,7 @@ impl GroupMode {
 }
 
 /// One selectable tab in the dashboard header.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct GroupTab {
     pub key: String,
@@ -579,6 +592,7 @@ impl RunModel {
     }
 
     /// Best (max) value for a metric
+    #[allow(dead_code)]
     pub fn best(&self, key: &str) -> Option<f64> {
         let s = self.series_for(key, XMode::Iteration);
         if s.is_empty() {
@@ -592,6 +606,7 @@ impl RunModel {
     ///
     /// Used for the headline tiles' "recent" half of a delta: an isolated
     /// iteration is noise, an average over a window is a trend.
+    #[allow(dead_code)]
     pub fn recent_mean(&self, key: &str, window: usize) -> Option<f64> {
         let sp = self.sparkline(key, window);
         mean_of(&sp)
@@ -599,6 +614,7 @@ impl RunModel {
 
     /// Mean of the `window` points *before* the last `window` — the baseline a
     /// delta is measured against.
+    #[allow(dead_code)]
     pub fn prior_mean(&self, key: &str, window: usize) -> Option<f64> {
         let s = self.series_for(key, XMode::Iteration);
         if window == 0 || s.len() < 2 * window {

@@ -9,10 +9,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, Window, WindowBounds,
-    WindowOptions,
-};
+use gpui::{px, size, App, AppContext, Application, Bounds, WindowBounds, WindowOptions};
 
 #[cfg(test)]
 use std::path::Path;
@@ -20,12 +17,12 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 // TODO(port, Task 2+): re-enable full UI modules after GPUI port.
-// mod explain;
-// mod flight;
+mod explain;
+mod flight;
 mod model;
 mod state;
+mod ui;
 mod worker;
-// mod app;
 
 pub(crate) const METRICS: &[(&str, &str)] = &[
     ("mean_reward_per_step", "Reward / step"),
@@ -64,7 +61,6 @@ pub(crate) const METRICS: &[(&str, &str)] = &[
 ];
 
 pub(crate) const POLL_MS: u64 = 200;
-pub(crate) const SYS_SAMPLE_SECS: f64 = POLL_MS as f64 / 1000.0;
 pub(crate) const RESCAN_EVERY_POLLS: u8 = 5;
 
 pub(crate) fn smooth(pts: &[[f64; 2]], window: u32) -> Vec<[f64; 2]> {
@@ -188,28 +184,6 @@ fn friendly_run_rest(rest: &str) -> String {
     if words.is_empty() { rest.replace('_', " ") } else { words.join(" ") }
 }
 
-struct RootView {
-    runs_root: PathBuf,
-    metric: usize,
-}
-
-impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(gpui::rgb(0x0b1118))
-            .text_color(gpui::rgb(0xd7e2eb))
-            .p(px(16.0))
-            .gap_3()
-            .child(div().text_xl().child("RL Agent — Native Dashboard"))
-            .child(div().child(format!("Runs: {}", self.runs_root.display())))
-            .child(div().child(format!("Metric index: {}", self.metric)))
-            .child(div().child("GPUI bootstrap (port in progress)."))
-    }
-}
-
 pub(crate) fn parse_args() -> (PathBuf, usize) {
     let mut runs_root = PathBuf::from("runs");
     let mut metric: usize = 0;
@@ -236,15 +210,23 @@ pub(crate) fn parse_args() -> (PathBuf, usize) {
 fn main() {
     let (runs_root, metric) = parse_args();
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions { title: Some("RL Agent — Native Dashboard".into()), ..Default::default() }),
+        let bounds = Bounds::centered(None, size(px(1440.0), px(920.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("RL Agent — Native Dashboard".into()),
                 ..Default::default()
-            },
-            |_, cx| cx.new(|_| RootView { runs_root: runs_root.clone(), metric }),
-        )
+            }),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            // The worker owns every piece of canonical state; the view renders
+            // snapshots and sends commands back.
+            let (commands, snapshots) = worker::spawn_worker(runs_root.clone(), metric);
+            let view = cx.new(|cx| ui::RootView::new(runs_root, metric, commands, snapshots, cx));
+            window.activate_window();
+            view
+        })
         .expect("open rl_dash window");
         cx.activate(true);
     });
