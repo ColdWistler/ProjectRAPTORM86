@@ -3,14 +3,16 @@
 
 pub mod charts;
 pub mod episode;
+pub mod export;
+pub mod narrative;
+pub mod ontology_view;
+pub mod provenance;
 pub mod tree_view;
 
 use crate::flight::obs;
 use crate::flight::reader::{self, EpisodeMeta};
 use crate::flight::wire::Sample;
 use crate::model::{MetricsRecord, RunModel};
-use eframe::egui;
-use egui_plot::{Line, Plot, PlotPoints};
 use std::sync::mpsc;
 
 /// Human names of the action dimensions, in the order `action_to_avionics`
@@ -101,6 +103,17 @@ enum HeatmapMsg {
     Err(String),
 }
 
+/// Counterfactual presets the Explain tab offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfPreset {
+    /// Zero the control-surface deflections.
+    ZeroSurfaces,
+    /// Zero every mission channel after the avionics block.
+    ZeroMission,
+    /// Drop every patch and both means.
+    Reset,
+}
+
 /// Heatmap data for rendering: one summed-IG cell per (step, action dim),
 /// plus the full per-channel vectors the summed cells were collapsed from.
 #[derive(Clone)]
@@ -147,30 +160,6 @@ impl ExplainTab {
             tree_collapsed: std::collections::BTreeSet::new(),
             card_frames: None,
         }
-    }
-
-    pub fn ui(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        self.sync_selection(run);
-        self.sync_ontology(run);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            self.render_header(ui, run);
-            ui.separator();
-            self.render_overview(ui, run);
-            ui.separator();
-            // Main area: heatmap and decision tree side by side if wide enough.
-            let available = ui.available_width();
-            if available >= 1000.0 {
-                ui.columns(2, |cols| {
-                    self.render_heatmap(&mut cols[0], run);
-                    self.render_decision_tree(&mut cols[1], run);
-                });
-            } else {
-                self.render_heatmap(ui, run);
-                self.render_decision_tree(ui, run);
-            }
-            self.render_timeline(ui, run);
-            self.render_details(ui, run);
-        });
     }
 
     /// Seed the selections the UI shows from the run itself.
@@ -267,503 +256,6 @@ impl ExplainTab {
             .checked_sub(1)
     }
 
-    fn render_header(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.horizontal_wrapped(|ui| {
-            let label = run
-                .and_then(|r| r.manifest.as_ref())
-                .and_then(|m| m.run_id.clone())
-                .or_else(|| run.map(|r| r.dir.display().to_string()))
-                .unwrap_or_else(|| "no run selected".to_string());
-            ui.label(format!("Run: {label}"));
-            ui.separator();
-
-            ui.label("Checkpoint dir:");
-            let resp = ui.text_edit_singleline(&mut self.checkpoint_dir);
-            if resp.changed() {
-                self.checkpoint_dir_edited = true;
-            }
-            ui.separator();
-
-            ui.label("Ontology:");
-            ui.text_edit_singleline(&mut self.ontology_path);
-            ui.separator();
-
-            if let Some(run) = run {
-                let records: Vec<usize> = run
-                    .records
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.decision_trace.is_some())
-                    .map(|(i, _)| i)
-                    .collect();
-                if records.is_empty() {
-                    ui.label("Decision trace: none in this run");
-                } else {
-                    let iters: Vec<String> = records
-                        .iter()
-                        .map(|&i| format!("iteration {}", run.records[i].iteration))
-                        .collect();
-                    let chosen = self.selected_iteration.unwrap_or(*records.last().unwrap());
-                    egui::ComboBox::from_id_salt("explain_iteration")
-                        .selected_text(
-                            records
-                                .iter()
-                                .position(|&i| i == chosen)
-                                .map(|p| iters[p].clone())
-                                .unwrap_or_else(|| "select".to_string()),
-                        )
-                        .show_ui(ui, |ui| {
-                            for (pos, &idx) in records.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut self.selected_iteration,
-                                    Some(idx),
-                                    &iters[pos],
-                                );
-                            }
-                        });
-                }
-                ui.separator();
-
-                let episodes = episodes_of(run).unwrap_or_default();
-                if !episodes.is_empty() {
-                    let episode_before = self.selected_episode;
-                    egui::ComboBox::from_id_salt("explain_episode")
-                        .selected_text(format!("Episode {}", self.selected_episode.unwrap_or(0)))
-                        .show_ui(ui, |ui| {
-                            for meta in &episodes {
-                                ui.selectable_value(
-                                    &mut self.selected_episode,
-                                    Some(meta.episode),
-                                    format!("Episode {} ({} steps)", meta.episode, meta.steps),
-                                );
-                            }
-                        });
-                    // A different episode invalidates the selected cell: it
-                    // pointed into the old episode's grid.
-                    if self.selected_episode != episode_before {
-                        self.selected_cell = None;
-                    }
-                    ui.separator();
-                }
-            }
-
-            ui.label("Action dim:");
-            let labels = action_labels_for(self.heatmap_data.as_ref());
-            let selected_text = labels
-                .get(self.action_dim)
-                .cloned()
-                .unwrap_or_else(|| action_label(self.action_dim));
-            let has_focused_row = self.selected_cell.map(|(r, _)| r).is_some();
-            egui::ComboBox::from_id_salt("explain_action_dim")
-                .selected_text(selected_text)
-                .show_ui(ui, |ui| {
-                    for (dim, label) in labels.iter().enumerate() {
-                        if ui.selectable_label(self.action_dim == dim, label).clicked() {
-                            if has_focused_row {
-                                if let Some((row, _)) = self.selected_cell {
-                                    self.set_focus(row, dim);
-                                }
-                            } else {
-                                self.action_dim = dim;
-                                self.selected_cell = None;
-                                self.tree_collapsed.clear();
-                            }
-                        }
-                    }
-                });
-            ui.separator();
-
-            ui.label("IG steps:");
-            ui.add(
-                egui::DragValue::new(&mut self.ig_steps)
-                    .range(10..=100)
-                    .speed(1),
-            );
-            ui.separator();
-
-            // Heavy attribution needs both the checkpoint and the stored
-            // observations. Saying why the button is off beats a run that
-            // silently produces nothing.
-            let blocked = self.blocked_reason(run);
-            let enabled = blocked.is_none() && !self.computing_heatmap;
-            let button = egui::Button::new(if self.computing_heatmap {
-                "Computing..."
-            } else {
-                "Compute Heatmap"
-            });
-            if ui.add_enabled(enabled, button).clicked() {
-                self.spawn_heatmap_computation();
-            }
-            if let Some(reason) = blocked {
-                ui.colored_label(egui::Color32::GRAY, reason);
-            }
-
-            if ui.button("Export Report").clicked() {
-                self.export_report(ui.ctx(), run);
-            }
-            if let Some(status) = &self.status {
-                ui.label(status);
-            }
-        });
-
-        if let Some(bound) = &self.bound_ontology {
-            ui.label(format!(
-                "Ontology bound: {} ({} channels)",
-                bound.version(),
-                bound.channel_count()
-            ));
-        } else if let Some(err) = &self.ontology_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, format!("Ontology: {err}"));
-        }
-    }
-
-    fn render_overview(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.heading("Episode Overview");
-        let Some(run) = run else {
-            ui.label("No run selected.");
-            return;
-        };
-        let Some(episode) = self.selected_episode else {
-            ui.label("Select an episode.");
-            return;
-        };
-        self.ensure_card_frames(run, episode);
-        let Some((_, frames)) = &self.card_frames else {
-            ui.label(format!("no replay frames for episode {episode}"));
-            return;
-        };
-        if frames.is_empty() {
-            ui.label(format!("no replay frames for episode {episode}"));
-            return;
-        }
-
-        let overview = crate::explain::episode::episode_overview(frames);
-        ui.label(format!(
-            "{} steps · {:.1} s · {} · phases {}/{}/{}",
-            overview.steps,
-            overview.duration_s,
-            overview.outcome.label(),
-            overview.phase_counts[0],
-            overview.phase_counts[1],
-            overview.phase_counts[2]
-        ));
-
-        // Violations
-        let violations = episode_violations(run, episode, frames);
-        if violations.is_empty() {
-            ui.label("no violations in this episode");
-        } else {
-            let mut counts: std::collections::BTreeMap<String, usize> =
-                std::collections::BTreeMap::new();
-            for (_, rule) in violations {
-                *counts.entry(rule).or_insert(0) += 1;
-            }
-            let counts_vec: Vec<(String, usize)> = counts.into_iter().collect();
-            let n = counts_vec.len();
-            let bars = charts::violation_bars(&counts_vec);
-            ui.label(format!("violations in this episode ({n})"));
-            charts::draw_bars(ui, "overview_violations", &bars, ui.available_width());
-        }
-
-        // Concept reliance trend (moved from quick rationale)
-        if let Some(bound) = &self.bound_ontology {
-            let names = feature_names_for_run(run, &self.checkpoint_dir);
-            let trends = crate::explain::concept_trend(run, bound, &names);
-            if trends.is_empty() {
-                ui.label("no decision traces in this run");
-            } else {
-                ui.collapsing(
-                    "Concept reliance — top-k trace, taken action (all dims) — partial",
-                    |ui| {
-                        let plot_id = egui::Id::new("concept_trend_plot");
-                        egui_plot::Plot::new(plot_id).show(ui, |plot_ui| {
-                            for trend in &trends {
-                                plot_ui.line(
-                                    egui_plot::Line::new(
-                                        &trend.concept,
-                                        egui_plot::PlotPoints::new(trend.points.clone()),
-                                    )
-                                    .name(&trend.concept),
-                                );
-                            }
-                        });
-                    },
-                );
-            }
-        }
-    }
-
-    fn render_quick_rationale(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.collapsing("Quick Rationale (from telemetry)", |ui| {
-            let trace = run
-                .and_then(|r| self.selected_iteration.and_then(|i| r.records.get(i)))
-                .and_then(|r| r.decision_trace.as_ref());
-            let Some(trace) = trace else {
-                ui.label("Select an iteration with a decision trace to see top features.");
-                return;
-            };
-            // The trace's top-k is PARTIAL and JOINT: it ranks the taken
-            // action's log-prob summed over all dims, so only the top-k
-            // channels appear. IG below is the COMPLETE per-dim attribution;
-            // the two are never rendered as each other.
-            ui.label("top-k trace, taken action (all dims) — partial");
-            let names = run
-                .map(|r| feature_names_for_run(r, &self.checkpoint_dir))
-                .unwrap_or_default();
-            let bound = self.bound_ontology.as_ref();
-            let sample_idx = self.focused_sample_index(trace);
-            let Some(sample_idx) = sample_idx else {
-                ui.label("Select an iteration with a decision trace to see top features.");
-                return;
-            };
-            let step = trace
-                .sample_steps
-                .get(sample_idx)
-                .copied()
-                .unwrap_or_default();
-            ui.label(format!("Step {step}"));
-            if let (Some(bound), Some(rows)) = (bound, trace.topk_features.get(sample_idx)) {
-                let tree = ontology_view::sample_tree(bound, &names, rows);
-                for line in ontology_view::ranked_concept_lines(&tree, 3) {
-                    ui.label(format!("  concept: {line}"));
-                }
-            }
-            let topk = trace
-                .topk_features
-                .get(sample_idx)
-                .cloned()
-                .unwrap_or_default();
-            let mut rows = charts::trace_driver_bars(&topk, &names, 5);
-            if let Some(bound) = bound {
-                for (k, row) in rows.iter_mut().enumerate() {
-                    if let Some((idx, _)) = topk.get(k) {
-                        row.note =
-                            format!("  [{}]", ontology_view::driver_path(bound, &names, *idx));
-                    }
-                }
-            }
-            charts::draw_bars(ui, "quick_rationale_bars", &rows, ui.available_width());
-            if let Some(&h) = trace.entropy_per_step.get(sample_idx) {
-                ui.label(format!("  entropy {h:.2}"));
-            }
-            // Gaussian policies log [μ(4), log σ(4)]; label both halves so
-            // a number is never printed under the wrong name.
-            if let Some(stats) = trace.action_stats.get(sample_idx) {
-                let mean: Vec<String> = stats.iter().take(4).map(|v| format!("{v:+.2}")).collect();
-                ui.label(format!("  μ [{}]", mean.join(", ")));
-                if stats.len() > 4 {
-                    let log_sigma: Vec<String> = stats
-                        .iter()
-                        .skip(4)
-                        .take(4)
-                        .map(|v| format!("{v:+.2}"))
-                        .collect();
-                    ui.label(format!("  log σ [{}]", log_sigma.join(", ")));
-                }
-            }
-        });
-    }
-
-    fn render_heatmap(&mut self, ui: &mut egui::Ui, _run: Option<&RunModel>) {
-        ui.collapsing("Attribution Heatmap (Integrated Gradients)", |ui| {
-            if let Some(err) = &self.heatmap_error {
-                ui.colored_label(egui::Color32::LIGHT_RED, err);
-            }
-            // Borrow heatmap data for rendering; track clicked cell to call set_focus after the borrow ends.
-            let mut clicked_cell: Option<(usize, usize)> = None;
-            if let Some(h) = self.heatmap_data.as_ref() {
-                // Name the episode the grid belongs to; a stale grid after
-                // an episode switch is visible instead of silent.
-                ui.label(format!(
-                    "Heatmap for episode {} ({} steps).",
-                    h.episode,
-                    h.row_steps.len()
-                ));
-                // One cell per (episode step, action dim): the summed IG
-                // attribution of that step for that action.
-                let max = h
-                    .data
-                    .iter()
-                    .flatten()
-                    .fold(0.0f32, |a, &b| a.max(b.abs()))
-                    .max(1e-6);
-                let bound = self.bound_ontology.as_ref();
-                let action_dim = self.action_dim;
-                egui::Grid::new("attribution_heatmap").show(ui, |ui| {
-                    // Column header: the action dimension each cell is for.
-                    ui.label("step");
-                    for label in &h.action_labels {
-                        ui.label(egui::RichText::new(label).small().weak());
-                    }
-                    ui.end_row();
-                    for (i, row) in h.data.iter().enumerate() {
-                        // Rows are episode steps, not features: `data[i][d]`
-                        // is step `row_steps[i]` summarized over features for
-                        // action dimension `d`.
-                        let step = h
-                            .row_steps
-                            .get(i)
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| format!("{i}"));
-                        ui.label(egui::RichText::new(&step).small().weak());
-                        for (d, &v) in row.iter().enumerate() {
-                            let t = (v / max).clamp(-1.0, 1.0);
-                            let color = if t >= 0.0 {
-                                egui::Color32::from_rgb(40, (40.0 + 180.0 * t) as u8, 40)
-                            } else {
-                                egui::Color32::from_rgb((40.0 + 180.0 * -t) as u8, 40, 40)
-                            };
-                            let (rect, resp) =
-                                ui.allocate_exact_size(egui::vec2(36.0, 16.0), egui::Sense::click());
-                            ui.painter().rect_filled(rect, 2.0, color);
-                            if self.selected_cell == Some((i, d)) {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    2.0,
-                                    egui::Stroke::new(2.0, egui::Color32::WHITE),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if resp.clicked() {
-                                clicked_cell = Some((i, d));
-                            }
-                            // The tooltip reads only stored values: the cell's
-                            // own sum, and the concept roll-up of the full
-                            // per-channel vector when an ontology is bound.
-                            resp.on_hover_ui(|ui| {
-                                let action = h
-                                    .action_labels
-                                    .get(d)
-                                    .cloned()
-                                    .unwrap_or_else(|| format!("dim {d}"));
-                                ui.label(format!("step {step}, {action}: {v:+.3}"));
-                                if let Some(bound) = bound {
-                                    if let Some(tree) = ontology_view::card_tree(h, i, d, bound) {
-                                        ui.label(format!(
-                                            "concepts  net {:+.2}  magnitude {:.2}",
-                                            tree.root.net, tree.root.magnitude
-                                        ));
-                                    }
-                                }
-                            });
-                        }
-                        ui.end_row();
-                    }
-                });
-                // Episode-level concept summary bars for the selected action dim.
-                // IG here is COMPLETE per action dimension (unlike the
-                // partial, joint trace top-k above), so the line says so.
-                if let Some(bound) = bound {
-                    if let Some(tree) = ontology_view::episode_summary(h, action_dim, bound) {
-                        let action = h
-                            .action_labels
-                            .get(action_dim)
-                            .cloned()
-                            .unwrap_or_else(|| format!("dim {action_dim}"));
-                        ui.label(format!(
-                            "integrated gradients, {} steps, episode-mean baseline — {action} command, complete",
-                            h.ig_steps
-                        ));
-                        let total = tree.root.children.len();
-                        let bars = charts::concept_bars(&tree, 5);
-                        charts::draw_bars(ui, "concept_summary_bars", &bars, ui.available_width());
-                        if total > bars.len() {
-                            ui.collapsing(
-                                format!("+{} more concepts", total - bars.len()),
-                                |ui| {
-                                    let more_bars = charts::concept_bars(&tree, total);
-                                    charts::draw_bars(ui, "concept_summary_bars_more", &more_bars[5..], ui.available_width());
-                                },
-                            );
-                        }
-                        if !tree.unmapped.is_empty() {
-                            let names: Vec<&str> = tree
-                                .unmapped
-                                .iter()
-                                .map(|(name, _)| name.as_str())
-                                .collect();
-                            ui.colored_label(
-                                egui::Color32::LIGHT_YELLOW,
-                                format!("unmapped (not in ontology): {}", names.join(", ")),
-                            );
-                        }
-                    }
-                }
-            } else if self.computing_heatmap {
-                ui.spinner();
-                ui.label("Computing attribution…");
-            } else {
-                ui.label("Select an episode with an obs sidecar, then click Compute Heatmap.");
-            }
-            // Call set_focus after the immutable borrow of heatmap_data ends.
-            if let Some((i, d)) = clicked_cell {
-                self.set_focus(i, d);
-            }
-        });
-    }
-
-    fn render_counterfactual(&mut self, ui: &mut egui::Ui) {
-        ui.collapsing("Counterfactual Explorer", |ui| {
-            let names = self.counterfactual_names();
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Zero control surface deflections").clicked() {
-                    self.apply_preset(
-                        &names,
-                        &[
-                            "actual_elevator_deg",
-                            "actual_aileron_deg",
-                            "actual_rudder_deg",
-                        ],
-                        false,
-                    );
-                }
-                if ui.button("Zero mission features").clicked() {
-                    self.apply_preset(&names, &[], true);
-                }
-                if ui.button("Reset").clicked() {
-                    self.counterfactual_patches.clear();
-                    self.counterfactual_result = None;
-                    self.counterfactual_before = None;
-                }
-            });
-
-            if let Some(base) = &self.counterfactual_base {
-                ui.label("Observation from the obs sidecar:");
-                ui.horizontal_wrapped(|ui| {
-                    for (i, &v) in base.iter().take(6).enumerate() {
-                        ui.label(format!(
-                            "{}: {:.2}",
-                            names.get(i).cloned().unwrap_or_else(|| format!("f{i}")),
-                            v
-                        ));
-                    }
-                });
-            }
-
-            for (label, values) in [
-                ("before", &self.counterfactual_before),
-                ("after", &self.counterfactual_result),
-            ] {
-                if let Some(values) = values {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("μ {label}:"));
-                        for (i, &v) in values.iter().enumerate() {
-                            ui.label(format!(
-                                "{} {:.3}",
-                                ["roll", "pitch", "yaw", "throttle"][i],
-                                v
-                            ));
-                        }
-                    });
-                }
-            }
-            if let Some(e) = &self.counterfactual_error {
-                ui.colored_label(egui::Color32::LIGHT_RED, e);
-            }
-        });
-    }
-
-    /// Feature names of the loaded episode's observation.
     fn counterfactual_names(&self) -> Vec<String> {
         self.counterfactual_base
             .as_ref()
@@ -837,11 +329,18 @@ impl ExplainTab {
         Ok((before, after))
     }
 
-    fn spawn_heatmap_computation(&mut self) {
-        let Some((run_dir, episode)) = self.current_run_and_episode() else {
-            self.heatmap_error = Some("select a run and an episode first".to_string());
+    /// Compute the heatmap. `run` is the active run model (the worker owns it);
+    /// `None` reports a status instead of panicking.
+    pub fn spawn_heatmap_computation_from(&mut self, run: Option<&RunModel>) {
+        let Some(run) = run else {
+            self.heatmap_error = Some("no run selected".to_string());
             return;
         };
+        let Some(episode) = self.selected_episode else {
+            self.heatmap_error = Some("select an episode first".to_string());
+            return;
+        };
+        let run_dir = run.dir.clone();
         let records = match crate::flight::obs::load_obs_episode(&run_dir, episode) {
             Ok(r) if !r.is_empty() => r,
             Ok(_) => {
@@ -876,13 +375,6 @@ impl ExplainTab {
             self.ig_steps,
             episode,
         );
-    }
-
-    /// The run directory and episode a heatmap job is being started for.
-    fn current_run_and_episode(&self) -> Option<(std::path::PathBuf, u32)> {
-        // Set by `sync_selection` when the UI renders; the button and the
-        // render share `self`, so this is always populated before use.
-        self.active_run_dir.clone().zip(self.selected_episode)
     }
 
     fn spawn_heatmap_job(
@@ -1055,338 +547,7 @@ impl ExplainTab {
     /// marker that selects the matching heatmap cell (and thereby opens the
     /// tree); an unplaced one renders as a weak label with its iteration and
     /// step, since no frame in this episode matches it.
-    fn render_timeline(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.heading("Notable Decisions (top 5)");
-        let Some(run) = run else {
-            ui.label("No run selected.");
-            return;
-        };
-        let Some(episode) = self.selected_episode else {
-            ui.label("Select an episode.");
-            return;
-        };
-        self.ensure_card_frames(run, episode);
-        let frames: &[Sample] = self
-            .card_frames
-            .as_ref()
-            .map(|(_, f)| f.as_slice())
-            .unwrap_or(&[]);
-        let entries = notable_decisions(
-            run,
-            self.selected_iteration,
-            episode,
-            frames,
-            self.heatmap_data.as_ref(),
-            self.action_dim,
-            self.bound_ontology.as_ref(),
-            NOTABLE_TOP_N,
-        );
-        if entries.is_empty() {
-            ui.label("No notable decisions for this episode.");
-            return;
-        }
-        let markers = charts::timeline_markers(&entries, self.heatmap_data.as_ref());
-        let max_step = self
-            .heatmap_data
-            .as_ref()
-            .map(|h| *h.row_steps.iter().max().unwrap_or(&1))
-            .unwrap_or_else(|| entries.iter().map(|e| e.step).max().unwrap_or(1))
-            .max(1);
-        let selected_entry = charts::draw_timeline(ui, &markers, max_step);
-        if let Some(entry) = selected_entry {
-            if let Some(m) = markers.iter().find(|m| m.entry == entry) {
-                if m.placeable {
-                    if let Some(row) = m.row {
-                        self.set_focus(row, self.action_dim);
-                    }
-                }
-            }
-        }
-        ui.collapsing("entries", |ui| {
-            for e in &entries {
-                if e.placeable {
-                    if let Some(h) = &self.heatmap_data {
-                        if let Some(row) = h.row_steps.iter().position(|&s| s == e.step) {
-                            if ui.button(notable_label(e)).clicked() {
-                                self.set_focus(row, self.action_dim);
-                            }
-                            continue;
-                        }
-                    }
-                }
-                ui.label(egui::RichText::new(notable_label(e)).weak());
-            }
-        });
-    }
-
-    /// Details panel: quick rationale, counterfactual, violations, export status.
-    fn render_details(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.collapsing("Details", |ui| {
-            self.render_quick_rationale(ui, run);
-            self.render_counterfactual(ui);
-            self.render_violations(ui, run);
-            if let Some(status) = &self.status {
-                ui.separator();
-                ui.label(status);
-            }
-        });
-    }
-
-    /// Decision tree panel for the selected heatmap cell. Replaces the old
-    /// collapsing text card with an interactive ontology tree, dimension
-    /// switcher, and fallback views.
-    fn render_decision_tree(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        let Some((row, dim)) = self.selected_cell else {
-            ui.label("Click a heatmap cell to explain a decision.");
-            return;
-        };
-        let Some(run) = run else {
-            return;
-        };
-        let Some(episode) = self.selected_episode else {
-            return;
-        };
-        self.ensure_card_frames(run, episode);
-        let Some(step) = self
-            .heatmap_data
-            .as_ref()
-            .and_then(|h| h.row_steps.get(row).copied())
-        else {
-            return;
-        };
-        // Borrow heatmap data; extract small owned values we need before any closure mutates self.
-        let Some(heatmap) = self.heatmap_data.as_ref() else {
-            ui.label("Compute the heatmap to see the attribution tree.");
-            return;
-        };
-        let action = heatmap
-            .action_labels
-            .get(dim)
-            .cloned()
-            .unwrap_or_else(|| format!("dim {dim}"));
-        // For fallback 2 (no ontology): clone only the needed row's channel vector + feature names.
-        let fallback_channel_vec: Option<Vec<f32>> = if self.bound_ontology.is_none() {
-            heatmap.full.get(row).and_then(|r| r.get(dim)).cloned()
-        } else {
-            None
-        };
-        let fallback_feature_names: Option<Vec<String>> = if self.bound_ontology.is_none() {
-            Some(heatmap.feature_names.clone())
-        } else {
-            None
-        };
-        // For the tree path: compute card_tree up front (returns owned AttributionTree).
-        let tree_opt = self
-            .bound_ontology
-            .as_ref()
-            .and_then(|b| ontology_view::card_tree(heatmap, row, dim, b));
-        // Action labels for the dimension switcher.
-        let dim_labels = action_labels_for(Some(heatmap));
-
-        let frame = self.card_frames.as_ref().and_then(|(_, fs)| {
-            fs.iter()
-                .find(|f| f.episode == episode && f.step == step)
-                .cloned()
-        });
-        let trace = self
-            .selected_iteration
-            .and_then(|i| run.records.get(i))
-            .and_then(|r| r.decision_trace.as_ref());
-        let policy = card_policy_stats(trace, episode, step, dim);
-        let rules = {
-            let frames: &[Sample] = self
-                .card_frames
-                .as_ref()
-                .map(|(_, f)| f.as_slice())
-                .unwrap_or(&[]);
-            decision_violations(run, episode, frames, step)
-        };
-        // The rule catalog is identical across iterations, so the newest
-        // record that has one is the run's catalog.
-        let catalog: Vec<crate::model::RuleMeta> = run
-            .records
-            .iter()
-            .rev()
-            .find_map(|r| {
-                r.conformance
-                    .as_ref()
-                    .filter(|c| !c.rules.is_empty())
-                    .map(|c| c.rules.clone())
-            })
-            .unwrap_or_default();
-
-        // Header
-        ui.heading(format!(
-            "Decision — episode {episode}, step {step}, {action} command"
-        ));
-        let phase = match frame.as_ref().map(|f| f.phase) {
-            Some(crate::flight::wire::PHASE_NONE) => "phase none".to_string(),
-            Some(p) => format!("phase {p}"),
-            None => "phase unknown (no replay frame)".to_string(),
-        };
-        ui.label(format!(
-            "episode {episode} · rollout step {step} · {action} command · {phase}"
-        ));
-        ui.label(format!("source: IG, {action} command: complete"));
-        match policy {
-            Some((entropy, mu)) => {
-                ui.label(format!(
-                    "policy: entropy {entropy:.3} · μ[{action}] {mu:+.3}"
-                ));
-            }
-            None => {
-                ui.label("policy: not traced");
-            }
-        }
-
-        // Conformance
-        if rules.is_empty() {
-            ui.label("conformance: no violations at this step");
-        }
-        for rule in &rules {
-            match catalog.iter().find(|m| &m.id == rule) {
-                Some(m) => {
-                    ui.label(format!(
-                        "violation: {} [{}] {}",
-                        m.id, m.severity, m.description
-                    ));
-                }
-                None => {
-                    ui.label(format!("violation: {rule}"));
-                }
-            }
-        }
-
-        ui.separator();
-
-        // Dimension switcher
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Dimension:");
-            for (d, label) in dim_labels.iter().enumerate() {
-                if ui.selectable_label(self.action_dim == d, label).clicked() {
-                    self.set_focus(row, d);
-                }
-            }
-        });
-
-        ui.separator();
-
-        // Tree area with fallbacks
-        let max_height = 460.0;
-        egui::ScrollArea::vertical()
-            .max_height(max_height)
-            .show(ui, |ui| {
-                egui::ScrollArea::horizontal().show(ui, |ui| {
-                    // Fallback 2: no ontology bound but row exists -> flat bars
-                    if self.bound_ontology.is_none() {
-                        if let (Some(channel_vec), Some(feature_names)) = (fallback_channel_vec.as_ref(), fallback_feature_names.as_ref()) {
-                            let bars = charts::channel_bars(feature_names, channel_vec, 10);
-                            charts::draw_bars(ui, &format!("decision_tree_bars_dim_{dim}"), &bars, ui.available_width());
-                            ui.label(
-                                "no ontology bound — flat channel attribution (IG, complete per dim)",
-                            );
-                        }
-                        return;
-                    }
-
-                    // Fallback 3: card_tree is None
-                    let Some(tree) = tree_opt else {
-                        ui.label("no stored attribution for this cell");
-                        return;
-                    };
-
-                    // Render the tree
-                    let scene = tree_view::layout_tree(
-                        &tree.root,
-                        &self.tree_collapsed,
-                        &tree_view::TreeConstraints::default(),
-                    );
-                    let hit = tree_view::draw_tree(ui, "decision_tree", &scene);
-
-                    // Handle click to toggle collapse
-                    if let Some(id) = hit.clicked {
-                        if self.tree_collapsed.contains(&id) {
-                            self.tree_collapsed.remove(&id);
-                        } else {
-                            self.tree_collapsed.insert(id);
-                        }
-                    }
-
-                    // Show "Show all" button when there are collapsed branches
-                    if !self.tree_collapsed.is_empty() {
-                        ui.horizontal(|ui| {
-                            if ui.button("Show all").clicked() {
-                                self.tree_collapsed.clear();
-                            }
-                        });
-                    }
-
-                    // Show hidden count
-                    if scene.hidden > 0 {
-                        ui.label(format!("{} hidden by collapsed branches", scene.hidden));
-                    }
-
-                    // Channels that the ontology did not map stay visible as a
-                    // warning; they are not silently folded into a concept.
-                    if !tree.unmapped.is_empty() {
-                        let names: Vec<&str> = tree
-                            .unmapped
-                            .iter()
-                            .map(|(name, _)| name.as_str())
-                            .collect();
-                        ui.colored_label(
-                            egui::Color32::LIGHT_YELLOW,
-                            format!("unmapped (not in ontology): {}", names.join(", ")),
-                        );
-                    }
-
-                    // Show hovered node details (so hover data is readable without tooltip)
-                    if let Some(hovered_id) = hit.hovered {
-                        if let Some(node) = scene.nodes.iter().find(|n| n.id == hovered_id) {
-                            ui.separator();
-                            ui.label(format!("Node: {}", node.full_label));
-                            ui.label(format!("  net: {:+.3}", node.net));
-                            ui.label(format!("  magnitude: {:.3}", node.magnitude));
-                            if !node.coverage.is_empty() {
-                                ui.label(format!("  coverage: {}", node.coverage));
-                            }
-                        }
-                    }
-                });
-            });
-    }
-
-    fn render_violations(&mut self, ui: &mut egui::Ui, run: Option<&RunModel>) {
-        ui.collapsing("Conformance Violations", |ui| {
-            let Some(run) = run else {
-                ui.label("No run selected.");
-                return;
-            };
-            // Sorted so the panel renders identically across runs.
-            let rules: std::collections::BTreeSet<String> = run
-                .records
-                .iter()
-                .filter_map(|r| r.conformance.as_ref())
-                .flat_map(|c| c.violations_per_rule.iter().map(|(id, _)| id.clone()))
-                .collect();
-            if rules.is_empty() {
-                ui.label("No conformance data in this run.");
-                return;
-            }
-            for rule in &rules {
-                let points = run.violations_trend(rule);
-                ui.label(rule);
-                Plot::new(format!("violations_{rule}"))
-                    .view_aspect(4.0)
-                    .show(ui, |plot_ui| {
-                        plot_ui.line(Line::new(rule, PlotPoints::new(points)).name(rule));
-                    });
-            }
-        });
-    }
-
-    /// Write the markdown + HTML decision audit for the selected episode.
-    fn export_report(&mut self, _ctx: &egui::Context, run: Option<&RunModel>) {
+    fn export_report(&mut self, run: Option<&RunModel>) {
         let Some(run) = run else {
             self.status = Some("Export: no run selected".to_string());
             return;
@@ -1605,7 +766,7 @@ fn heatmap_blocked_reason(
 
 /// Cache of the last computed blocked-reason, keyed by the inputs it depends on.
 ///
-/// Without it, every `egui` frame re-read the manifest and a whole episode
+/// Without it, every repaint re-read the manifest and a whole episode
 /// file to decide whether the button is enabled.
 #[derive(Default)]
 struct BlockedReasonCache {
@@ -1614,6 +775,101 @@ struct BlockedReasonCache {
 }
 
 impl ExplainTab {
+    /// Headless update driven by the worker: sync the selection and ontology
+    /// from the run, then drain any finished heatmap job.
+    pub fn sync(&mut self, run: Option<&RunModel>) {
+        self.sync_selection(run);
+        self.sync_ontology(run);
+        self.blocked_reason(run);
+        self.poll_results();
+    }
+
+    pub fn select_iteration(&mut self, index: Option<usize>) {
+        self.selected_iteration = index;
+    }
+
+    pub fn select_episode(&mut self, episode: Option<u32>) {
+        if self.selected_episode != episode {
+            self.selected_episode = episode;
+            self.selected_cell = None;
+        }
+    }
+
+    pub fn set_action_dim(&mut self, dim: usize) {
+        self.action_dim = dim;
+        if let Some((row, _)) = self.selected_cell {
+            self.set_focus(row, dim);
+        }
+    }
+
+    pub fn set_ig_steps(&mut self, steps: usize) {
+        self.ig_steps = steps.clamp(10, 100);
+    }
+
+    pub fn set_checkpoint_dir(&mut self, dir: String) {
+        self.checkpoint_dir = dir;
+        self.checkpoint_dir_edited = true;
+    }
+
+    pub fn set_ontology_path(&mut self, path: String) {
+        self.ontology_path = path;
+    }
+
+    /// Action-dimension labels for the switcher (heatmap labels, else the
+    /// four defaults), so a wider policy is named rather than guessed.
+    #[allow(dead_code)]
+    pub fn action_labels(&self) -> Vec<String> {
+        action_labels_for(self.heatmap_data.as_ref())
+    }
+
+    pub fn select_cell(&mut self, cell: Option<(usize, usize)>) {
+        match cell {
+            Some((row, dim)) => self.set_focus(row, dim),
+            None => self.selected_cell = None,
+        }
+    }
+
+    pub fn toggle_collapsed(&mut self, id: &str) {
+        if !self.tree_collapsed.remove(id) {
+            self.tree_collapsed.insert(id.to_string());
+        }
+    }
+
+    /// Compute the attribution heatmap on the worker thread.
+    pub fn compute_heatmap(&mut self, run: Option<&RunModel>) {
+        self.spawn_heatmap_computation_from(run);
+    }
+
+    /// Write the markdown + HTML decision audit for the selected episode.
+    pub fn export(&mut self, run: Option<&RunModel>) {
+        self.export_report(run);
+    }
+
+    /// Counterfactual presets, mirroring the egui buttons.
+    pub fn counterfactual_preset(&mut self, preset: CfPreset) {
+        let names = self.counterfactual_names();
+        match preset {
+            CfPreset::ZeroSurfaces => {
+                self.apply_preset(
+                    &names,
+                    &[
+                        "actual_elevator_deg",
+                        "actual_aileron_deg",
+                        "actual_rudder_deg",
+                    ],
+                    false,
+                );
+            }
+            CfPreset::ZeroMission => self.apply_preset(&names, &[], true),
+            CfPreset::Reset => {
+                self.counterfactual_patches.clear();
+                self.counterfactual_result = None;
+                self.counterfactual_before = None;
+                self.counterfactual_error = None;
+            }
+        }
+    }
+
     /// The blocked reason for the current selection, cached per frame.
     fn blocked_reason(&mut self, run: Option<&RunModel>) -> Option<String> {
         let Some(run) = run else {
@@ -1648,6 +904,7 @@ pub(crate) fn action_label(dim: usize) -> String {
 /// Labels for the action-dimension switcher. When a heatmap exists with a
 /// non-empty `action_labels`, those are used; otherwise the default
 /// `ACTION_LABELS` via `action_label`.
+#[allow(dead_code)]
 pub(crate) fn action_labels_for(heatmap: Option<&HeatmapData>) -> Vec<String> {
     heatmap
         .and_then(|h| {
@@ -1736,6 +993,7 @@ pub fn episode_violations(run: &RunModel, episode: u32, frames: &[Sample]) -> Ve
 
 /// Rule ids violated at one rollout step of an episode (subset of
 /// [`episode_violations`]).
+#[allow(dead_code)]
 pub fn decision_violations(
     run: &RunModel,
     episode: u32,
@@ -2570,7 +1828,86 @@ mod tests {
         let markers = charts::timeline_markers(&entries, None);
         assert_eq!(markers.len(), entries.len());
     }
-}
+    #[test]
+    fn verify_explain_fixture_is_readable() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("runs");
+        let dirs = crate::model::discover_runs(&root);
+        let Some(dir) = dirs.iter().find(|d| {
+            d.file_name().is_some_and(|n| n.to_string_lossy().ends_with("_explain"))
+        }) else {
+            eprintln!("no _explain fixture on disk — run scripts/make_explain_fixture.py");
+            return;
+        };
+        let mut run = RunModel::new(dir.clone());
+        run.poll();
+        let id = dir.file_name().unwrap().to_string_lossy().into_owned();
+
+        // 1. decision trace
+        let ti = latest_trace_index(&run).expect("a trace record exists");
+        let trace = run.records[ti].decision_trace.as_ref().expect("trace");
+        eprintln!(
+            "{id}: trace at record {ti}, {} samples, obs_dim {}",
+            trace.sample_steps.len(),
+            trace.obs_dim
+        );
+
+        // 2. conformance
+        let conf = run.records[ti].conformance.as_ref().expect("conformance");
+        eprintln!(
+            "{id}: {} rules, {} violating steps",
+            conf.rules.len(),
+            conf.violating_steps.len()
+        );
+
+        // 3. episodes + episodes.jsonl
+        let eps = episodes_of(&run).expect("episodes listed");
+        eprintln!(
+            "{id}: {} episodes: {:?}",
+            eps.len(),
+            eps.iter()
+                .map(|e| (e.episode, e.steps, e.termination.as_str()))
+                .collect::<Vec<_>>()
+        );
+
+        // 4. feature names + ontology bind
+        let ckpt = default_checkpoint_dir(&run).expect("checkpoint_dir advertised");
+        let names = feature_names_for_run(&run, &ckpt);
+        eprintln!("{id}: {} feature names, first {:?}", names.len(), names.first());
+        let bound = bind_ontology_for_path("embedded", &names).expect("ontology binds");
+
+        // 5. observation sidecar — what the heatmap attributes
+        let obs = crate::flight::obs::load_obs_episode(&run.dir, eps[0].episode)
+            .expect("obs sidecar loads");
+        eprintln!(
+            "{id}: episode {} has {} obs records, width {}",
+            eps[0].episode,
+            obs.len(),
+            obs[0].values.len()
+        );
+
+        // 6. the heatmap must not be blocked
+        let blocked = heatmap_blocked_reason(Some(&run), &ckpt, Some(eps[0].episode));
+        eprintln!("{id}: heatmap blocked = {blocked:?}");
+        assert!(blocked.is_none(), "heatmap should be runnable: {blocked:?}");
+
+        // 7. episode violations joined from conformance
+        let frames = crate::flight::reader::load_episode(&run.dir, eps[0].episode)
+            .expect("episode frames load");
+        eprintln!("{id}: episode {} has {} frames", eps[0].episode, frames.len());
+        let viol = episode_violations(&run, eps[0].episode, &frames);
+        eprintln!("{id}: {} (step, rule) violations joined", viol.len());
+        assert!(!viol.is_empty(), "violations should join to the episode");
+
+        // 8. decision card frames
+        let paths = crate::flight::wire::split_by_episode(&frames);
+        eprintln!("{id}: {} flight path(s) drawn", paths.len());
+        assert!(!paths.is_empty());
+        let _ = bound;
+    }
+    }
 
 /// Shared builders for tests in sibling modules (`ontology_view`, ...).
 #[cfg(test)]
@@ -2733,7 +2070,278 @@ pub fn concept_trend(
     trends
 }
 
-pub mod export;
-pub mod narrative;
-pub mod ontology_view;
-pub mod provenance;
+
+// ── snapshot construction (worker → UI) ─────────────────────────────────
+
+use crate::state::{
+    ConformanceRuleSnapshot, EpisodeOverviewSnapshot, ExplainSnapshot, HeatmapSnapshot,
+    NotableSnapshot, TreeNodeSnapshot,
+};
+
+impl ExplainTab {
+    /// Build the render snapshot for the Explain tab.
+    ///
+    /// Runs on the worker thread, so the file reads it performs (`list_episodes`,
+    /// `load_episode`, `load_obs_episode`) never reach the UI.
+    pub fn snapshot(&mut self, run: Option<&RunModel>) -> ExplainSnapshot {
+        self.sync(run);
+        let mut snap = ExplainSnapshot::default();
+        snap.active_run = run.map(|r| r.run_id());
+        snap.checkpoint_dir = self.checkpoint_dir.clone();
+        snap.ontology_path = self.ontology_path.clone();
+        snap.ontology_error = self.ontology_error.clone();
+        snap.ontology_bound = self.bound_ontology.as_ref().map(|b| {
+            format!("{} · {} channels", b.version(), b.channel_count())
+        });
+        snap.selected_iteration = self.selected_iteration;
+        snap.selected_episode = self.selected_episode;
+        snap.action_dim = self.action_dim;
+        snap.ig_steps = self.ig_steps;
+        snap.status = self.status.clone();
+        snap.heatmap_error = self.heatmap_error.clone();
+        snap.computing_heatmap = self.computing_heatmap;
+        snap.selected_cell = self.selected_cell;
+        snap.collapsed = self.tree_collapsed.iter().cloned().collect();
+        snap.counterfactual_error = self.counterfactual_error.clone();
+        snap.counterfactual_base = self.counterfactual_base.clone();
+        snap.counterfactual_before = self.counterfactual_before.clone();
+        snap.counterfactual_after = self.counterfactual_result.clone();
+        snap.counterfactual_patches = self
+            .counterfactual_patches
+            .iter()
+            .map(|(i, v)| (*i, f64::from(*v)))
+            .collect();
+
+        let Some(run) = run else {
+            snap.blocked_reason = Some("no run selected".to_string());
+            return snap;
+        };
+
+        snap.trace_records = run
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.decision_trace.is_some())
+            .map(|(i, r)| (i, r.iteration))
+            .collect();
+        snap.feature_names = feature_names_for_run(run, &self.checkpoint_dir);
+        snap.counterfactual_names = self.counterfactual_names();
+        snap.episodes = episodes_of(run)
+            .unwrap_or_default()
+            .iter()
+            .map(|m| crate::state::FlightEpisodeSnapshot {
+                episode: m.episode,
+                steps: m.steps,
+                reward_sum: m.reward_sum,
+                reason: if m.termination.is_empty() {
+                    if m.terminated {
+                        "crash".into()
+                    } else if m.truncated {
+                        "truncated".into()
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    m.termination.clone()
+                },
+            })
+            .collect();
+        snap.blocked_reason = self.blocked_reason(Some(run));
+
+        if let Some(h) = &self.heatmap_data {
+            let max = h
+                .data
+                .iter()
+                .flatten()
+                .fold(0.0f32, |a, &b| a.max(b.abs()))
+                .max(1e-6);
+            snap.heatmap = Some(HeatmapSnapshot {
+                episode: h.episode,
+                ig_steps: h.ig_steps,
+                row_steps: h.row_steps.clone(),
+                action_labels: h.action_labels.clone(),
+                cells: h
+                    .data
+                    .iter()
+                    .map(|row| row.iter().map(|&v| (v / max).clamp(-1.0, 1.0)).collect())
+                    .collect(),
+                full: h.full.clone(),
+            });
+        }
+
+        let episode = self.selected_episode;
+        if let Some(episode) = episode {
+            // Episode overview + violation counts joined to the replay frames.
+            self.ensure_card_frames(run, episode);
+            let frames = self
+                .card_frames
+                .as_ref()
+                .map(|(_, f)| f.as_slice())
+                .unwrap_or(&[]);
+            if !frames.is_empty() {
+                let overview = episode::episode_overview(frames);
+                snap.overview = Some(EpisodeOverviewSnapshot {
+                    steps: overview.steps,
+                    duration_s: overview.duration_s as f32,
+                    outcome: overview.outcome.label().to_string(),
+                    phases: overview.phase_counts,
+                });
+                let violations = episode_violations(run, episode, frames);
+                let mut counts: std::collections::BTreeMap<String, usize> =
+                    std::collections::BTreeMap::new();
+                for (_, rule) in violations {
+                    *counts.entry(rule).or_insert(0) += 1;
+                }
+                snap.violation_counts = counts.into_iter().collect();
+            }
+
+            // Notable decisions + timeline markers.
+            let entries = notable_decisions(
+                run,
+                self.selected_iteration,
+                episode,
+                frames,
+                self.heatmap_data.as_ref(),
+                self.action_dim,
+                self.bound_ontology.as_ref(),
+                NOTABLE_TOP_N,
+            );
+            let markers = charts::timeline_markers(&entries, self.heatmap_data.as_ref());
+            snap.notable = markers
+                .iter()
+                .map(|m| NotableSnapshot {
+                    step: m.step,
+                    lane: m.lane,
+                    label: m.label.clone(),
+                    placeable: m.placeable,
+                    row: m.row,
+                })
+                .collect();
+        }
+
+        // Trace top-k for the focused sample of the selected record.
+        if let Some(record) = self.selected_iteration.and_then(|i| run.records.get(i)) {
+            if let Some(trace) = &record.decision_trace {
+                let names = snap.feature_names.clone();
+                if let Some(sample_idx) = self.focused_sample_index(trace) {
+                    snap.trace_step = trace.sample_steps.get(sample_idx).map(|s| *s as u32);
+                    if let Some(rows) = trace.topk_features.get(sample_idx) {
+                        let bound = self.bound_ontology.as_ref();
+                        snap.concept_lines = bound
+                            .map(|b| {
+                                ontology_view::ranked_concept_lines(
+                                    &ontology_view::sample_tree(&b, &names, rows),
+                                    3,
+                                )
+                            })
+                            .unwrap_or_default();
+                        let mut ranked: Vec<(String, f64)> = rows
+                            .iter()
+                            .map(|(idx, v)| {
+                                let name = names
+                                    .get(*idx)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("f{idx}"));
+                                (name, *v)
+                            })
+                            .collect();
+                        ranked.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap_or(std::cmp::Ordering::Equal));
+                        snap.trace_topk = ranked;
+                    }
+                    snap.policy_stats = card_policy_stats(
+                        Some(trace),
+                        episode.unwrap_or_default(),
+                        snap.trace_step.unwrap_or_default(),
+                        self.action_dim,
+                    );
+                }
+            }
+        }
+
+        // Episode-level concept roll-up for the selected action dimension,
+        // plus the decision tree for the focused cell.
+        if let Some(bound) = &self.bound_ontology {
+            let names = snap.feature_names.clone();
+            snap.concept_trends = concept_trend(run, bound, &names)
+                .into_iter()
+                .map(|t| (t.concept, t.points))
+                .collect();
+            if let (Some((row, dim)), Some(h)) = (self.selected_cell, &self.heatmap_data) {
+                if let Some(tree) = ontology_view::card_tree(h, row, dim, bound) {
+                    let bars = charts::concept_bars(&tree, 40);
+                    snap.channel_bars = bars
+                        .iter()
+                        .map(|b| (b.label.clone(), b.net))
+                        .collect();
+                    let scene = tree_view::layout_tree(
+                        &tree.root,
+                        &self.tree_collapsed,
+                        &tree_view::TreeConstraints::default(),
+                    );
+                    snap.tree_size = (scene.size.x, scene.size.y);
+                    snap.tree_hidden = scene.hidden;
+                    snap.tree_nodes = scene
+                        .nodes
+                        .iter()
+                        .map(|n| TreeNodeSnapshot {
+                            id: n.id.clone(),
+                            label: n.label.clone(),
+                            full_label: n.full_label.clone(),
+                            net: n.net,
+                            magnitude: n.magnitude,
+                            coverage: n.coverage.clone(),
+                            depth: n.depth,
+                            x: n.pos.x,
+                            y: n.pos.y,
+                            w: n.size.x,
+                            h: n.size.y,
+                            is_channel: n.is_channel,
+                        })
+                        .collect();
+                    snap.tree_edges = scene
+                        .edges
+                        .iter()
+                        .map(|e| (e.from.clone(), e.to.clone(), e.width))
+                        .collect();
+                }
+            }
+        } else if let (Some((row, dim)), Some(h)) = (self.selected_cell, &self.heatmap_data) {
+            // No ontology: fall back to the per-channel attributions of the cell.
+            let names = snap.feature_names.clone();
+            if let Some(vec) = h.full.get(row).and_then(|r| r.get(dim)) {
+                let mut bars: Vec<(String, f32)> = vec
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        (
+                            names.get(i).cloned().unwrap_or_else(|| format!("f{i}")),
+                            v,
+                        )
+                    })
+                    .collect();
+                bars.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap_or(std::cmp::Ordering::Equal));
+                snap.channel_bars = bars.into_iter().take(12).collect();
+            }
+        }
+
+        // Conformance rule catalog with violation counts over the run.
+        let mut catalog: std::collections::BTreeMap<String, ConformanceRuleSnapshot> =
+            std::collections::BTreeMap::new();
+        for record in &run.records {
+            let Some(c) = &record.conformance else { continue };
+            for rule in &c.rules {
+                let entry = catalog.entry(rule.id.clone()).or_insert_with(|| ConformanceRuleSnapshot {
+                    id: rule.id.clone(),
+                    severity: rule.severity.clone(),
+                    description: rule.description.clone(),
+                    violations: 0,
+                });
+                if let Some((_, count)) = c.violations_per_rule.iter().find(|(id, _)| id == &rule.id) {
+                    entry.violations += count;
+                }
+            }
+        }
+        snap.conformance_rules = catalog.into_values().collect();
+        snap
+    }
+}

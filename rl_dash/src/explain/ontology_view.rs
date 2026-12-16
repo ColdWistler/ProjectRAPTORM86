@@ -79,6 +79,7 @@ fn channel_map(
 /// `None` when the heatmap is empty, `dim` has no label column, or a row's
 /// channel vector is shorter than the feature-name list (the roll-up would
 /// silently skip channels).
+#[allow(dead_code)]
 pub fn episode_summary(
     heatmap: &super::HeatmapData,
     dim: usize,
