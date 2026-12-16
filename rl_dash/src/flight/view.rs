@@ -1,11 +1,10 @@
-//! Perspective 3D view for a flight path, drawn with egui's painter.
+//! Perspective 3D camera + projection for a flight path.
 //!
-//! No GPU pipeline: every point is projected on the CPU and issued as a line
-//! segment. That is fast enough for the few thousand points a live ring holds
-//! and keeps the dashboard dependency-free.
+//! UI-free: the camera and its projection are pure math (`[f32; 3]` in, screen
+//! fractions out), so the GPUI view in `ui/flight.rs` draws it and the tests
+//! assert the geometry without a renderer.
 
-use crate::flight::wire::{Sample, PHASE_NONE};
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use crate::flight::wire::Sample;
 
 /// Camera around an orbit target, in display space.
 ///
@@ -54,43 +53,70 @@ impl Camera {
         self.distance = (radius / (self.fov_y * 0.5).tan() * 1.35).clamp(80.0, 2_000_000.0);
     }
 
-    /// Project a display-space point into `rect`.
-    ///
-    /// Returns `None` for points at or behind the eye, which a caller must
-    /// skip rather than draw mirrored through the screen centre.
-    fn projector(&self, rect: Rect) -> Projector {
+    /// Orbit: `dx`/`dy` are pixel deltas of a drag.
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.yaw -= dx * 0.008;
+        self.pitch = (self.pitch + dy * 0.008).clamp(-1.5, 1.5);
+    }
+
+    /// Zoom by a multiplicative factor (wheel).
+    pub fn zoom(&mut self, factor: f32) {
+        self.distance = (self.distance * factor).clamp(20.0, 2_000_000.0);
+    }
+
+    /// The eye position for this camera.
+    pub fn eye(&self) -> [f32; 3] {
         let cp = self.pitch.cos();
-        let eye = [
+        [
             self.target[0] + self.distance * cp * self.yaw.sin(),
             self.target[1] + self.distance * self.pitch.sin(),
             self.target[2] + self.distance * cp * self.yaw.cos(),
-        ];
+        ]
+    }
+
+    /// View basis (forward, right, up).
+    pub fn basis(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        let eye = self.eye();
         let forward = normalize(sub(self.target, eye));
         let world_up = [0.0, 1.0, 0.0];
         let right = normalize(cross(forward, world_up));
         let up = cross(right, forward);
+        (forward, right, up)
+    }
+}
+
+/// A projector for one viewport `(width, height)` in pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Projector {
+    pub size: (f32, f32),
+    pub eye: [f32; 3],
+    pub forward: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub focal: f32,
+}
+
+impl Camera {
+    /// Build a projector for a viewport of `size` pixels.
+    pub fn projector(&self, size: (f32, f32)) -> Projector {
+        let (forward, right, up) = self.basis();
         Projector {
-            rect,
-            eye,
+            size,
+            eye: self.eye(),
             forward,
             right,
             up,
-            focal: rect.height() * 0.5 / (self.fov_y * 0.5).tan(),
+            focal: size.1 * 0.5 / (self.fov_y * 0.5).tan(),
         }
     }
 }
 
-struct Projector {
-    rect: Rect,
-    eye: [f32; 3],
-    forward: [f32; 3],
-    right: [f32; 3],
-    up: [f32; 3],
-    focal: f32,
-}
-
 impl Projector {
-    fn project(&self, point: [f32; 3]) -> Option<(Pos2, f32)> {
+    /// Project a display-space point into the viewport.
+    ///
+    /// Returns `None` for points at or behind the eye, which a caller must skip
+    /// rather than draw mirrored through the screen centre.
+    pub fn project(&self, point: [f32; 3]) -> Option<((f32, f32), f32)> {
         let v = sub(point, self.eye);
         let depth = dot(v, self.forward);
         if depth <= 1.0 {
@@ -98,116 +124,16 @@ impl Projector {
         }
         let x = dot(v, self.right) / depth * self.focal;
         let y = dot(v, self.up) / depth * self.focal;
-        Some((self.rect.center() + Vec2::new(x, -y), depth))
+        Some((
+            (self.size.0 * 0.5 + x, self.size.1 * 0.5 - y),
+            depth,
+        ))
     }
 }
 
-/// Text and status for the HUD.
-pub struct FlightMeta {
-    pub run: String,
-    pub source: String,
-    /// Short status line (frames skipped, "waiting", a schema error, …).
-    pub note: String,
-    /// A layout/read error. Drawn prominently and suppresses the scene.
-    pub error: Option<String>,
-}
-
-/// Viewport state that survives between frames.
-pub struct ViewState {
-    pub camera: Camera,
-    /// Fit the next non-empty data set, then stop (so user orbit sticks).
-    pub auto_fit: bool,
-    /// Keep the orbit target on the newest sample.
-    pub follow: bool,
-    pub show_grid: bool,
-}
-
-impl Default for ViewState {
-    fn default() -> Self {
-        Self {
-            camera: Camera::default(),
-            auto_fit: true,
-            follow: true,
-            show_grid: true,
-        }
-    }
-}
-
-impl ViewState {
-    /// Draw the flight path and HUD into the remaining space.
-    pub fn draw(
-        &mut self,
-        ui: &mut egui::Ui,
-        paths: &[&[Sample]],
-        latest: Option<&Sample>,
-        meta: &FlightMeta,
-    ) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, egui::CornerRadius::ZERO, Color32::from_rgb(8, 12, 20));
-
-        if let Some(error) = &meta.error {
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                error,
-                FontId::monospace(14.0),
-                Color32::from_rgb(255, 120, 120),
-            );
-            return;
-        }
-
-        self.handle_input(ui, &response);
-        if self.follow {
-            if let Some(sample) = latest {
-                self.camera.target = display_point(sample);
-            }
-        }
-        if self.auto_fit {
-            if let Some((min, max)) = bounds(paths, latest) {
-                self.camera.fit(min, max);
-                self.auto_fit = false;
-            }
-        }
-
-        let projector = self.camera.projector(rect);
-        if self.show_grid {
-            draw_grid(&painter, &projector, &self.camera);
-        }
-
-        let (min_alt, max_alt) = altitude_range(paths);
-        for path in paths {
-            draw_segment(&painter, &projector, path, min_alt, max_alt);
-        }
-        if let Some(sample) = latest {
-            draw_markers(&painter, &projector, sample);
-            draw_aircraft(&painter, &projector, sample);
-        }
-
-        draw_hud(&painter, rect, latest, meta);
-    }
-
-    fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response) {
-        if response.dragged() {
-            let delta = response.drag_delta();
-            self.camera.yaw -= delta.x * 0.008;
-            self.camera.pitch = (self.camera.pitch + delta.y * 0.008).clamp(-1.5, 1.5);
-            self.auto_fit = false;
-        }
-        if response.double_clicked() {
-            self.auto_fit = true;
-        }
-        if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                self.camera.distance =
-                    (self.camera.distance * (-scroll * 0.0015).exp()).clamp(20.0, 2_000_000.0);
-            }
-        }
-    }
-}
-
-fn display_point(sample: &Sample) -> [f32; 3] {
+/// Display-space coordinates of a sample: `[east, altitude, north]`.
+#[allow(dead_code)]
+pub fn display_point(sample: &Sample) -> [f32; 3] {
     [
         sample.east as f32,
         sample.altitude as f32,
@@ -240,7 +166,9 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn bounds(paths: &[&[Sample]], latest: Option<&Sample>) -> Option<([f32; 3], [f32; 3])> {
+/// Bounds of every path sample plus the latest one.
+#[allow(dead_code)]
+pub fn bounds(paths: &[&[Sample]], latest: Option<&Sample>) -> Option<([f32; 3], [f32; 3])> {
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     let mut any = false;
@@ -255,7 +183,9 @@ fn bounds(paths: &[&[Sample]], latest: Option<&Sample>) -> Option<([f32; 3], [f3
     any.then_some((min, max))
 }
 
-fn altitude_range(paths: &[&[Sample]]) -> (f32, f32) {
+/// Altitude range of a set of paths, for the colour ramp.
+#[allow(dead_code)]
+pub fn altitude_range(paths: &[&[Sample]]) -> (f32, f32) {
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
     for sample in paths.iter().flat_map(|p| p.iter()) {
@@ -270,200 +200,39 @@ fn altitude_range(paths: &[&[Sample]]) -> (f32, f32) {
     }
 }
 
-fn draw_segment(
-    painter: &egui::Painter,
-    projector: &Projector,
-    path: &[Sample],
-    min_alt: f32,
-    max_alt: f32,
-) {
-    for pair in path.windows(2) {
-        let (Some((a, _)), Some((b, _))) = (
-            projector.project(display_point(&pair[0])),
-            projector.project(display_point(&pair[1])),
-        ) else {
-            continue;
-        };
-        let color = sample_color(&pair[1], min_alt, max_alt);
-        painter.line_segment([a, b], Stroke::new(1.6, color));
-        // Mark the last frame of an episode: the crash site or the step-budget
-        // cut-off. Without it a reset looks like a teleport.
-        if pair[1].is_episode_end() {
-            painter.circle_filled(b, 3.0, Color32::from_rgb(255, 90, 90));
-        }
-    }
-}
-
-fn sample_color(sample: &Sample, min_alt: f32, max_alt: f32) -> Color32 {
-    if sample.phase != PHASE_NONE {
-        return match sample.phase {
-            0 => Color32::from_rgb(80, 190, 255),
-            1 => Color32::from_rgb(255, 190, 70),
-            2 => Color32::from_rgb(110, 230, 130),
-            _ => Color32::from_rgb(240, 240, 240),
+/// Path colour for a sample: mission phase wins, else an altitude ramp.
+///
+/// Generic over the fields it needs (rather than a whole `Sample`) so the GPUI
+/// view — which receives decoded values, not records — can use it too.
+/// Returned as `[r, g, b]` so the renderer stays backend-agnostic.
+pub fn sample_color(altitude: f64, phase: u32, min_alt: f32, max_alt: f32) -> [u8; 3] {
+    if phase != crate::flight::wire::PHASE_NONE {
+        return match phase {
+            0 => [80, 190, 255],
+            1 => [255, 190, 70],
+            2 => [110, 230, 130],
+            _ => [240, 240, 240],
         };
     }
     let span = (max_alt - min_alt).max(1.0);
-    let t = ((sample.altitude as f32 - min_alt) / span).clamp(0.0, 1.0);
-    lerp_color(
-        Color32::from_rgb(40, 160, 200),
-        Color32::from_rgb(255, 145, 60),
-        t,
-    )
+    let t = ((altitude as f32 - min_alt) / span).clamp(0.0, 1.0);
+    [
+        lerp_channel(40, 255, t),
+        lerp_channel(160, 145, t),
+        lerp_channel(200, 60, t),
+    ]
 }
 
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t) as u8;
-    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
-}
-
-fn draw_grid(painter: &egui::Painter, projector: &Projector, camera: &Camera) {
-    let extent = (camera.distance * 1.2).clamp(1_000.0, 40_000.0);
-    let cell = extent / 8.0;
-    let cx = (camera.target[0] / cell).round() * cell;
-    let cz = (camera.target[2] / cell).round() * cell;
-    let stroke = Stroke::new(1.0, Color32::from_rgb(30, 42, 58));
-    for i in -8..=8 {
-        let offset = i as f32 * cell;
-        for (a, b) in [
-            (
-                [cx + offset, 0.0, cz - extent],
-                [cx + offset, 0.0, cz + extent],
-            ),
-            (
-                [cx - extent, 0.0, cz + offset],
-                [cx + extent, 0.0, cz + offset],
-            ),
-        ] {
-            if let (Some((pa, _)), Some((pb, _))) = (projector.project(a), projector.project(b)) {
-                painter.line_segment([pa, pb], stroke);
-            }
-        }
-    }
-}
-
-fn draw_markers(painter: &egui::Painter, projector: &Projector, sample: &Sample) {
-    if !sample.has_mission() {
-        return;
-    }
-    let aircraft = display_point(sample);
-    let home = [sample.home_east as f32, 0.0, sample.home_north as f32];
-    let target = [
-        sample.target_east as f32,
-        sample.target_altitude as f32,
-        sample.target_north as f32,
-    ];
-
-    if let (Some((from, _)), Some((to, _))) = (projector.project(aircraft), projector.project(home))
-    {
-        painter.line_segment([from, to], Stroke::new(1.0, Color32::from_rgb(70, 120, 90)));
-    }
-    if let (Some((from, _)), Some((to, _))) =
-        (projector.project(aircraft), projector.project(target))
-    {
-        painter.line_segment(
-            [from, to],
-            Stroke::new(1.0, Color32::from_rgb(120, 100, 60)),
-        );
-    }
-
-    if let Some((p, _)) = projector.project(home) {
-        painter.circle_stroke(p, 5.0, Stroke::new(1.5, Color32::from_rgb(90, 220, 120)));
-        painter.text(
-            p + Vec2::new(8.0, -4.0),
-            Align2::LEFT_BOTTOM,
-            "HOME",
-            FontId::monospace(9.0),
-            Color32::from_rgb(90, 220, 120),
-        );
-    }
-    if let Some((p, _)) = projector.project(target) {
-        let diamond = vec![
-            p + Vec2::new(0.0, -6.0),
-            p + Vec2::new(6.0, 0.0),
-            p + Vec2::new(0.0, 6.0),
-            p + Vec2::new(-6.0, 0.0),
-        ];
-        painter.add(egui::Shape::convex_polygon(
-            diamond,
-            Color32::from_rgb(255, 190, 70),
-            Stroke::new(1.0, Color32::from_rgb(255, 220, 140)),
-        ));
-        painter.text(
-            p + Vec2::new(8.0, -4.0),
-            Align2::LEFT_BOTTOM,
-            "PICKUP",
-            FontId::monospace(9.0),
-            Color32::from_rgb(255, 190, 70),
-        );
-    }
-}
-
-fn draw_aircraft(painter: &egui::Painter, projector: &Projector, sample: &Sample) {
-    let Some((p, _)) = projector.project(display_point(sample)) else {
-        return;
-    };
-    // NED yaw: 0 points north, positive toward east.
-    let heading = [sample.yaw.sin() as f32, 0.0, sample.yaw.cos() as f32];
-    let nose = [
-        display_point(sample)[0] + heading[0] * 80.0,
-        display_point(sample)[1],
-        display_point(sample)[2] + heading[2] * 80.0,
-    ];
-    if let Some((q, _)) = projector.project(nose) {
-        painter.line_segment([p, q], Stroke::new(2.0, Color32::WHITE));
-    }
-    painter.circle_filled(p, 3.5, Color32::WHITE);
-    painter.circle_stroke(p, 7.0, Stroke::new(1.0, Color32::from_rgb(180, 220, 255)));
-}
-
-fn draw_hud(painter: &egui::Painter, rect: Rect, latest: Option<&Sample>, meta: &FlightMeta) {
-    let mut text = format!("{}\n{}", meta.run, meta.source);
-    if let Some(sample) = latest {
-        text.push_str(&format!(
-            "\nspeed {:>5.0} m/s\nALT {:>6.0} m  AGL {:>5.0} m\nG {:>+5.1}",
-            sample.airspeed, sample.altitude, sample.agl, sample.g_load
-        ));
-        if sample.phase != PHASE_NONE {
-            let phase = match sample.phase {
-                0 => "OUTBOUND",
-                1 => "CAPTURE",
-                2 => "RETURN",
-                _ => "DONE",
-            };
-            text.push_str(&format!("\nphase {phase}"));
-            if sample.captured() {
-                text.push_str(" • captured");
-            }
-        }
-    } else {
-        text.push_str("\nwaiting for frames…");
-    }
-    painter.text(
-        rect.left_top() + Vec2::new(12.0, 10.0),
-        Align2::LEFT_TOP,
-        text,
-        FontId::monospace(12.0),
-        Color32::from_rgb(210, 225, 240),
-    );
-    if !meta.note.is_empty() {
-        painter.text(
-            rect.left_bottom() + Vec2::new(12.0, -10.0),
-            Align2::LEFT_BOTTOM,
-            &meta.note,
-            FontId::monospace(10.0),
-            Color32::from_rgb(150, 165, 180),
-        );
-    }
+fn lerp_channel(a: u8, b: u8, t: f32) -> u8 {
+    (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flight::wire::Sample;
 
-    fn rect() -> Rect {
-        Rect::from_min_size(Pos2::ZERO, Vec2::new(1_000.0, 800.0))
+    fn size() -> (f32, f32) {
+        (1_000.0, 800.0)
     }
 
     fn front_camera() -> Camera {
@@ -477,20 +246,22 @@ mod tests {
     }
 
     #[test]
-    fn a_point_in_front_projects_inside_the_rect() {
+    fn a_point_in_front_projects_inside_the_viewport() {
         let camera = front_camera();
-        let projector = camera.projector(rect());
-        let (p, depth) = projector.project([100.0, 100.0, 0.0]).unwrap();
-        assert!(rect().contains(p), "{p:?} is outside {:?}", rect());
+        let projector = camera.projector(size());
+        let ((x, y), depth) = projector.project([100.0, 100.0, 0.0]).unwrap();
+        assert!(x >= 0.0 && x <= 1_000.0, "{x}");
+        assert!(y >= 0.0 && y <= 800.0, "{y}");
         assert!(depth > 0.0);
-        let (centre, _) = projector.project([0.0, 0.0, 0.0]).unwrap();
-        assert!((centre - rect().center()).length() < 0.5);
+        let ((cx, cy), _) = projector.project([0.0, 0.0, 0.0]).unwrap();
+        assert!((cx - 500.0).abs() < 0.5, "{cx}");
+        assert!((cy - 400.0).abs() < 0.5, "{cy}");
     }
 
     #[test]
     fn a_point_behind_the_eye_does_not_project() {
         let camera = front_camera();
-        let projector = camera.projector(rect());
+        let projector = camera.projector(size());
         assert!(projector.project([0.0, 0.0, 2_000.0]).is_none());
         assert!(projector.project([0.0, 0.0, 1_000.0]).is_none());
     }
@@ -530,7 +301,26 @@ mod tests {
     fn mission_phase_changes_the_path_colour() {
         let mut sample = Sample::test_frame(0, 0);
         sample.phase = 2;
-        let color = sample_color(&sample, 0.0, 1_000.0);
-        assert_eq!(color, Color32::from_rgb(110, 230, 130));
+        assert_eq!(
+            sample_color(sample.altitude, sample.phase, 0.0, 1_000.0),
+            [110, 230, 130]
+        );
+    }
+
+    #[test]
+    fn altitude_ramp_clamps_outside_the_range() {
+        assert_eq!(sample_color(5_000.0, u32::MAX, 0.0, 1_000.0), [255, 145, 60]);
+        assert_eq!(sample_color(-500.0, u32::MAX, 0.0, 1_000.0), [40, 160, 200]);
+    }
+
+    #[test]
+    fn orbit_and_zoom_stay_in_range() {
+        let mut camera = Camera::default();
+        camera.orbit(300.0, 300.0);
+        assert!(camera.pitch <= 1.5 && camera.pitch >= -1.5);
+        camera.zoom(1e6);
+        assert!(camera.distance <= 2_000_000.0);
+        camera.zoom(1e-9);
+        assert!(camera.distance >= 20.0);
     }
 }

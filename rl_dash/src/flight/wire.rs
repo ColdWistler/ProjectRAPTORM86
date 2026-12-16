@@ -87,8 +87,10 @@ pub const FIELD_NAMES: [&str; FIELD_COUNT] = [
 /// [`Sample::phase`] value for runs without a mission.
 pub const PHASE_NONE: u32 = u32::MAX;
 /// [`Sample::mission_flags`] bit: the run has mission geometry.
+#[allow(dead_code)]
 pub const MISSION_FLAG_HAS_MISSION: u32 = 1 << 0;
 /// [`Sample::mission_flags`] bit: the pickup has been captured.
+#[allow(dead_code)]
 pub const MISSION_FLAG_CAPTURED: u32 = 1 << 1;
 
 /// The subset of a frame the 3D view needs.
@@ -122,17 +124,21 @@ pub struct Sample {
 }
 
 impl Sample {
+    #[allow(dead_code)]
     /// `true` when this sample ends its episode.
+    #[allow(dead_code)]
     pub fn is_episode_end(&self) -> bool {
         self.flags != 0
     }
 
     /// `true` when the run carries mission geometry.
+    #[allow(dead_code)]
     pub fn has_mission(&self) -> bool {
         self.mission_flags & MISSION_FLAG_HAS_MISSION != 0
     }
 
     /// The pickup was captured at or before this sample.
+    #[allow(dead_code)]
     pub fn captured(&self) -> bool {
         self.mission_flags & MISSION_FLAG_CAPTURED != 0
     }

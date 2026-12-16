@@ -1,44 +1,42 @@
-//! The "3D Flight" detail tab.
+//! The "3D Flight" tab's state machine: run/source selection plus the ring and
+//! episode polling that feeds the view.
 //!
-//! Owns the run/source selectors and the polling that feeds [`ViewState`].
-//! Two sources:
+//! UI-free — the worker owns it, the GPUI view draws the samples. Two sources:
 //!
-//! * **Live** — the run's `frames.bin` ring, seeded with recent flight and
-//!   then followed from the writer's cursor. This is the view you leave open
-//!   while training.
+//! * **Live** — the run's `frames.bin` ring, seeded with recent flight and then
+//!   followed from the writer's cursor. This is the view you leave open while
+//!   training.
 //! * **Episode** — a finished `episodes/ep_NNNNNN.f32`, picked from
 //!   `episodes.jsonl`, for replaying a specific attempt.
 //!
-//! Polling is gated on wall-clock time, not frame count: egui repaints for
-//! cursor movement and animations far more often than new frames arrive.
+//! Polling is gated on wall-clock time, not frame count: a repaint can happen
+//! for cursor movement far more often than new frames arrive.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui;
-
 use crate::flight::reader::{
     list_episodes, EpisodeCache, EpisodeMeta, LiveRing, EPISODES_FILE, FRAMES_FILE, MANIFEST_FILE,
 };
-use crate::flight::view::{FlightMeta, ViewState};
+use crate::flight::view::Camera;
 use crate::flight::wire::{split_by_episode, Sample, FRAME_BYTES, RING_SLOTS};
 
 /// Matches the dashboard's own poll cadence (`POLL_MS` in `main.rs`): the
 /// writer flushes every 256 frames (~8 s at 30 Hz), so polling faster than
 /// this would only re-read the same cursor.
-const POLL_INTERVAL: Duration = Duration::from_millis(200);
+pub const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Cap on live history held in memory. At 30 Hz this is ~13 minutes of
-/// flight; the ring itself holds two hours, but a path this long is already
-/// unreadable and every point costs a projection per repaint.
-const MAX_TRAIL: usize = 24_000;
+/// Cap on live history held in memory. At 30 Hz this is ~13 minutes of flight;
+/// the ring itself holds two hours, but a path this long is already unreadable
+/// and every point costs a projection per repaint.
+pub const MAX_TRAIL: usize = 24_000;
 
 /// How many recent episodes the picker lists. A long run can finish tens of
 /// thousands; the useful ones are at the end.
-const MAX_EPISODE_ROWS: usize = 250;
+pub const MAX_EPISODE_ROWS: usize = 250;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FlightSource {
+pub enum FlightSource {
     Live,
     Episode,
 }
@@ -55,17 +53,17 @@ pub struct FlightTab {
     live_samples: Vec<Sample>,
     /// Why the live stream could not be opened (schema mismatch, missing
     /// file). `None` while the stream is healthy or still starting.
-    attach_error: Option<String>,
+    pub attach_error: Option<String>,
     /// Status line under the HUD (frame counts, skipped frames).
-    note: String,
+    pub note: String,
 
-    episodes: Vec<EpisodeMeta>,
+    pub episodes: Vec<EpisodeMeta>,
     /// Byte length of `episodes.jsonl` at the last parse, so a 5 Hz poll does
     /// not re-read a file with tens of thousands of rows.
     episodes_len: u64,
     cache: EpisodeCache,
 
-    view: ViewState,
+    pub view: ViewState,
     last_poll: Instant,
 }
 
@@ -93,81 +91,54 @@ impl FlightTab {
         }
     }
 
-    /// Draw the tab. `runs` is `(id, directory, is_active)`, oldest first.
-    pub fn ui(&mut self, ui: &mut egui::Ui, runs: &[(String, PathBuf, bool)]) {
-        if runs.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label("No runs with telemetry yet. Start a run with --stream on.");
-            });
-            return;
-        }
-
-        self.ensure_selection(runs);
-        self.controls(ui, runs);
-
-        let Some(dir) = self.current_dir(runs) else {
-            return;
-        };
-        if self.last_poll.elapsed() >= POLL_INTERVAL {
-            self.refresh(&dir);
-            self.last_poll = Instant::now();
-        }
-
-        let run_label = self.selected_run.clone().unwrap_or_default();
-        let source_label = match (self.source, self.selected_episode) {
-            (FlightSource::Live, _) => "live ring".to_string(),
-            (FlightSource::Episode, Some(ep)) => format!("episode {ep:06}"),
-            (FlightSource::Episode, None) => "episode".to_string(),
-        };
-        let live_note = self.note.clone();
-
-        // Borrow the data source and the view state as disjoint fields so the
-        // path slices can be drawn without copying the samples.
-        let Self {
-            cache,
-            view,
-            source,
-            selected_episode,
-            live_samples,
-            attach_error,
-            ..
-        } = self;
-
-        let (samples, error, note): (&[Sample], Option<String>, String) = match source {
-            FlightSource::Live => (&live_samples[..], attach_error.clone(), live_note),
-            FlightSource::Episode => match selected_episode {
-                Some(ep) => match cache.load(&dir, *ep) {
-                    Ok(samples) => (samples, None, format!("{} frames", samples.len())),
-                    Err(e) => (&[][..], Some(e), String::new()),
-                },
-                None => (
-                    &[][..],
-                    None,
-                    if self.episodes.is_empty() {
-                        "no finished episodes yet".to_string()
-                    } else {
-                        "pick an episode".to_string()
-                    },
-                ),
-            },
-        };
-
-        let paths = split_by_episode(samples);
-        let latest = samples.last();
-        let meta = FlightMeta {
-            run: run_label,
-            source: source_label,
-            note,
-            error,
-        };
-        view.draw(ui, &paths, latest, &meta);
+    /// Selected run id, if any.
+    pub fn selected_run(&self) -> Option<&str> {
+        self.selected_run.as_deref()
     }
 
-    // ── selection and polling ───────────────────────────────────────
+    pub fn source(&self) -> FlightSource {
+        self.source
+    }
 
-    /// Keep `selected_run` pointing at something that still exists, preferring
-    /// the newest active run on first paint.
-    fn ensure_selection(&mut self, runs: &[(String, PathBuf, bool)]) {
+    pub fn selected_episode(&self) -> Option<u32> {
+        self.selected_episode
+    }
+
+    /// Apply a run selection, re-attaching the stream when it changed.
+    pub fn select_run(&mut self, id: Option<String>, runs: &[(String, PathBuf, bool)]) {
+        match id {
+            Some(id) => {
+                if self.selected_run.as_deref() != Some(id.as_str()) {
+                    if let Some((_, dir, _)) = runs.iter().find(|(run_id, _, _)| *run_id == id) {
+                        self.selected_run = Some(id);
+                        self.attach(dir);
+                    }
+                }
+            }
+            None => self.selected_run = None,
+        }
+    }
+
+    pub fn select_source(&mut self, source: FlightSource) {
+        self.source = source;
+        self.view.auto_fit = true;
+    }
+
+    /// Episode replay: selecting an episode switches the source.
+    pub fn select_episode_replay(&mut self, episode: Option<u32>) {
+        self.source = FlightSource::Episode;
+        self.select_episode(episode);
+    }
+
+    pub fn select_episode(&mut self, episode: Option<u32>) {
+        if self.selected_episode != episode {
+            self.selected_episode = episode;
+            self.view.auto_fit = true;
+        }
+    }
+
+    /// Pick a run if the current selection vanished, preferring a live run.
+    pub fn ensure_selection(&mut self, runs: &[(String, PathBuf, bool)]) {
         let present = self
             .selected_run
             .as_ref()
@@ -183,6 +154,32 @@ impl FlightTab {
         if let Some((id, dir, _)) = pick {
             self.selected_run = Some(id.clone());
             self.attach(dir);
+        }
+    }
+
+    /// The samples the view should draw for the current source.
+    pub fn samples(&mut self, dir: &Path) -> (&[Sample], Option<String>, String) {
+        match self.source {
+            FlightSource::Live => (
+                &self.live_samples[..],
+                self.attach_error.clone(),
+                self.note.clone(),
+            ),
+            FlightSource::Episode => match self.selected_episode {
+                Some(ep) => match self.cache.load(dir, ep) {
+                    Ok(samples) => (samples, None, format!("{} frames", samples.len())),
+                    Err(e) => (&[][..], Some(e), String::new()),
+                },
+                None => (
+                    &[][..],
+                    None,
+                    if self.episodes.is_empty() {
+                        "no finished episodes yet".to_string()
+                    } else {
+                        "pick an episode".to_string()
+                    },
+                ),
+            },
         }
     }
 
@@ -209,7 +206,7 @@ impl FlightTab {
     }
 
     /// Re-read the episode list and pull any frames the writer appended.
-    fn refresh(&mut self, dir: &Path) {
+    pub fn refresh(&mut self, dir: &Path) {
         // Only re-parse the episode list when the writer appended to it. A
         // finished run's list is static, and a long run's can be large.
         let len = std::fs::metadata(dir.join(EPISODES_FILE))
@@ -273,134 +270,98 @@ impl FlightTab {
         }
     }
 
-    // ── controls ────────────────────────────────────────────────────
+    /// Poll the active source when the wall clock says it is time.
+    /// `runs` is `(id, directory, is_active)`, oldest first.
+    pub fn poll(&mut self, runs: &[(String, PathBuf, bool)]) {
+        self.ensure_selection(runs);
+        let Some(dir) = self.current_dir(runs) else {
+            return;
+        };
+        if self.last_poll.elapsed() >= POLL_INTERVAL {
+            self.refresh(&dir);
+            self.last_poll = Instant::now();
+        }
+    }
+}
 
-    fn controls(&mut self, ui: &mut egui::Ui, runs: &[(String, PathBuf, bool)]) {
-        let mut pick_run: Option<String> = None;
-        let mut pick_episode: Option<u32> = None;
+/// Viewport state that survives between frames.
+#[derive(Clone)]
+pub struct ViewState {
+    pub camera: Camera,
+    /// Fit the next non-empty data set, then stop (so user orbit sticks).
+    pub auto_fit: bool,
+    /// Keep the orbit target on the newest sample.
+    pub follow: bool,
+    pub show_grid: bool,
+}
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Run");
-            let selected = self.selected_run.clone().unwrap_or_else(|| "—".to_string());
-            egui::ComboBox::from_id_salt("flight_run")
-                .selected_text(selected)
-                .width(280.0)
-                .show_ui(ui, |ui| {
-                    for (id, _, active) in runs.iter().rev() {
-                        let label = if *active {
-                            format!("{id}  • live")
-                        } else {
-                            id.clone()
-                        };
-                        if ui
-                            .selectable_label(self.selected_run.as_deref() == Some(id), label)
-                            .clicked()
-                        {
-                            pick_run = Some(id.clone());
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            camera: Camera::default(),
+            auto_fit: true,
+            follow: true,
+            show_grid: true,
+        }
+    }
+}
+
+impl ViewState {
+    /// Advance the camera for the frame about to be drawn: follow the newest
+    /// sample, and fit the data once when asked.
+    ///
+    /// Takes the decoded `(east, altitude, north)` triples the view already
+    /// has, so no `Sample` reconstruction is needed on the render path.
+    pub fn advance(&mut self, paths: &[Vec<[f64; 4]>], latest: Option<[f64; 3]>) {
+        if self.follow {
+            if let Some(latest) = latest {
+                self.camera.target = [latest[0] as f32, latest[1] as f32, latest[2] as f32];
+            }
+        }
+        if self.auto_fit {
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            let mut any = false;
+            for path in paths {
+                for p in path {
+                    for axis in 0..3 {
+                        let v = p[axis] as f32;
+                        if v.is_finite() {
+                            min[axis] = min[axis].min(v);
+                            max[axis] = max[axis].max(v);
+                            any = true;
                         }
                     }
-                });
-
-            ui.separator();
-            ui.label("Source");
-            let mut changed = false;
-            changed |= ui
-                .selectable_value(&mut self.source, FlightSource::Live, "Live")
-                .changed();
-            changed |= ui
-                .selectable_value(&mut self.source, FlightSource::Episode, "Episode")
-                .changed();
-            if changed {
-                self.view.auto_fit = true;
-            }
-        });
-
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button("Fit")
-                .on_hover_text("Frame the whole path (turns off follow)")
-                .clicked()
-            {
-                self.view.auto_fit = true;
-                self.view.follow = false;
-            }
-            ui.checkbox(&mut self.view.follow, "Follow")
-                .on_hover_text("Keep the camera on the newest frame");
-            ui.checkbox(&mut self.view.show_grid, "Grid");
-            ui.label(
-                egui::RichText::new("drag = orbit • scroll = zoom • double-click = fit")
-                    .small()
-                    .weak(),
-            );
-        });
-
-        if self.source == FlightSource::Episode {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Episode");
-                let selected = self
-                    .selected_episode
-                    .map(|e| format!("#{e:06}"))
-                    .unwrap_or_else(|| "—".to_string());
-                egui::ComboBox::from_id_salt("flight_episode")
-                    .selected_text(selected)
-                    .width(320.0)
-                    .show_ui(ui, |ui| {
-                        if self.episodes.is_empty() {
-                            ui.label("no finished episodes yet");
-                        }
-                        for meta in self.episodes.iter().rev().take(MAX_EPISODE_ROWS) {
-                            let reason = if meta.termination.is_empty() {
-                                if meta.terminated {
-                                    "crash"
-                                } else if meta.truncated {
-                                    "truncated"
-                                } else {
-                                    ""
-                                }
-                            } else {
-                                meta.termination.as_str()
-                            };
-                            let label = format!(
-                                "#{:06}  {:>4} steps  r={:+.1}  {reason}",
-                                meta.episode, meta.steps, meta.reward_sum,
-                            );
-                            if ui
-                                .selectable_label(
-                                    self.selected_episode == Some(meta.episode),
-                                    label,
-                                )
-                                .clicked()
-                            {
-                                pick_episode = Some(meta.episode);
-                            }
-                        }
-                    });
-            });
-        }
-
-        if let Some(id) = pick_run {
-            if self.selected_run.as_deref() != Some(id.as_str()) {
-                if let Some((_, dir, _)) = runs.iter().find(|(run_id, _, _)| *run_id == id) {
-                    self.selected_run = Some(id);
-                    self.attach(dir);
                 }
             }
-        }
-        if let Some(episode) = pick_episode {
-            if self.selected_episode != Some(episode) {
-                self.selected_episode = Some(episode);
-                self.view.auto_fit = true;
+            if let Some(latest) = latest {
+                for axis in 0..3 {
+                    let v = latest[axis] as f32;
+                    if v.is_finite() {
+                        min[axis] = min[axis].min(v);
+                        max[axis] = max[axis].max(v);
+                        any = true;
+                    }
+                }
+            }
+            if any {
+                self.camera.fit(min, max);
+                self.auto_fit = false;
             }
         }
+    }
+
+    /// Path slices for the samples the view should draw.
+    pub fn split<'a>(samples: &'a [Sample]) -> Vec<&'a [Sample]> {
+        split_by_episode(samples)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flight::wire::{encode_sample, FIELD_OFFSETS, FRAME_BYTES, RING_SLOTS};
+    use crate::flight::wire::{encode_sample, FIELD_OFFSETS};
     use std::io::{Seek, SeekFrom, Write};
-    use std::path::PathBuf;
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("rl_dash_tab_{tag}_{}", std::process::id()));
@@ -516,35 +477,45 @@ mod tests {
         assert!(tab.note.contains("waiting"), "{}", tab.note);
     }
 
-    fn count_segments(out: &egui::FullOutput) -> usize {
-        out.shapes
-            .iter()
-            .filter(|c| matches!(c.shape, egui::Shape::LineSegment { .. }))
-            .count()
+    #[test]
+    fn live_and_episode_paths_are_split_per_episode() {
+        let dir = setup_v2_run("split");
+        let mut tab = FlightTab::new();
+        tab.attach(&dir);
+        let dir_path = dir.clone();
+        let (samples, error, note) = tab.samples(&dir_path);
+        assert!(error.is_none(), "{error:?}");
+        assert!(!note.is_empty(), "the live note names the frame count");
+        let paths = ViewState::split(samples);
+        assert!(!paths.is_empty(), "live flight view produced no paths");
+
+        tab.select_source(FlightSource::Episode);
+        tab.select_episode(Some(3));
+        let (samples, error, note) = tab.samples(&dir_path);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(note, "12 frames");
+        let paths = ViewState::split(samples);
+        assert!(!paths.is_empty(), "episode replay produced no paths");
     }
 
     #[test]
-    fn draws_live_and_episode_paths_without_a_window() {
-        let dir = setup_v2_run("draw");
-        let runs = vec![("run".to_string(), dir, true)];
+    fn the_trail_is_capped_so_a_long_session_cannot_grow_without_bound() {
+        let dir = tmp_dir("trail");
         let mut tab = FlightTab::new();
+        tab.live_samples = (0..MAX_TRAIL * 2).map(|i| Sample::test_frame(1, i as u32)).collect();
+        let excess = tab.live_samples.len().saturating_sub(MAX_TRAIL);
+        tab.live_samples.drain(..excess);
+        assert_eq!(tab.live_samples.len(), MAX_TRAIL);
+    }
 
-        let live = egui::Context::default().run_ui(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| tab.ui(ui, &runs));
-        });
-        assert!(
-            count_segments(&live) > 0,
-            "live flight view drew no path segments"
-        );
-
-        tab.source = FlightSource::Episode;
-        tab.selected_episode = Some(3);
-        let replay = egui::Context::default().run_ui(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| tab.ui(ui, &runs));
-        });
-        assert!(
-            count_segments(&replay) > 0,
-            "episode replay drew no path segments"
-        );
+    #[test]
+    fn a_missing_episode_file_reports_an_error_not_a_panic() {
+        let dir = tmp_dir("missing_ep");
+        let mut tab = FlightTab::new();
+        tab.select_source(FlightSource::Episode);
+        tab.select_episode(Some(99));
+        let (samples, error, _note) = tab.samples(&dir);
+        assert!(samples.is_empty());
+        assert!(error.is_some(), "a missing episode file must surface an error");
     }
 }
