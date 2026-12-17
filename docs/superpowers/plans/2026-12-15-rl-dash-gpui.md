@@ -40,16 +40,16 @@
 - Consumes: existing CLI args (`--runs <dir>`, `--metric <key>`).
 - Produces: `fn main()` launches a GPUI `Application` window titled `"RL Agent — Native Dashboard"` (or equivalent) on Linux; `cargo run -p rl_dash -- --runs ./runs` opens a window. GPUI version is pinned explicitly in `rl_dash/Cargo.toml`.
 
-- [ ] **Step 1: Record baseline and create a compile checkpoint**
+- [x] **Step 1: Record baseline and create a compile checkpoint**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash --lib -- --list 2>&1 | tail -10`
 Expected: existing tests list (or current compile state noted). Record failures only as baseline; do not fix unrelated dirty-area issues.
 
-- [ ] **Step 2: Replace eframe/egui deps with pinned gpui**
+- [x] **Step 2: Replace eframe/egui deps with pinned gpui**
 
 Edit `rl_dash/Cargo.toml`: remove `eframe` and `egui_plot`; add `gpui = "=0.2.2"` (exact pin). If 0.2.2 fails to compile on this Linux/toolchain in Step 4, change to a pinned git dependency `gpui = { git = "https://github.com/zed-industries/gpui", rev = "<verified-rev>", package = "gpui" }` and record the rev in a comment in `Cargo.toml`. Keep other deps unchanged.
 
-- [ ] **Step 3: Write a minimal GPUI bootstrap in `rl_dash/src/main.rs`**
+- [x] **Step 3: Write a minimal GPUI bootstrap in `rl_dash/src/main.rs`**
 
 Implement:
 ```rust
@@ -61,12 +61,12 @@ fn main() {
 ```
 Root view can be a placeholder `struct RootView;` implementing `gpui::Render` that draws "rl_dash loading..." and stores `(runs_root, metric)`. Use only GPUI APIs that compile with the pinned version.
 
-- [ ] **Step 4: Build**
+- [x] **Step 4: Build**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo check -p rl_dash 2>&1 | tail -40`
 Expected: compiles (or only errors from old egui modules still referenced). If egui modules block compile, temporarily narrow `main.rs` module graph to `mod model; mod flight;` (UI-free) plus new `mod ui;` and comment out old egui-only modules with a `// TODO(port):` marker; do not delete logic files.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add rl_dash/Cargo.toml rl_dash/src/main.rs
@@ -91,7 +91,7 @@ pub fn spawn_worker(runs_root: PathBuf, metric: usize) -> (std::sync::mpsc::Send
 (Names may be adjusted to existing types, but command-in/snapshot-out and worker-owned state are required.)
 - Consumes: `RunModel`, `METRICS`, flight/explain data types.
 
-- [ ] **Step 1: Write failing unit tests for pure snapshot decisions**
+- [x] **Step 1: Write failing unit tests for pure snapshot decisions**
 
 Add to `rl_dash/src/state.rs` (`#[cfg(test)]`):
 ```rust
@@ -101,25 +101,25 @@ fn command_toggle_run_flips_visibility() { /* apply ToggleRun to state, assert v
 fn snapshot_carries_last_poll_age() { /* build snapshot with known instant, assert ms age field */ }
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash state:: -v 2>&1 | tail -20`
 Expected: FAIL (module/functions missing).
 
-- [ ] **Step 3: Implement state types and pure reducers**
+- [x] **Step 3: Implement state types and pure reducers**
 
 Implement `UiCommand`, `DashboardSnapshot`, `RunSnapshot` (id, manifest fields needed, records summary/series cache inputs, status, active), `SystemSnapshot`, `FlightSnapshot`, `ExplainSnapshot`, and `fn apply_command(state: &mut WorkerState, cmd: UiCommand)` for state-only commands (toggles/filters/sort/selection). No file IO in reducers.
 
-- [ ] **Step 4: Implement worker loop**
+- [x] **Step 4: Implement worker loop**
 
 In `worker.rs`, spawn a thread that owns `WorkerState` (includes `BTreeMap<String, RunModel>`, sysinfo, flight/explain state). Loop: drain commands non-blocking; every `POLL_MS` run discovery/tail poll/sysinfo/flight poll equivalent to old `poll_all()`; emit snapshot after changes or on poll tick. Use `mpsc::channel` for commands and snapshots.
 
-- [ ] **Step 5: Run tests**
+- [x] **Step 5: Run tests**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash state:: -v 2>&1 | tail -20`
 Expected: PASS.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add rl_dash/src/state.rs rl_dash/src/worker.rs rl_dash/src/main.rs rl_dash/src/model.rs
@@ -137,7 +137,7 @@ git commit -m "feat(rl_dash): add worker-owned snapshot state boundary"
 - Consumes: `spawn_worker` -> `(Sender<UiCommand>, Receiver<DashboardSnapshot>)`.
 - Produces: GPUI root view that renders left/control panel (runs root, rescan, follow-live, run list with visibility, sort/filter/group controls, metric selector, view/detail tabs) and a main content placeholder. User actions send `UiCommand`s; a periodic UI timer drains latest snapshot and calls `cx.notify()`.
 
-- [ ] **Step 1: Write a pure helper test for run-label/sort mapping used by UI**
+- [x] **Step 1: Write a pure helper test for run-label/sort mapping used by UI**
 
 Add in `rl_dash/src/state.rs` or `rl_dash/src/ui/mod.rs` tests:
 ```rust
@@ -145,21 +145,21 @@ Add in `rl_dash/src/state.rs` or `rl_dash/src/ui/mod.rs` tests:
 fn visible_runs_respects_filter_and_hide_flags() { /* use existing model/run snapshot fields */ }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash visible_runs_respects -v 2>&1 | tail -20`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement root view**
+- [x] **Step 3: Implement root view**
 
 `RootView` holds command sender, snapshot receiver, latest `DashboardSnapshot`, and UI-local ephemeral state only when unavoidable. Render with GPUI `div()` layout: left panel (scroll) + right panel. Wire controls to `UiCommand` values. Drain snapshots on a timer (`cx.spawn`/executor loop) and notify.
 
-- [ ] **Step 4: Build and smoke run**
+- [x] **Step 4: Build and smoke run**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo check -p rl_dash 2>&1 | tail -30`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add rl_dash/src/ui rl_dash/src/main.rs
@@ -177,7 +177,7 @@ git commit -m "feat(rl_dash): add gpui root layout and controls"
 - Consumes: `RunSnapshot` series data, `METRICS`, `smooth`, `best_so_far`, `log10_pts`, `lower_is_better`, `value_color`, palette constants.
 - Produces: chart renderer functions/components for line charts (multi-run), reward/policy/trend cards, eval dots, checkpoint/eval vertical guides, best-so-far dashed line, seed mean±std band, hover crosshair + value readout tooltip, legend/labels, responsive resize.
 
-- [ ] **Step 1: Write failing tests for chart geometry/scale helpers**
+- [x] **Step 1: Write failing tests for chart geometry/scale helpers**
 
 ```rust
 #[test]
@@ -186,25 +186,25 @@ fn chart_scale_maps_y_range() { assert_eq!(map_y(0.0, 0.0, 10.0, 100.0), 100.0);
 fn hover_index_picks_nearest_point() { /* nearest x within radius */ }
 ```
 
-- [ ] **Step 2: Run tests (expect fail)**
+- [x] **Step 2: Run tests (expect fail)**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash charts:: -v 2>&1 | tail -20`
 
-- [ ] **Step 3: Implement chart core**
+- [x] **Step 3: Implement chart core**
 
 In `ui/charts.rs`: define `ChartFrame { bounds, x_range, y_range, log_y }`, point projection, polyline path builder, marker/guide drawing, band polygon, and hover hit-test. Use GPUI canvas/path primitives available in pinned version; if unavailable, use element painting APIs (`paint_quad`, `Path`, etc.) from that version. Keep all math pure where possible.
 
-- [ ] **Step 4: Wire charts into main/detail views**
+- [x] **Step 4: Wire charts into main/detail views**
 
 Render main metric chart panel and trend cards with existing semantics (smoothing window, x-mode iteration/env-steps/wall-clock, log-y, best-so-far, show evals/checkpoints, seed bands). No file IO.
 
-- [ ] **Step 5: Run tests + check**
+- [x] **Step 5: Run tests + check**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash charts:: -v 2>&1 | tail -20`
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo check -p rl_dash 2>&1 | tail -20`
 Expected: PASS / compiles.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add rl_dash/src/ui/charts.rs rl_dash/src/ui/root.rs rl_dash/src/model.rs
@@ -221,24 +221,24 @@ git commit -m "feat(rl_dash): port metric charts to gpui"
 - Consumes: snapshot run metrics/summaries and existing pure helpers (`fmt`, `fmt_duration`, `friendly_run_*`, `short_run_label`, value/alert rules).
 - Produces: parity for `DashCard` content: RewardBars, LatestValues, Leaderboard, Headline KPI, Alerts, Health, Snapshot/heatmap-style summary cards as present in current `panels_charts.rs`.
 
-- [ ] **Step 1: Port pure card-selection logic tests**
+- [x] **Step 1: Port pure card-selection logic tests**
 
 Move/adapt existing tests that compute alert/band/summary behavior (from old egui modules) into pure tests in `state.rs`/`model.rs` as needed.
 
-- [ ] **Step 2: Run tests (expect fail after module moves)**
+- [x] **Step 2: Run tests (expect fail after module moves)**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash -v 2>&1 | tail -30`
 
-- [ ] **Step 3: Implement card views**
+- [x] **Step 3: Implement card views**
 
 Render cards using GPUI layout primitives (flex/rows/cols/scroll). Preserve semantics and formatting. Keep alert severity/rules identical.
 
-- [ ] **Step 4: Run tests + check**
+- [x] **Step 4: Run tests + check**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash -v 2>&1 | tail -30`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add rl_dash/src/ui rl_dash/src/model.rs rl_dash/src/state.rs
@@ -256,26 +256,26 @@ git commit -m "feat(rl_dash): port dashboard summary and alert cards"
 - Consumes: `SystemSnapshot { cpu_histories, mem_history, swap_history, disk_history, net_rx_history, net_tx_history, per_core_latest, total/used mem, disk info, processes }`.
 - Produces: system panel parity (CPU per-core bars + history plot, RAM/swap, disk, network rx/tx, process list) rendered from snapshot; worker samples sysinfo on poll cadence.
 
-- [ ] **Step 1: Write failing test for system snapshot downsampling/bounds**
+- [x] **Step 1: Write failing test for system snapshot downsampling/bounds**
 
 ```rust
 #[test]
 fn system_history_is_capped() { /* push > HISTORY_LEN, assert capped */ }
 ```
 
-- [ ] **Step 2: Run test (expect fail)**
+- [x] **Step 2: Run test (expect fail)**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash system_history_is_capped -v 2>&1 | tail -20`
 
-- [ ] **Step 3: Implement worker sys sampling + snapshot fields**
+- [x] **Step 3: Implement worker sys sampling + snapshot fields**
 
 Move sysinfo refresh into worker (`poll_system` equivalent). No sysinfo calls in UI.
 
-- [ ] **Step 4: Implement system view**
+- [x] **Step 4: Implement system view**
 
 Render using chart helpers and progress/bar rows in GPUI.
 
-- [ ] **Step 5: Run tests/check/commit**
+- [x] **Step 5: Run tests/check/commit**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash -v 2>&1 | tail -20`
 ```bash
@@ -295,25 +295,25 @@ git commit -m "feat(rl_dash): port system monitor to gpui worker snapshots"
 - Consumes: `FlightSnapshot { runs, selected_run, source, episodes, selected_episode, samples/paths, latest, note, error, camera, follow, auto_fit }`.
 - Produces: flight tab parity: run selector, live/episode source, live ring follow, episode list/replay, camera orbit/zoom/fit/follow, HUD/status/errors, capped trail (`MAX_TRAIL`).
 
-- [ ] **Step 1: Run existing flight tests (must stay green)**
+- [x] **Step 1: Run existing flight tests (must stay green)**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash flight:: -v 2>&1 | tail -30`
 Expected: PASS.
 
-- [ ] **Step 2: Move flight polling/loading to worker**
+- [x] **Step 2: Move flight polling/loading to worker**
 
 Worker owns `LiveRing`/episode cache/list logic; UI sends select/poll commands or worker polls active selection on cadence. Ensure no `poll`/file read in UI render.
 
-- [ ] **Step 3: Reimplement flight drawing in GPUI**
+- [x] **Step 3: Reimplement flight drawing in GPUI**
 
 Extract projection math from `view.rs` into pure helpers (`project`, `display_point`, bounds). Render lines/markers/HUD via GPUI path/text primitives. Handle mouse drag/wheel for orbit/zoom and double-click fit.
 
-- [ ] **Step 4: Run flight tests + check**
+- [x] **Step 4: Run flight tests + check**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash flight:: -v 2>&1 | tail -30`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add rl_dash/src/flight rl_dash/src/ui/flight.rs rl_dash/src/worker.rs rl_dash/src/state.rs
@@ -332,26 +332,26 @@ git commit -m "feat(rl_dash): port flight tab to gpui"
 - Consumes: explain state (checkpoint dir, selected iteration/episode, heatmap data/result/error, counterfactual patches/result, ontology binding, trace rows, conformance).
 - Produces: explain tab parity for all listed capabilities: iteration/episode selection, checkpoint dir, decision trace/timeline/details, heatmap compute+view, counterfactuals, conformance, ontology/tree, export actions, status/errors. Heavy compute/export runs in worker/background thread; UI only dispatches commands and renders snapshot.
 
-- [ ] **Step 1: Preserve/port existing explain pure tests**
+- [x] **Step 1: Preserve/port existing explain pure tests**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash explain:: -v 2>&1 | tail -40`
 Expected: existing pure tests still pass (or fail only on removed egui imports). Fix by isolating pure logic from rendering.
 
-- [ ] **Step 2: Move explain UI state transitions behind commands**
+- [x] **Step 2: Move explain UI state transitions behind commands**
 
 Add commands for selection changes, compute heatmap, run counterfactual, export. Worker updates explain snapshot/status.
 
-- [ ] **Step 3: Implement GPUI explain views**
+- [x] **Step 3: Implement GPUI explain views**
 
 Render controls, timeline, heatmap grid, decision tree/ontology, counterfactual panel, conformance summary, export buttons/status. Reuse pure helpers from `explain/charts.rs` and `explain/tree_view.rs`.
 
-- [ ] **Step 4: Run explain tests + full crate tests**
+- [x] **Step 4: Run explain tests + full crate tests**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash explain:: -v 2>&1 | tail -30`
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash -v 2>&1 | tail -30`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add rl_dash/src/explain.rs rl_dash/src/explain rl_dash/src/ui/explain.rs rl_dash/src/worker.rs rl_dash/src/state.rs
@@ -369,27 +369,27 @@ git commit -m "feat(rl_dash): port explain tab to gpui"
 **Interfaces:**
 - Produces: no `eframe`/`egui_plot` dependency in `rl_dash/Cargo.toml`; `rg "eframe|egui_plot" rl_dash/Cargo.toml` returns nothing.
 
-- [ ] **Step 1: Prove no egui UI dependency remains**
+- [x] **Step 1: Prove no egui UI dependency remains**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && rg -n "eframe|egui_plot" rl_dash/Cargo.toml rl_dash/src || true`
 Expected: no matches (or only a historical comment removed).
 
-- [ ] **Step 2: Run full tests**
+- [x] **Step 2: Run full tests**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo test -p rl_dash -v 2>&1 | tail -40`
 Expected: PASS.
 
-- [ ] **Step 3: Build release**
+- [x] **Step 3: Build release**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo build -p rl_dash --release 2>&1 | tail -20`
 Expected: builds.
 
-- [ ] **Step 4: Manual smoke (document result)**
+- [x] **Step 4: Manual smoke (document result)**
 
 Run: `cd /home/soggygenus/Documents/GitHub/ProjectRAPTORM86 && cargo run -p rl_dash -- --runs ./runs`
 Expected: GPUI window opens; runs list loads; selecting metric updates chart; system/flight/explain tabs render; no UI freeze during polling.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add rl_dash/Cargo.toml rl_dash/src README.md Cargo.lock
