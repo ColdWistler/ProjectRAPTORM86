@@ -101,12 +101,19 @@ flowchart LR
 
 ## Visual Preview
 
-| Flight Simulator | Wind Tunnel | Main Menu (RL Tab) |
-|:---:|:---:|:---:|
-| <img src="docs/assets/flight-sim-preview.svg" alt="Flight Simulator" width="300" /> | <img src="docs/assets/wind-tunnel-preview.svg" alt="Wind Tunnel" width="300" /> | <img src="docs/assets/main-menu-rl.svg" alt="RL Tab" width="300" /> |
-| Chase camera, HUD, terrain, procedural sky | Smoke field driven by actual CL, orbit camera | Live metrics chart, algorithm selector, hyper-params |
+Screenshots from the Flight Lab front-end — launch it with `godot --path godot`.
 
-> **Tip:** Run `godot --path godot` and press `1` for Flight Sim, `2` for Wind Tunnel. The RL tab launches training with live charting.
+| Main Menu | Flight Simulator |
+|:---:|:---:|
+| <img src="docs/assets/screenshots/main-menu.png" alt="RAPTOR M86 Flight Lab main menu" width="420" /> | <img src="docs/assets/screenshots/flight-sim.png" alt="Flight simulator — chase camera, terrain, avionics stack" width="420" /> |
+| Lab home — pick a mode, an aircraft, and its conditions | Chase camera over generated terrain with the full avionics readout |
+
+| RL Trainer | Terrain Generator |
+|:---:|:---:|
+| <img src="docs/assets/screenshots/rl-tab.png" alt="RL Trainer tab — algorithm, backend, hyper-parameters" width="420" /> | <img src="docs/assets/screenshots/terrain.png" alt="Terrain Generator — procedural landmass preview and wind controls" width="420" /> |
+| Algorithm, backend, and hyper-parameters — training launches as a subprocess | Shape the procedural landmass and set the steady wind before launch |
+
+> **Tip:** `1` Flight Sim · `2` Wind Tunnel · `3` Aircraft · `4` Terrain · `5` RL · `6` About — or click a card. Esc returns to the menu from any mode.
 
 ---
 
