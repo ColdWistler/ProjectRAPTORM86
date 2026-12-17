@@ -46,6 +46,9 @@ pub fn spawn_worker(
         let mut runs: BTreeMap<String, RunModel> = BTreeMap::new();
         let mut last_update: BTreeMap<String, Instant> = BTreeMap::new();
         let mut polls_since_rescan: u8 = RESCAN_EVERY_POLLS;
+        // Set by ClearData: auto-discovery stays off until an explicit Rescan,
+        // so "Data cleared. Click Rescan to reload runs from disk." is honest.
+        let mut cleared = false;
         let mut sys = System::new_all();
         let mut disks = Disks::new_with_refreshed_list();
         let mut networks = Networks::new_with_refreshed_list();
@@ -59,15 +62,23 @@ pub fn spawn_worker(
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
                     UiCommand::Quit => return,
-                    UiCommand::Rescan => { polls_since_rescan = RESCAN_EVERY_POLLS; dirty = true; }
+                    UiCommand::Rescan => {
+                        polls_since_rescan = RESCAN_EVERY_POLLS;
+                        cleared = false;
+                        dirty = true;
+                    }
                     UiCommand::ClearData(id) => {
                         runs.clear();
                         state.visible.clear();
                         state.visible.retain(|k, _| k == &id);
-                        if let Some(v) = state.visible.get_mut(&id) { *v = true; }
+                        if let Some(v) = state.visible.get_mut(&id) {
+                            *v = true;
+                        }
                         last_update.clear();
                         state.active_group = None;
-                        state.banner = Some("Data cleared. Click Rescan to reload runs from disk.".into());
+                        cleared = true;
+                        state.banner =
+                            Some("Data cleared. Click Rescan to reload runs from disk.".into());
                         dirty = true;
                     }
                     UiCommand::FlightSelectRun(id) => {
@@ -153,7 +164,7 @@ pub fn spawn_worker(
                 }
             }
 
-            if polls_since_rescan >= RESCAN_EVERY_POLLS || runs.is_empty() {
+            if !cleared && (polls_since_rescan >= RESCAN_EVERY_POLLS || runs.is_empty()) {
                 rescan(&mut state, &mut runs, &mut last_update);
                 polls_since_rescan = 0;
                 dirty = true;
@@ -630,4 +641,174 @@ fn flight_snapshot(
         snap.note = "waiting for the stream to start…".to_string();
     }
     snap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::XMode as UiXMode;
+
+    fn write_run(dir: &std::path::Path, id: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("run.json"),
+            serde_json::json!({
+                "run_id": id,
+                "status": "running",
+                "algo": "ppo",
+                "backend": "burn::WgpuDevice",
+                "command_line": ["rl_agent", "--name", "smoke", "--mission", "capture"],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut lines = String::new();
+        for i in 0..6 {
+            lines.push_str(&format!(
+                "{{\"iteration\":{i},\"elapsed_s\":{},\"mean_reward_per_step\":{},\"checkpoint\":{}}}\n",
+                i as f64,
+                i as f64 * 0.5,
+                i == 5
+            ));
+        }
+        // A torn final line: the worker must ignore it, not crash.
+        lines.push_str("{\"iteration\":6,\"elapsed_s");
+        std::fs::write(dir.join("metrics.jsonl"), lines).unwrap();
+    }
+
+    #[test]
+    fn the_worker_publishes_a_snapshot_of_a_live_run() {
+        let root = std::env::temp_dir().join(format!("rl_dash_worker_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("20261216_090000_1_ppo_seed7_smoke");
+        write_run(&dir, "smoke");
+
+        let (cmds, snaps) = spawn_worker(root.clone(), 0);
+        let mut snap = None;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(s) = snaps.try_recv() {
+                if !s.runs.is_empty() {
+                    snap = Some(s);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let snap = snap.expect("the worker published no snapshot");
+
+        let run = snap
+            .runs
+            .iter()
+            .find(|r| r.id.contains("ppo_seed7_smoke"))
+            .expect("the discovered run is in the snapshot");
+        assert_eq!(run.status, "running");
+        assert!(run.is_live);
+        assert_eq!(run.iters, 6, "the torn final line is not counted");
+        assert_eq!(run.series.len(), 6, "every complete record has a point");
+        assert!(run.model_name.contains("smoke"), "{}", run.model_name);
+        assert_eq!(run.mission, "smoke", "the default grouping is by model name");
+        assert!(run.checkpoint_xs.is_empty(), "guides are opt-in");
+        assert_eq!(snap.selected_metric, 0);
+        assert_eq!(snap.x_mode, UiXMode::Iteration);
+        assert!(snap.banner.is_none(), "a discovered run clears the banner");
+
+        // Every command channel works: the state-only ones change the snapshot.
+        cmds.send(UiCommand::ToggleRun(run.id.clone())).unwrap();
+        cmds.send(UiCommand::SetMetric(1)).unwrap();
+        cmds.send(UiCommand::SetXMode(UiXMode::EnvSteps)).unwrap();
+        let mut applied = false;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(s) = snaps.try_recv() {
+                if s.selected_metric == 1 && s.x_mode == UiXMode::EnvSteps {
+                    assert_eq!(s.visible.get(&run.id), Some(&false), "the run is unchecked");
+                    applied = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(applied, "the worker applied the commands and republished");
+
+        // Marker overlays are worker state too: toggling them fills the
+        // snapshot's guide lists.
+        cmds.send(UiCommand::ToggleCheckpoints).unwrap();
+        cmds.send(UiCommand::ToggleEvals).unwrap();
+        let start = Instant::now();
+        let mut guides = false;
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(s) = snaps.try_recv() {
+                if s.show_checkpoints {
+                    let run = s.runs.iter().find(|r| r.id.contains("ppo_seed7"));
+                    assert_eq!(run.map(|r| r.checkpoint_xs.len()), Some(1));
+                    guides = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(guides, "the checkpoint guides appear once enabled");
+
+        // Grouping by mission switches the group key to the manifest's value.
+        cmds.send(UiCommand::SetGroupMode(crate::state::GroupMode::Mission))
+            .unwrap();
+        let start = Instant::now();
+        let mut grouped = false;
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(s) = snaps.try_recv() {
+                if s.group_mode == crate::state::GroupMode::Mission {
+                    let run = s.runs.iter().find(|r| r.id.contains("ppo_seed7"));
+                    assert_eq!(run.map(|r| r.mission.as_str()), Some("capture"));
+                    grouped = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(grouped, "grouping by mission uses the manifest's --mission value");
+
+        cmds.send(UiCommand::Rescan).unwrap();
+        cmds.send(UiCommand::ClearData(String::new())).unwrap();
+        let mut cleared = false;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(s) = snaps.try_recv() {
+                if s.runs.is_empty() && s.banner.is_some() {
+                    cleared = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cleared, "ClearData drops the runs and shows the banner");
+        cmds.send(UiCommand::Quit).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_empty_runs_root_raises_the_banner_and_never_panics() {
+        let root = std::env::temp_dir().join(format!("rl_dash_empty_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let (cmds, snaps) = spawn_worker(root.clone(), 0);
+        let start = Instant::now();
+        let mut snap = None;
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Ok(s) = snaps.try_recv() {
+                snap = Some(s);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let snap = snap.expect("the worker published a snapshot");
+        assert!(snap.runs.is_empty());
+        assert!(snap.banner.is_some(), "an empty runs root is explained");
+        assert!(snap.system.cpu_per_core.len() > 0, "sysinfo sampled on the worker");
+        assert!(snap.flight.runs.is_empty());
+        assert!(snap.explain.blocked_reason.is_some(), "no run → a reason, not a panic");
+        cmds.send(UiCommand::Quit).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
