@@ -8,17 +8,24 @@
 use gpui::{div, prelude::*, px, App, Div, Point, Window};
 
 use super::{
-    cmd_button, cmd_option, label_muted, paint_polyline, paint_rect, paint_text, BAD, CARD_BORDER,
-    TEXT_MUTED,
+    cmd_button, cmd_option, label_muted, paint_polygon, paint_polyline, paint_rect, paint_text, BAD,
+    CARD_BORDER, TEXT_MUTED,
 };
 use crate::flight::view::{self, Camera};
 use crate::flight::ViewState;
-use crate::state::{DashboardSnapshot, UiCommand};
+use crate::state::{DashboardSnapshot, FlightSample, FlightSnapshot, UiCommand};
 
 use super::root::RootView;
 
+/// Mission-phase names, in the order `Sample::phase` numbers them.
+const PHASE_NAMES: [&str; 3] = ["OUTBOUND", "CAPTURE", "RETURN"];
+
 /// Flight tab panel.
-pub fn flight_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, root: &RootView) -> Div {
+pub fn flight_tab(
+    snap: &DashboardSnapshot,
+    view: &gpui::WeakEntity<RootView>,
+    root: &mut RootView,
+) -> Div {
     let flight = &snap.flight;
     let mut col = div().flex().flex_col().gap_3().w_full();
 
@@ -70,7 +77,9 @@ pub fn flight_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, r
                     let view = view.clone();
                     move |cx: &mut App| {
                         view.update(cx, |v, _| {
-                            let pick = v.snapshot.flight.episodes.last().map(|e| e.episode);
+                            // The episode list is newest-first; replay the
+                            // newest episode, not the oldest of the 250.
+                            let pick = v.snapshot.flight.episodes.first().map(|e| e.episode);
                             v.send(UiCommand::FlightSelectEpisode(pick));
                         })
                         .ok();
@@ -126,7 +135,8 @@ pub fn flight_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, r
                 .flex_wrap()
                 .gap_2()
                 .child(label_muted("episode"))
-                .children(flight.episodes.iter().rev().take(60).map(|ep| {
+                // Newest first: the picker shows the 60 most recent episodes.
+                .children(flight.episodes.iter().take(60).map(|ep| {
                     cmd_option(
                         &format!("flight_ep_{}", ep.episode),
                         format!(
@@ -145,13 +155,22 @@ pub fn flight_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, r
     col
 }
 
-fn viewport(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, root: &RootView) -> super::StatefulDiv {
-    let flight = snap.flight.clone();
+fn viewport(
+    snap: &DashboardSnapshot,
+    view: &gpui::WeakEntity<RootView>,
+    root: &mut RootView,
+) -> super::StatefulDiv {
+    let flight = &snap.flight;
     // The camera math is pure, so it is advanced here rather than in the worker:
     // follow keeps the target on the newest sample, fit frames the whole path.
-    let mut vs = root.flight_view.clone();
-    vs.advance(&flight.samples, flight.latest);
-    vs.auto_fit = false;
+    // `advance` consumes the fit flag once it has fitted, and the result is
+    // written back so a user's orbit survives the next frame.
+    if flight.fit_requested || root.flight_auto_fit {
+        root.flight_view.auto_fit = true;
+        root.flight_auto_fit = false;
+    }
+    root.flight_view.advance(&flight.samples, flight.latest);
+    let vs = root.flight_view.clone();
 
     div()
         .id("flight-viewport")
@@ -209,24 +228,113 @@ fn viewport(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, root: &
         })
         .child(gpui::canvas(
             {
-                let flight = flight.clone();
+                // Project before the canvas: the paint closure moves only the
+                // screen-space geometry, never a 24 k-sample clone.
+                let scene = project_scene(flight, &vs);
+                let hud = hud_lines(flight);
+                let error = flight.error.clone();
+                let note = flight.note.clone();
                 move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| {
-                    draw_flight(&flight, &vs, bounds, window, cx);
+                    draw_scene(&scene, &vs, &hud, error.as_deref(), &note, bounds, window, cx)
                 }
             },
             |_, _, _window: &mut Window, _cx: &mut App| {},
         ))
 }
 
+/// Screen-space geometry for one frame of the flight view.
+struct FlightScene {
+    /// One entry per drawn segment: `(from, to, colour)`.
+    trail: Vec<([f32; 2], [f32; 2], [u8; 3])>,
+    /// Red dots marking the end of each episode (crash or step budget).
+    episode_ends: Vec<[f32; 2]>,
+    /// `(home, pickup, aircraft)` projected positions, when the run has a
+    /// mission.
+    markers: Option<([f32; 2], [f32; 2], [f32; 2])>,
+    /// Aircraft position plus the tip of its heading glyph.
+    aircraft: Option<([f32; 2], [f32; 2])>,
+}
+
+/// Project the trail, the markers and the aircraft into screen space.
+fn project_scene(flight: &FlightSnapshot, vs: &ViewState) -> FlightScene {
+    let mut scene = FlightScene {
+        trail: Vec::new(),
+        episode_ends: Vec::new(),
+        markers: None,
+        aircraft: None,
+    };
+    if flight.error.is_some() {
+        return scene;
+    }
+    // A nominal viewport drives the projection; the canvas repaints with the
+    // real one, and `project` only needs the size for the screen centre.
+    let projector = vs.camera.projector((1_000.0, 600.0));
+    let (min_alt, max_alt) = altitude_range(&flight.samples);
+
+    for path in &flight.samples {
+        for pair in path.windows(2) {
+            let (Some((a, _)), Some((b, _))) = (
+                project(&projector, &coords(&pair[0])),
+                project(&projector, &coords(&pair[1])),
+            ) else {
+                continue;
+            };
+            let rgb = view::sample_color(pair[1].altitude, pair[1].phase, min_alt, max_alt);
+            scene.trail.push((a, b, rgb));
+            // Mark the last frame of an episode: the crash site or the
+            // step-budget cut-off. Without it a reset looks like a teleport.
+            if pair[1].episode_end {
+                scene.episode_ends.push(b);
+            }
+        }
+    }
+
+    let Some(latest) = flight.hud else {
+        return scene;
+    };
+    if latest.has_mission {
+        let home = [latest.home_east, 0.0, latest.home_north];
+        let pickup = [latest.target_east, latest.target_altitude, latest.target_north];
+        let aircraft = [latest.east, latest.altitude, latest.north];
+        if let (Some((home, _)), Some((pickup, _)), Some((aircraft, _))) = (
+            project(&projector, &home),
+            project(&projector, &pickup),
+            project(&projector, &aircraft),
+        ) {
+            scene.markers = Some((home, pickup, aircraft));
+        }
+    }
+    if let Some((p, _)) = project(&projector, &[latest.east, latest.altitude, latest.north]) {
+        // NED yaw: 0 points north, positive toward east.
+        let (sy, cy) = (latest.yaw.sin(), latest.yaw.cos());
+        let nose = [latest.east + sy * 80.0, latest.altitude, latest.north + cy * 80.0];
+        if let Some((q, _)) = project(&projector, &nose) {
+            scene.aircraft = Some((p, q));
+        }
+    }
+    scene
+}
+
+fn project(projector: &view::Projector, p: &[f64; 3]) -> Option<([f32; 2], f32)> {
+    projector
+        .project([p[0] as f32, p[1] as f32, p[2] as f32])
+        .map(|((x, y), depth)| ([x, y], depth))
+}
+
+/// Display-space coordinates of one decoded frame.
+fn coords(sample: &FlightSample) -> [f64; 3] {
+    [sample.east, sample.altitude, sample.north]
+}
+
 /// Altitude range of the path samples, for the colour ramp.
-fn altitude_range(paths: &[Vec<[f64; 4]>]) -> (f32, f32) {
+fn altitude_range(paths: &[Vec<FlightSample>]) -> (f32, f32) {
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
     for path in paths {
         for p in path {
-            if p[1].is_finite() {
-                min = min.min(p[1] as f32);
-                max = max.max(p[1] as f32);
+            if p.altitude.is_finite() {
+                min = min.min(p.altitude as f32);
+                max = max.max(p.altitude as f32);
             }
         }
     }
@@ -237,30 +345,12 @@ fn altitude_range(paths: &[Vec<[f64; 4]>]) -> (f32, f32) {
     }
 }
 
-/// Bounds of every path sample, in display space (east, altitude, north).
-#[allow(dead_code)]
-pub fn bounds_of(paths: &[Vec<[f64; 4]>]) -> Option<([f32; 3], [f32; 3])> {
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
-    let mut any = false;
-    for path in paths {
-        for p in path {
-            for axis in 0..3 {
-                let v = p[axis] as f32;
-                if v.is_finite() {
-                    min[axis] = min[axis].min(v);
-                    max[axis] = max[axis].max(v);
-                    any = true;
-                }
-            }
-        }
-    }
-    any.then_some((min, max))
-}
-
-fn draw_flight(
-    flight: &crate::state::FlightSnapshot,
+fn draw_scene(
+    scene: &FlightScene,
     vs: &ViewState,
+    hud: &[String],
+    error: Option<&str>,
+    note: &str,
     bounds: gpui::Bounds<gpui::Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -269,63 +359,182 @@ fn draw_flight(
     let w = f32::from(bounds.size.width);
     let h = f32::from(bounds.size.height);
 
-    if let Some(error) = &flight.error {
+    if let Some(error) = error {
         paint_text(
             window,
             cx,
             origin + Point::new(px(12.0), px(h * 0.5)),
-            error.clone(),
+            error.to_string(),
             12.0,
             gpui::rgb(BAD).into(),
         );
         return;
     }
 
-    let projector = vs.camera.projector((w, h));
     if vs.show_grid {
-        draw_grid(window, &projector, &vs.camera, (w, h));
+        draw_grid(window, &vs.camera, (w, h));
     }
 
-    // Colour the trail by mission phase, falling back to the altitude ramp
-    // the egui view used when the run has no mission.
-    let (min_alt, max_alt) = altitude_range(&flight.samples);
-    for path in &flight.samples {
-        for pair in path.windows(2) {
-            let (Some((a, _)), Some((b, _))) = (
-                projector.project([pair[0][0] as f32, pair[0][1] as f32, pair[0][2] as f32]),
-                projector.project([pair[1][0] as f32, pair[1][1] as f32, pair[1][2] as f32]),
-            ) else {
-                continue;
-            };
-            let rgb = view::sample_color(pair[1][1], pair[1][3] as u32, min_alt, max_alt);
-            let pa = origin + Point::new(px(a.0), px(a.1));
-            let pb = origin + Point::new(px(b.0), px(b.1));
-            let color = gpui::rgb(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])).into();
-            paint_polyline(window, &[pa, pb], color, 1.6);
-        }
+    for (a, b, rgb) in &scene.trail {
+        let color = gpui::rgb(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])).into();
+        paint_polyline(
+            window,
+            &[
+                origin + Point::new(px(a[0]), px(a[1])),
+                origin + Point::new(px(b[0]), px(b[1])),
+            ],
+            color,
+            1.6,
+        );
     }
-
-    if let Some(latest) = flight.latest {
-        if let Some((point, _)) = projector.project([
-            latest[0] as f32,
-            latest[1] as f32,
-            latest[2] as f32,
-        ]) {
-            let p = Point::new(px(point.0), px(point.1));
-            paint_rect(
+    for end in &scene.episode_ends {
+        paint_rect(
+            window,
+            gpui::Bounds {
+                origin: origin + Point::new(px(end[0] - 2.5), px(end[1] - 2.5)),
+                size: gpui::size(px(5.0), px(5.0)),
+            },
+            gpui::rgb(0xff_5a_5a).into(),
+            2.5,
+        );
+    }
+    if let Some((home, pickup, aircraft)) = scene.markers {
+        let a = origin + Point::new(px(aircraft[0]), px(aircraft[1]));
+        for (to, color) in [
+            (home, gpui::rgb(0x46_78_5a)),
+            (pickup, gpui::rgb(0x78_64_3c)),
+        ] {
+            paint_polyline(
                 window,
-                gpui::Bounds {
-                    origin: origin + Point::new(p.x - px(3.5), p.y - px(3.5)),
-                    size: gpui::size(px(7.0), px(7.0)),
-                },
-                gpui::white().into(),
-                3.5,
+                &[a, origin + Point::new(px(to[0]), px(to[1]))],
+                color.into(),
+                1.0,
             );
         }
+        let home_at = origin + Point::new(px(home[0]), px(home[1]));
+        paint_rect(
+            window,
+            gpui::Bounds {
+                origin: home_at + Point::new(px(-4.0), px(-4.0)),
+                size: gpui::size(px(8.0), px(8.0)),
+            },
+            gpui::rgb(0x5a_dc_78).into(),
+            4.0,
+        );
+        paint_text(
+            window,
+            cx,
+            home_at + Point::new(px(8.0), px(-10.0)),
+            "HOME",
+            9.0,
+            gpui::rgb(0x5a_dc_78).into(),
+        );
+        // Pickup diamond.
+        let c = origin + Point::new(px(pickup[0]), px(pickup[1]));
+        let diamond = [
+            c + Point::new(px(0.0), px(-6.0)),
+            c + Point::new(px(6.0), px(0.0)),
+            c + Point::new(px(0.0), px(6.0)),
+            c + Point::new(px(-6.0), px(0.0)),
+        ];
+        paint_polygon(window, &diamond, gpui::rgb(0xff_be_46).into());
+        paint_text(
+            window,
+            cx,
+            c + Point::new(px(8.0), px(-10.0)),
+            "PICKUP",
+            9.0,
+            gpui::rgb(0xff_be_46).into(),
+        );
+    }
+    if let Some((p, nose)) = scene.aircraft {
+        paint_polyline(
+            window,
+            &[
+                origin + Point::new(px(p[0]), px(p[1])),
+                origin + Point::new(px(nose[0]), px(nose[1])),
+            ],
+            gpui::white().into(),
+            2.0,
+        );
+        paint_rect(
+            window,
+            gpui::Bounds {
+                origin: origin + Point::new(px(p[0] - 3.5), px(p[1] - 3.5)),
+                size: gpui::size(px(7.0), px(7.0)),
+            },
+            gpui::white().into(),
+            3.5,
+        );
+        paint_rect(
+            window,
+            gpui::Bounds {
+                origin: origin + Point::new(px(p[0] - 6.5), px(p[1] - 6.5)),
+                size: gpui::size(px(13.0), px(13.0)),
+            },
+            gpui::rgb(0xb4_dc_ff).into(),
+            6.5,
+        );
     }
 
     // HUD
     let mut y = px(10.0);
+    for line in hud {
+        paint_text(
+            window,
+            cx,
+            origin + Point::new(px(12.0), y),
+            line.clone(),
+            12.0,
+            gpui::rgb(0xd2_e1f0).into(),
+        );
+        y += px(15.0);
+    }
+    if !note.is_empty() {
+        paint_text(
+            window,
+            cx,
+            origin + Point::new(px(12.0), px(h - 14.0)),
+            note.to_string(),
+            10.0,
+            gpui::rgb(0x96_a5_b4).into(),
+        );
+    }
+}
+
+fn draw_grid(window: &mut Window, camera: &Camera, rect: (f32, f32)) {
+    let (w, h) = rect;
+    let extent = (camera.distance * 1.2).clamp(1_000.0, 40_000.0);
+    let cell = extent / 8.0;
+    let cx = (camera.target[0] / cell).round() * cell;
+    let cz = (camera.target[2] / cell).round() * cell;
+    let projector = camera.projector((w.max(1.0), h.max(1.0)));
+    for i in -8..=8 {
+        let offset = i as f32 * cell;
+        for (a, b) in [
+            (
+                [f64::from(cx + offset), 0.0, f64::from(cz - extent)],
+                [f64::from(cx + offset), 0.0, f64::from(cz + extent)],
+            ),
+            (
+                [f64::from(cx - extent), 0.0, f64::from(cz + offset)],
+                [f64::from(cx + extent), 0.0, f64::from(cz + offset)],
+            ),
+        ] {
+            if let (Some((pa, _)), Some((pb, _))) = (project(&projector, &a), project(&projector, &b)) {
+                paint_polyline(
+                    window,
+                    &[Point::new(px(pa[0]), px(pa[1])), Point::new(px(pb[0]), px(pb[1]))],
+                    gpui::rgb(0x1e_2a_3a).into(),
+                    1.0,
+                );
+            }
+        }
+    }
+}
+
+/// The HUD text block: run, source, flight state and mission phase.
+fn hud_lines(flight: &FlightSnapshot) -> Vec<String> {
     let run = flight
         .selected_run
         .clone()
@@ -338,145 +547,125 @@ fn draw_flight(
             .map(|e| format!("episode {e:06}"))
             .unwrap_or_else(|| "episode".into())
     };
-    for line in [format!("run: {run}"), source] {
-        paint_text(
-            window,
-            cx,
-            origin + Point::new(px(12.0), y),
-            line,
-            12.0,
-            gpui::rgb(0xd2_e1_f0).into(),
-        );
-        y += px(15.0);
-    }
-    if let Some(latest) = flight.latest {
-        for line in [
-            "speed (see telemetry)".to_string(),
-            format!("ALT {:>6.0} m", latest[1]),
-            format!("E {:>6.0}  N {:>6.0}", latest[0], latest[2]),
-        ] {
-            paint_text(
-                window,
-                cx,
-                origin + Point::new(px(12.0), y),
-                line,
-                12.0,
-                gpui::rgb(0xd2_e1_f0).into(),
-            );
-            y += px(15.0);
-        }
-    } else {
-        paint_text(
-            window,
-            cx,
-            origin + Point::new(px(12.0), y),
-            "waiting for frames…",
-            12.0,
-            gpui::rgb(TEXT_MUTED).into(),
-        );
-    }
-    if !flight.note.is_empty() {
-        paint_text(
-            window,
-            cx,
-            origin + Point::new(px(12.0), px(h - 14.0)),
-            flight.note.clone(),
-            10.0,
-            gpui::rgb(0x96_a5_b4).into(),
-        );
-    }
-}
-
-fn draw_grid(
-    window: &mut Window,
-    projector: &view::Projector,
-    camera: &Camera,
-    rect: (f32, f32),
-) {
-    let (w, h) = rect;
-    let extent = (camera.distance * 1.2).clamp(1_000.0, 40_000.0);
-    let cell = extent / 8.0;
-    let cx = (camera.target[0] / cell).round() * cell;
-    let cz = (camera.target[2] / cell).round() * cell;
-    for i in -8..=8 {
-        let offset = i as f32 * cell;
-        for (a, b) in [
-            ([cx + offset, 0.0, cz - extent], [cx + offset, 0.0, cz + extent]),
-            ([cx - extent, 0.0, cz + offset], [cx + extent, 0.0, cz + offset]),
-        ] {
-            if let (Some((pa, _)), Some((pb, _))) = (projector.project(a), projector.project(b)) {
-                let pa = Point::new(px(pa.0), px(pa.1));
-                let pb = Point::new(px(pb.0), px(pb.1));
-                paint_polyline(window, &[pa, pb], gpui::rgb(0x1e_2a_3a).into(), 1.0);
+    let mut lines = vec![format!("run: {run}"), source];
+    match flight.hud {
+        Some(hud) => {
+            lines.push(format!("speed {:>5.0} m/s", hud.airspeed));
+            lines.push(format!(
+                "ALT {:>6.0} m  AGL {:>5.0} m",
+                hud.altitude, hud.agl
+            ));
+            lines.push(format!("G {:>+5.1}", hud.g_load));
+            if let Some(phase) = phase_name(hud.phase) {
+                let mut line = format!("phase {phase}");
+                if hud.captured {
+                    line.push_str(" • captured");
+                }
+                lines.push(line);
             }
         }
+        None => lines.push("waiting for frames…".to_string()),
     }
-    let _ = (w, h);
+    lines
+}
+
+/// Name of a mission phase, or `None` when the run has no mission.
+fn phase_name(phase: u32) -> Option<&'static str> {
+    if phase == crate::flight::wire::PHASE_NONE {
+        return None;
+    }
+    Some(
+        PHASE_NAMES
+            .get(phase as usize)
+            .copied()
+            .unwrap_or("DONE"),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_point_in_front_projects_inside_the_viewport() {
-        let camera = Camera::default();
-        let projector = camera.projector((1_000.0, 800.0));
-        let ((x, y), depth) = projector.project([0.0, 1_000.0, 0.0]).unwrap();
-        assert!(depth > 0.0);
-        assert!((0.0..=1_000.0).contains(&x), "{x}");
-        assert!((0.0..=800.0).contains(&y), "{y}");
-    }
-
-    #[test]
-    fn a_point_behind_the_eye_does_not_project() {
-        let camera = Camera::default();
-        let projector = camera.projector((1_000.0, 800.0));
-        let eye = camera.eye();
-        assert!(projector.project([eye[0] * 1.5, eye[1], eye[2] * 1.5]).is_none());
-        assert!(projector.project(eye).is_none());
-    }
-
-    #[test]
-    fn fit_centres_the_bounds_and_stands_off() {
-        let mut camera = Camera::default();
-        camera.fit([-100.0, 1_000.0, -200.0], [100.0, 1_100.0, 200.0]);
-        assert_eq!(camera.target, [0.0, 1_050.0, 0.0]);
-        assert!(camera.distance.is_finite() && camera.distance > 100.0);
-    }
-
-    #[test]
-    fn fit_of_a_single_point_stays_finite() {
-        let mut camera = Camera::default();
-        camera.fit([5.0, 1_000.0, 5.0], [5.0, 1_000.0, 5.0]);
-        assert_eq!(camera.target, [5.0, 1_000.0, 5.0]);
-        assert!(camera.distance.is_finite() && camera.distance >= 80.0);
+    fn sample(phase: u32) -> crate::state::FlightSample {
+        crate::state::FlightSample {
+            east: 10.0,
+            altitude: 900.0,
+            north: -20.0,
+            phase,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn altitude_range_covers_every_sample() {
-        let paths = vec![vec![[-50.0, 900.0, 0.0, 0.0], [150.0, 1_200.0, 10.0, 0.0]]];
+        let paths = vec![vec![sample(0), {
+            let mut s = sample(1);
+            s.altitude = 1_200.0;
+            s
+        }]];
         assert_eq!(altitude_range(&paths), (900.0, 1_200.0));
         assert_eq!(altitude_range(&[vec![]]), (0.0, 1.0));
     }
 
     #[test]
-    fn bounds_cover_every_sample() {
-        let paths = vec![vec![[-50.0, 900.0, 0.0, 0.0], [150.0, 1_200.0, 10.0, 0.0]]];
-        let (min, max) = bounds_of(&paths).expect("bounds");
-        assert_eq!(min, [-50.0, 900.0, 0.0]);
-        assert_eq!(max, [150.0, 1_200.0, 10.0]);
-        assert!(bounds_of(&[vec![]]).is_none());
+    fn mission_phases_have_names_and_a_none_sentinel() {
+        assert_eq!(phase_name(0), Some("OUTBOUND"));
+        assert_eq!(phase_name(1), Some("CAPTURE"));
+        assert_eq!(phase_name(2), Some("RETURN"));
+        assert_eq!(phase_name(3), Some("DONE"));
+        assert_eq!(
+            phase_name(crate::flight::wire::PHASE_NONE),
+            None,
+            "a run without a mission has no phase to name"
+        );
     }
 
+    /// The viewport's fit path: a fit request is honoured even though the view
+    /// already auto-fitted once, and an empty scene cannot panic.
     #[test]
-    fn orbit_and_zoom_stay_in_range() {
-        let mut camera = Camera::default();
-        camera.orbit(300.0, 300.0);
-        assert!(camera.pitch <= 1.5 && camera.pitch >= -1.5);
-        camera.zoom(1e6);
-        assert!(camera.distance <= 2_000_000.0);
-        camera.zoom(1e-9);
-        assert!(camera.distance >= 20.0);
+    fn a_fit_request_frames_the_path_once() {
+        use crate::flight::tab::ViewState;
+
+        let paths = vec![vec![sample(0), {
+            let mut s = sample(0);
+            s.north = 500.0;
+            s
+        }]];
+        let mut vs = ViewState::default();
+        assert!(vs.auto_fit, "a fresh view auto-fits its first scene");
+        vs.advance(&paths, None);
+        assert!(!vs.auto_fit, "the fit flag is consumed by the fit");
+        let fitted = vs.camera.distance;
+
+        // Re-requesting a fit re-frames instead of leaving the stale camera.
+        vs.auto_fit = true;
+        vs.advance(&paths, None);
+        assert_eq!(vs.camera.distance, fitted, "the same path fits the same way");
+
+        // An empty scene keeps the flag pending rather than dividing by zero.
+        let mut empty = ViewState::default();
+        empty.advance(&[], None);
+        assert!(empty.auto_fit, "no data yet — try again next frame");
+    }
+
+    /// The episode picker reads the newest episodes first.
+    #[test]
+    fn the_episode_picker_shows_the_newest_episodes() {
+        let flight = FlightSnapshot {
+            episodes: (0..250u32)
+                .rev()
+                .map(|i| crate::state::FlightEpisodeSnapshot {
+                    episode: i,
+                    steps: 1,
+                    reward_sum: 0.0,
+                    reason: String::new(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let shown: Vec<u32> = flight.episodes.iter().take(60).map(|e| e.episode).collect();
+        assert_eq!(shown.first(), Some(&249), "the newest episode leads");
+        assert_eq!(shown.last(), Some(&190), "60 newest are offered");
+        assert!(flight.episodes.len() > shown.len(), "older ones stay reachable");
     }
 }

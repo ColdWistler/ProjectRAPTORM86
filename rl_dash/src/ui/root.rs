@@ -2,6 +2,7 @@
 //! snapshot pump that keeps the UI in sync with the worker.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
@@ -30,13 +31,16 @@ pub enum EditField { Filter, CheckpointDir, OntologyPath }
 
 pub struct RootView {
     pub runs_root: PathBuf,
-    pub metric: usize,
     pub commands: Sender<UiCommand>,
     pub snapshots: Receiver<DashboardSnapshot>,
-    pub snapshot: DashboardSnapshot,
+    /// The latest snapshot, shared by reference: a render clones the handle,
+    /// never the runs' series.
+    pub snapshot: Rc<DashboardSnapshot>,
     /// Chart id the mouse is over, plus its window-space position.
     pub hover_chart: Option<String>,
     pub hover_pos: Option<Point<Pixels>>,
+    /// Manifest note the pointer is hovering over, if any.
+    pub chart_note: Option<String>,
     pub left_open: bool,
     pub metric_menu: bool,
     pub sort_menu: bool,
@@ -53,7 +57,9 @@ impl RootView {
     /// Build the view and start the snapshot pump.
     pub fn new(
         runs_root: PathBuf,
-        metric: usize,
+        // Launch-time metric, already seeded in the worker: the view reads the
+        // selected one from the snapshot instead of holding a stale copy.
+        _metric: usize,
         commands: Sender<UiCommand>,
         snapshots: Receiver<DashboardSnapshot>,
         cx: &Context<Self>,
@@ -66,7 +72,7 @@ impl RootView {
             let live = this.update(cx, |view, cx| {
                 let mut changed = false;
                 while let Ok(snap) = view.snapshots.try_recv() {
-                    view.snapshot = snap;
+                    view.snapshot = Rc::new(snap);
                     changed = true;
                 }
                 if changed {
@@ -83,12 +89,12 @@ impl RootView {
         let _ = this;
         Self {
             runs_root,
-            metric,
             commands,
             snapshots,
-            snapshot: DashboardSnapshot::default(),
+            snapshot: Rc::new(DashboardSnapshot::default()),
             hover_chart: None,
             hover_pos: None,
+            chart_note: None,
             left_open: true,
             metric_menu: false,
             sort_menu: false,
@@ -106,33 +112,10 @@ impl RootView {
     }
 
     fn visible_runs<'a>(&'a self, snap: &'a DashboardSnapshot) -> Vec<&'a RunSnapshot> {
-        let filter = snap.filter_text.to_lowercase();
-        let mut ids: Vec<&RunSnapshot> = snap
-            .runs
+        crate::state::visible_run_ids(snap)
             .iter()
-            .filter(|r| r.id.to_lowercase().contains(&filter))
-            .filter(|r| !(snap.hide_completed && r.status == "completed"))
-            .filter(|r| !(snap.hide_interrupted && r.status == "interrupted"))
-            .filter(|r| self.run_in_active_group(snap, r))
-            .collect();
-        ids.sort_by(|a, b| {
-            let ord = match snap.sort_by {
-                SortKey::Name => a.id.cmp(&b.id),
-                SortKey::Iters => a.iters.cmp(&b.iters),
-                SortKey::LatestReward => a
-                    .latest_reward
-                    .unwrap_or(f64::NEG_INFINITY)
-                    .partial_cmp(&b.latest_reward.unwrap_or(f64::NEG_INFINITY))
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                SortKey::Status => a.status.cmp(&b.status),
-            };
-            if snap.sort_desc {
-                ord.reverse()
-            } else {
-                ord
-            }
-        });
-        ids
+            .filter_map(|id| snap.runs.iter().find(|r| &r.id == id))
+            .collect()
     }
 
     fn run_in_active_group(&self, snap: &DashboardSnapshot, run: &RunSnapshot) -> bool {
@@ -239,7 +222,9 @@ impl RootView {
             view,
         ));
 
-        let metric_label = METRICS[self.metric.min(METRICS.len() - 1)].1.to_string();
+        // The selected metric is worker state; reading a UI-local copy here is how
+        // the label ends up disagreeing with the chart.
+        let metric_label = METRICS[snap.selected_metric.min(METRICS.len() - 1)].1.to_string();
         bar = bar.child(
             div()
                 .flex()
@@ -284,16 +269,11 @@ impl RootView {
             view,
         ));
         if snap.view == ViewMode::Detail {
-            let mut row = div().flex().gap_1();
-            for (tab, name) in [
-                (DetailTab::Chart, "Chart"),
-                (DetailTab::Flight, "3D Flight"),
-                (DetailTab::Explain, "Explain"),
-                (DetailTab::System, "System"),
-            ] {
+            let mut row = div().flex().flex_wrap().gap_1();
+            for tab in DetailTab::ALL {
                 row = row.child(cmd_selectable(
                     &format!("tab_{tab:?}"),
-                    name.to_string(),
+                    tab.label().to_string(),
                     snap.detail_tab == tab,
                     UiCommand::SetDetailTab(tab),
                     view,
@@ -339,46 +319,25 @@ impl RootView {
             .flex_wrap()
             .gap_2()
             .child(cmd_button("rescan", "Rescan".to_string(), UiCommand::Rescan, view))
-            .child(action_button(
+            // The visibility map is worker-owned: writing it here would be
+            // overwritten by the next publish within one poll tick, so both
+            // buttons send a command scoped to the active tab.
+            .child(cmd_button(
                 "select_all",
                 "Select all".to_string(),
-                {
-                    let view = view.clone();
-                    move |cx: &mut App| {
-                        view.update(cx, |v, _| {
-                            let ids: Vec<String> =
-                                v.snapshot.runs.iter().map(|r| r.id.clone()).collect();
-                            for id in ids {
-                                v.snapshot.visible.insert(id, true);
-                            }
-                        })
-                        .ok();
-                    }
-                },
+                UiCommand::SetVisibleAll(true),
                 view,
             ))
-            .child(action_button(
+            .child(cmd_button(
                 "uncheck_all",
                 "Uncheck all".to_string(),
-                {
-                    let view = view.clone();
-                    move |cx: &mut App| {
-                        view.update(cx, |v, _| {
-                            let ids: Vec<String> =
-                                v.snapshot.runs.iter().map(|r| r.id.clone()).collect();
-                            for id in ids {
-                                v.snapshot.visible.insert(id, false);
-                            }
-                        })
-                        .ok();
-                    }
-                },
+                UiCommand::SetVisibleAll(false),
                 view,
             ))
             .child(cmd_button(
                 "clear",
                 "Clear data".to_string(),
-                UiCommand::ClearData(String::new()),
+                UiCommand::ClearData,
                 view,
             ))
             .child(label_muted(format!("{} runs", snap.runs.len())))
@@ -494,6 +453,13 @@ impl RootView {
                         "Run summary".to_string(),
                         snap.show_summary,
                         UiCommand::ToggleSummary,
+                        view,
+                    ))
+                    .child(cmd_toggle(
+                        "kpis",
+                        "KPIs".to_string(),
+                        snap.show_kpis,
+                        UiCommand::ToggleKpis,
                         view,
                     )),
             )
@@ -616,7 +582,7 @@ impl RootView {
                 .child(label_muted("metric"))
                 .child(action_button(
                     "metric_menu_l",
-                    format!("{} ▾", METRICS[self.metric.min(METRICS.len() - 1)].1),
+                    format!("{} ▾", METRICS[snap.selected_metric.min(METRICS.len() - 1)].1),
                     {
                         let view = view.clone();
                         move |cx: &mut App| {
@@ -730,14 +696,18 @@ impl RootView {
         }
     }
 
-    fn content(&self, snap: &DashboardSnapshot, view: &WeakEntity<RootView>) -> gpui::Div {
+    fn content(&mut self, snap: &DashboardSnapshot, view: &WeakEntity<RootView>) -> gpui::Div {
         match snap.view {
             ViewMode::Main => cards::command_center(snap, view, self),
             ViewMode::Detail => match snap.detail_tab {
                 DetailTab::Chart => cards::detail_chart(snap, view, self),
+                DetailTab::Heatmap => cards::heatmap_panel(snap, view),
+                DetailTab::Table => cards::table_panel(snap, view),
+                DetailTab::Bar => cards::bar_panel(snap, view),
+                DetailTab::Scatter => cards::scatter_panel(snap, view),
+                DetailTab::System => system_panel::system_tab(snap, view, self),
                 DetailTab::Flight => flight_panel::flight_tab(snap, view, self),
                 DetailTab::Explain => explain_panel::explain_tab(snap, view, self),
-                DetailTab::System => system_panel::system_tab(snap, view, self),
             },
             ViewMode::AllCharts => cards::all_charts(snap, view, self),
         }
@@ -775,6 +745,9 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The arrow keys step through the *worker's* selection, so the label
+        // and the chart cannot disagree after a click in the metric list.
+        let snap_selected = self.snapshot.selected_metric.min(METRICS.len() - 1);
         if let Some(_field) = self.edit {
             let ch = keystroke.key_char.clone();
             match keystroke.key.as_str() {
@@ -816,12 +789,11 @@ impl RootView {
                 self.send(UiCommand::SetView(next));
             }
             "arrowleft" => {
-                self.metric = if self.metric == 0 { METRICS.len() - 1 } else { self.metric - 1 };
-                self.send(UiCommand::SetMetric(self.metric));
+                let next = if snap_selected == 0 { METRICS.len() - 1 } else { snap_selected - 1 };
+                self.send(UiCommand::SetMetric(next));
             }
             "arrowright" => {
-                self.metric = (self.metric + 1) % METRICS.len();
-                self.send(UiCommand::SetMetric(self.metric));
+                self.send(UiCommand::SetMetric((snap_selected + 1) % METRICS.len()));
             }
             _ => {
                 let _ = window;
@@ -837,7 +809,9 @@ impl RootView {
         match self.edit {
             Some(EditField::Filter) => self.send(UiCommand::SetFilterText(value)),
             Some(EditField::CheckpointDir) => self.send(UiCommand::SetCheckpointDir(value)),
-            Some(EditField::OntologyPath) => self.send(UiCommand::SetCheckpointDir(value)),
+            // The ontology path has its own command; sending the checkpoint-dir
+            // one overwrote the checkpoint directory instead.
+            Some(EditField::OntologyPath) => self.send(UiCommand::ExplainSetOntologyPath(value)),
             None => {}
         }
         cx.notify();
@@ -852,22 +826,49 @@ impl RootView {
         label: &str,
         height: f32,
         view: &WeakEntity<RootView>,
-    ) -> super::StatefulDiv {
-        let spec = cards::metric_spec(snap, key, label);
+    ) -> gpui::Div {
+        self.chart_spec(snap, id, &cards::metric_spec(snap, key, label), height, view)
+    }
+
+    /// Draw an already-built chart spec (so a caller that has to test for
+    /// emptiness does not build it twice).
+    pub fn chart_spec(
+        &self,
+        snap: &DashboardSnapshot,
+        id: &str,
+        spec: &charts::ChartSpec,
+        height: f32,
+        view: &WeakEntity<RootView>,
+    ) -> gpui::Div {
         let details = if spec.series.is_empty() && spec.bands.is_empty() {
             spec.empty_note.clone()
         } else {
-            cards::chart_subtitle(snap, &spec)
+            cards::chart_subtitle(snap, spec)
         };
-        charts::metric_chart(
+        // Hovering the details line shows the run's manifest, the way the old
+        // details strip did: nothing under the chart has to grow.
+        let note = manifest_note(snap);
+        let chart = charts::metric_chart(
             id,
-            &spec,
+            spec,
             height,
             self.hover_chart.as_deref(),
             self.hover_pos,
             view,
             details,
-        )
+            note.as_deref(),
+        );
+        let mut wrap = div().flex().flex_col().w_full().child(chart);
+        if let Some(note) = &self.chart_note {
+            wrap = wrap.child(
+                div()
+                    .text_xs()
+                    .text_color(gpui::rgb(TEXT_MUTED))
+                    .whitespace_nowrap()
+                    .child(note.clone()),
+            );
+        }
+        wrap
     }
 
     /// Chart for the selected metric.
@@ -878,7 +879,7 @@ impl RootView {
         label: &str,
         height: f32,
         view: &WeakEntity<RootView>,
-    ) -> super::StatefulDiv {
+    ) -> gpui::Div {
         self.chart_for(
             snap,
             &format!("selected:{}", snap.selected_metric),
@@ -888,6 +889,31 @@ impl RootView {
             view,
         )
     }
+}
+
+/// The manifest summary the details line shows on hover: status, timestamps,
+/// algorithm, backend and the git commit of the first overlaid run.
+fn manifest_note(snap: &DashboardSnapshot) -> Option<String> {
+    let run = snap
+        .runs
+        .iter()
+        .find(|r| {
+            snap.visible.get(&r.id).copied().unwrap_or(false)
+                && snap.active_group.as_deref().is_none_or(|g| r.mission == g)
+                && !r.series.is_empty()
+        })
+        .or_else(|| snap.runs.first())?;
+    Some(format!(
+        "{} · {}\nstatus    {}\nstarted   {}\nended     {}\nalgo      {}\nbackend   {}\ngit       {}",
+        crate::friendly_run_short(&run.id),
+        "",
+        run.status,
+        run.started_utc.as_deref().unwrap_or("?"),
+        run.ended_utc.as_deref().unwrap_or("—"),
+        run.algo,
+        crate::model::short_backend(Some(&run.backend)),
+        run.git_commit.as_deref().unwrap_or("—"),
+    ))
 }
 
 impl SortKey {
@@ -914,6 +940,3 @@ impl XMode {
         }
     }
 }
-
-#[allow(dead_code)]
-fn unused(_: &mut App) {}

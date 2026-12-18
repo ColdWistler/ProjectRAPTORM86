@@ -74,7 +74,10 @@ impl Callback {
     }
 
     pub fn run(&self, cx: &mut App) {
-        if let Some(mut f) = self.0.borrow_mut().take() {
+        // End the borrow before invoking: a re-entrant `run` would otherwise
+        // panic on the guard this `if let` used to hold for its whole body.
+        let taken = self.0.borrow_mut().take();
+        if let Some(mut f) = taken {
             f(cx);
         }
     }

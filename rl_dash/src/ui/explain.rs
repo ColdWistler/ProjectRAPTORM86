@@ -113,21 +113,15 @@ pub fn explain_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, 
         .as_ref()
         .map(|h| h.action_labels.clone())
         .filter(|labels| !labels.is_empty())
-        .unwrap_or_else(|| {
-            (0..4)
-                .map(crate::explain::action_label)
-                .collect()
-        });
+        .unwrap_or_else(|| (0..4).map(crate::explain::action_label).collect());
+    // One button per action dimension the policy actually has: offering a
+    // fourth row for a two-dim policy leaves an unselectable button.
     header = header.child(label_muted("action dim")).children(
-        (0..4)
+        (0..action_labels.len())
             .map(|d| {
-                let name = action_labels
-                    .get(d)
-                    .cloned()
-                    .unwrap_or_else(|| crate::explain::action_label(d));
                 cmd_option(
                     &format!("explain_dim_{d}"),
-                    name,
+                    action_labels[d].clone(),
                     ex.action_dim == d,
                     UiCommand::ExplainSetActionDim(d),
                     view,
@@ -162,9 +156,7 @@ pub fn explain_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, 
         .child(cmd_button(
             "explain_export",
             "Export Report".to_string(),
-            UiCommand::ExplainExport {
-                dir: std::path::PathBuf::from("."),
-            },
+            UiCommand::ExplainExport,
             view,
         ));
     if let Some(reason) = &ex.blocked_reason {
@@ -459,6 +451,26 @@ fn tree_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>) -> Div
 
 /// The laid-out decision tree, drawn with GPUI primitives.
 fn tree_canvas(ex: &crate::state::ExplainSnapshot) -> Div {
+    // Resolve the ids to screen-space geometry before the canvas: the paint
+    // closure then moves two small vectors instead of the whole snapshot.
+    let nodes: Vec<([f32; 4], String, f32)> = ex
+        .tree_nodes
+        .iter()
+        .map(|n| ([n.x, n.y, n.w, n.h], n.label.clone(), n.net))
+        .collect();
+    let edges: Vec<([f32; 2], [f32; 2], f32)> = ex
+        .tree_edges
+        .iter()
+        .filter_map(|(from, to, width)| {
+            let a = ex.tree_nodes.iter().find(|n| &n.id == from)?;
+            let b = ex.tree_nodes.iter().find(|n| &n.id == to)?;
+            Some((
+                [a.x + a.w / 2.0, a.y + a.h / 2.0],
+                [b.x + b.w / 2.0, b.y + b.h / 2.0],
+                *width,
+            ))
+        })
+        .collect();
     div()
         .w(px(ex.tree_size.0.max(200.0)))
         .h(px(ex.tree_size.1.max(60.0)))
@@ -467,47 +479,43 @@ fn tree_canvas(ex: &crate::state::ExplainSnapshot) -> Div {
         .border_1()
         .border_color(gpui::rgb(CARD_BORDER))
         .child(gpui::canvas(
-            {
-                let ex = ex.clone();
-                move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| {
-                    let origin = bounds.origin;
-                    // Edges first, boxes on top.
-                    for (from, to, width) in &ex.tree_edges {
-                        let a = ex.tree_nodes.iter().find(|n| n.id == *from);
-                        let b = ex.tree_nodes.iter().find(|n| n.id == *to);
-                        if let (Some(a), Some(b)) = (a, b) {
-                            let pa =
-                                origin + Point::new(px(a.x + a.w / 2.0), px(a.y + a.h / 2.0));
-                            let pb =
-                                origin + Point::new(px(b.x + b.w / 2.0), px(b.y + b.h / 2.0));
-                            super::paint_polyline(
-                                window,
-                                &[pa, pb],
-                                gpui::rgb(if b.net >= 0.0 { 0x00_80_60 } else { 0x80_00_00 }).into(),
-                                *width,
-                            );
-                        }
-                    }
-                    for node in &ex.tree_nodes {
-                        let rect = gpui::Bounds {
-                            origin: origin + Point::new(px(node.x), px(node.y)),
-                            size: gpui::size(px(node.w), px(node.h)),
-                        };
-                        let fill = if node.net >= 0.0 {
-                            gpui::rgb(0xe8_f6_e8)
-                        } else {
-                            gpui::rgb(0xf8_e8_e8)
-                        };
-                        paint_rect(window, rect, fill.into(), 3.0);
-                        paint_text(
-                            window,
-                            cx,
-                            origin + Point::new(px(node.x + 4.0), px(node.y + 2.0)),
-                            node.label.clone(),
-                            10.0,
-                            gpui::black().into(),
-                        );
-                    }
+            move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+                let origin = bounds.origin;
+                // Edges first, boxes on top.
+                for (a, b, width) in &edges {
+                    super::paint_polyline(
+                        window,
+                        &[
+                            origin + Point::new(px(a[0]), px(a[1])),
+                            origin + Point::new(px(b[0]), px(b[1])),
+                        ],
+                        gpui::rgb(0x00_80_60).into(),
+                        *width,
+                    );
+                }
+                for (rect, label, net) in &nodes {
+                    let fill = if *net >= 0.0 {
+                        gpui::rgb(0xe8_f6_e8)
+                    } else {
+                        gpui::rgb(0xf8_e8_e8)
+                    };
+                    paint_rect(
+                        window,
+                        gpui::Bounds {
+                            origin: origin + Point::new(px(rect[0]), px(rect[1])),
+                            size: gpui::size(px(rect[2]), px(rect[3])),
+                        },
+                        fill.into(),
+                        3.0,
+                    );
+                    paint_text(
+                        window,
+                        cx,
+                        origin + Point::new(px(rect[0] + 4.0), px(rect[1] + 2.0)),
+                        label.clone(),
+                        10.0,
+                        gpui::black().into(),
+                    );
                 }
             },
             |_, _, _window: &mut Window, _cx: &mut App| {},

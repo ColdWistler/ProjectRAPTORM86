@@ -77,6 +77,15 @@ pub struct ExplainTab {
     /// Replay frames of the card's episode, loaded once and keyed by
     /// episode: `(episode, frames)`.
     card_frames: Option<(u32, Vec<Sample>)>,
+    /// Memoized episode-level concept roll-up, keyed by the run, the ontology
+    /// and the number of records it was computed over.
+    concept_cache: Option<ConceptTrendCache>,
+}
+
+/// One memoized `concept_trend` result.
+struct ConceptTrendCache {
+    key: (std::path::PathBuf, String, usize),
+    trends: Vec<(String, Vec<[f64; 2]>)>,
 }
 
 /// Result of a heatmap computation, passed from the worker thread.
@@ -159,6 +168,7 @@ impl ExplainTab {
             selected_cell: None,
             tree_collapsed: std::collections::BTreeSet::new(),
             card_frames: None,
+            concept_cache: None,
         }
     }
 
@@ -2262,10 +2272,23 @@ impl ExplainTab {
         // plus the decision tree for the focused cell.
         if let Some(bound) = &self.bound_ontology {
             let names = snap.feature_names.clone();
-            snap.concept_trends = concept_trend(run, bound, &names)
-                .into_iter()
-                .map(|t| (t.concept, t.points))
-                .collect();
+            // Building an ontology tree per traced sample over the whole run
+            // is the most expensive derivation in the tab; it only changes
+            // when the run, the ontology or the record count does, so it is
+            // memoized and the snapshot clones the result.
+            let cache_key = (run.dir.clone(), self.ontology_path.clone(), run.records.len());
+            if self.concept_cache.as_ref().map(|c| &c.key) != Some(&cache_key) {
+                let trends = concept_trend(run, bound, &names)
+                    .into_iter()
+                    .map(|t| (t.concept, t.points))
+                    .collect();
+                self.concept_cache = Some(ConceptTrendCache { key: cache_key, trends });
+            }
+            snap.concept_trends = self
+                .concept_cache
+                .as_ref()
+                .map(|c| c.trends.clone())
+                .unwrap_or_default();
             if let (Some((row, dim)), Some(h)) = (self.selected_cell, &self.heatmap_data) {
                 if let Some(tree) = ontology_view::card_tree(h, row, dim, bound) {
                     let bars = charts::concept_bars(&tree, 40);

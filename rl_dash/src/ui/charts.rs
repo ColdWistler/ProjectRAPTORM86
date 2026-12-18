@@ -31,6 +31,13 @@ pub struct BandSpec {
     pub upper: Vec<[f64; 2]>,
 }
 
+/// Series a chart legends before the legend stops being readable and turns
+/// into a tall column of run names (one row per series).
+pub const MAX_LEGEND_ITEMS: usize = 5;
+
+/// Series named on the crosshair line; the rest are counted, not listed.
+pub const MAX_CROSSHAIR_SERIES: usize = 4;
+
 /// Everything a metric chart draws.
 #[derive(Clone, Debug, Default)]
 pub struct ChartSpec {
@@ -44,6 +51,9 @@ pub struct ChartSpec {
     pub ckpt_guides: Vec<f64>,
     pub log_y: bool,
     pub empty_note: String,
+    /// `false` for the command-center's compact cards: a legend there is a
+    /// column of run names, and the Latest values card carries the mapping.
+    pub legend: bool,
 }
 
 impl ChartSpec {
@@ -72,9 +82,6 @@ impl ChartSpec {
             for p in dots {
                 push(p[1]);
             }
-        }
-        for (i, s) in self.series.iter().enumerate() {
-            let _ = (i, s);
         }
         if lo.is_finite() && hi.is_finite() {
             Some((lo, hi))
@@ -181,6 +188,15 @@ impl ChartFrame {
         self.x_min + (px / width).clamp(0.0, 1.0) as f64 * (self.x_max - self.x_min)
     }
 
+    /// Inverse of [`Self::map_y`]: the data value at a pixel offset from the
+    /// top of the plot, used by the crosshair's `y` read-out.
+    pub fn unmap_y(&self, py: f32, height: f32) -> f64 {
+        if height <= 0.0 {
+            return self.y_min;
+        }
+        self.y_min + (1.0 - (py / height).clamp(0.0, 1.0)) as f64 * (self.y_max - self.y_min)
+    }
+
     /// ~5 "nice" tick values spanning the range.
     pub fn ticks(&self) -> Vec<f64> {
         nice_ticks(self.y_min, self.y_max, 5)
@@ -283,7 +299,8 @@ const MARGIN_BOTTOM: f32 = 20.0;
 ///
 /// `hover_pos` is the last mouse position in window space, already filtered to
 /// this chart by the caller. The crosshair is drawn when it is inside the plot
-/// area; the value readout rides on the details line below.
+/// area; the value readout rides on the plot. Hovering the details line shows
+/// `note` (the run's manifest).
 pub fn metric_chart(
     key: &str,
     spec: &ChartSpec,
@@ -292,6 +309,7 @@ pub fn metric_chart(
     hover_pos: Option<Point<Pixels>>,
     view: &gpui::WeakEntity<super::RootView>,
     details: String,
+    note: Option<&str>,
 ) -> super::StatefulDiv {
     let spec = spec.clone();
     let id = key.to_string();
@@ -327,6 +345,7 @@ pub fn metric_chart(
         )
         .child(
             div()
+                .id(gpui::SharedString::from(format!("plot:{key}")))
                 .w_full()
                 .h(px(height))
                 .rounded_sm()
@@ -341,6 +360,25 @@ pub fn metric_chart(
                             v.hover_chart = Some(id.clone());
                             v.hover_pos = Some(event.position);
                             cx.notify();
+                        })
+                        .ok();
+                    }
+                })
+                // Leaving the plot clears the crosshair: without this the last
+                // position's crosshair and values stay painted forever.
+                .on_hover({
+                    let id = id.clone();
+                    let view = view.clone();
+                    move |hovered: &bool, _, cx| {
+                        if *hovered {
+                            return;
+                        }
+                        view.update(cx, |v, cx| {
+                            if v.hover_chart.as_deref() == Some(id.as_str()) {
+                                v.hover_chart = None;
+                                v.hover_pos = None;
+                                cx.notify();
+                            }
                         })
                         .ok();
                     }
@@ -363,9 +401,24 @@ pub fn metric_chart(
         )
         .child(
             div()
+                .id(gpui::SharedString::from(format!("details:{key}")))
                 .text_xs()
                 .text_color(gpui::rgb(TEXT_MUTED))
                 .text_ellipsis()
+                .on_hover({
+                    // Hovering the details line shows the run's manifest, so
+                    // nothing under the chart has to grow.
+                    let view = view.clone();
+                    let note = note.map(|n| n.to_string());
+                    move |hovered: &bool, _, cx| {
+                        let Some(note) = note.clone() else { return };
+                        view.update(cx, |v, cx| {
+                            v.chart_note = if *hovered { Some(note.clone()) } else { None };
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                })
                 .child(details),
         )
 }
@@ -389,13 +442,61 @@ fn draw_chart(
     let w = f32::from(plot.size.width);
     let h = f32::from(plot.size.height);
     let frame = ChartFrame::new(spec.x_bounds().unwrap_or((0.0, 1.0)), spec.y_bounds().unwrap_or((0.0, 1.0)));
-    let frame = if spec.log_y {
-        // The y values are already log10-transformed by the caller; keep the
-        // labels in log space so ticks stay readable.
-        frame
-    } else {
-        frame
-    };
+
+    // Legend: one row per series, dropped once it stops being readable.
+    if spec.legend && spec.series.len() + spec.bands.len() <= MAX_LEGEND_ITEMS {
+        let mut y = px(4.0);
+        for (i, s) in spec.series.iter().enumerate() {
+            if s.pts.len() < 2 {
+                continue;
+            }
+            paint_rect(
+                window,
+                Bounds {
+                    origin: Point::new(
+                        plot.origin.x + px(w) - px(96.0),
+                        plot.origin.y + y + px(3.0),
+                    ),
+                    size: gpui::size(px(8.0), px(3.0)),
+                },
+                palette_color(s.color_index),
+                1.0,
+            );
+            paint_text(
+                window,
+                cx,
+                Point::new(plot.origin.x + px(w) - px(84.0), plot.origin.y + y),
+                s.name.clone(),
+                10.0,
+                palette_color(s.color_index),
+            );
+            y += px(12.0);
+            let _ = i;
+        }
+        for b in &spec.bands {
+            paint_rect(
+                window,
+                Bounds {
+                    origin: Point::new(
+                        plot.origin.x + px(w) - px(96.0),
+                        plot.origin.y + y + px(3.0),
+                    ),
+                    size: gpui::size(px(8.0), px(3.0)),
+                },
+                palette_color(b.color_index),
+                1.0,
+            );
+            paint_text(
+                window,
+                cx,
+                Point::new(plot.origin.x + px(w) - px(84.0), plot.origin.y + y),
+                b.name.clone(),
+                10.0,
+                palette_color(b.color_index),
+            );
+            y += px(12.0);
+        }
+    }
 
     // y axis title
     paint_text(
@@ -541,7 +642,11 @@ fn draw_chart(
                 0.0,
             );
             let data_x = frame.unmap_x(f32::from(cx_x), w);
-            let mut lines: Vec<(Hsla, String)> = Vec::new();
+            let data_y = frame.unmap_y(f32::from(local.y.clamp(px(0.0), px(h))), h);
+            let mut lines: Vec<(Hsla, String)> = vec![(
+                gpui::rgb(0x8a_a9c0).into(),
+                format!("x {} y {}", fmt(data_x), fmt(data_y)),
+            )];
             for b in &spec.bands {
                 if let Some(i) = hover_index(&b.mean, data_x) {
                     lines.push((palette_color(b.color_index), format!("{} · {}", b.name, fmt(b.mean[i][1]))));
@@ -552,8 +657,9 @@ fn draw_chart(
                     lines.push((palette_color(s.color_index), format!("{} · {}", s.name, fmt(s.pts[i][1]))));
                 }
             }
+            let more = lines.len().saturating_sub(MAX_CROSSHAIR_SERIES + 1);
             let mut y_base = local.y - px(14.0);
-            for (color, text) in lines.iter().take(4) {
+            for (color, text) in lines.iter().take(MAX_CROSSHAIR_SERIES + 1) {
                 paint_text(
                     window,
                     cx,
@@ -563,6 +669,16 @@ fn draw_chart(
                     *color,
                 );
                 y_base -= px(12.0);
+            }
+            if more > 0 {
+                paint_text(
+                    window,
+                    cx,
+                    Point::new(plot.origin.x + px(4.0), y_base),
+                    format!("+{more} more"),
+                    10.0,
+                    gpui::rgb(0x8a_a9c0).into(),
+                );
             }
         }
     }
@@ -638,6 +754,16 @@ mod tests {
         assert_eq!(hover_index(&series, 4.9), Some(2));
         assert_eq!(hover_index(&series, 100.0), Some(3));
         assert_eq!(hover_index(&[], 1.0), None);
+    }
+
+    #[test]
+    fn unmap_y_inverts_map_y_for_the_crosshair_readout() {
+        let frame = ChartFrame::new((0.0, 10.0), (0.0, 100.0));
+        assert_eq!(frame.unmap_y(0.0, 100.0), 100.0);
+        assert_eq!(frame.unmap_y(100.0, 100.0), 0.0);
+        assert_eq!(frame.unmap_y(50.0, 100.0), 50.0);
+        // A zero-height plot cannot divide by zero.
+        assert_eq!(frame.unmap_y(0.0, 0.0), 0.0);
     }
 
     #[test]

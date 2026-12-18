@@ -819,18 +819,6 @@ impl RunModel {
         }
     }
 
-    /// Tab key for the selected grouping mode.
-    pub fn tab_key(&self, mode: GroupMode) -> String {
-        match mode {
-            GroupMode::Model => self
-                .explicit_model_name()
-                .or_else(|| self.run_id_label())
-                .unwrap_or_else(|| self.architecture_label()),
-            GroupMode::Run => self.run_id(),
-            GroupMode::Architecture => self.architecture_label(),
-        }
-    }
-
     /// Feature names from the telemetry manifest (telemetry v2+).
     /// Falls back to generic "f0", "f1", ... if not present in manifest.
     ///

@@ -11,12 +11,6 @@ use std::path::PathBuf;
 
 use gpui::{px, size, App, AppContext, Application, Bounds, WindowBounds, WindowOptions};
 
-#[cfg(test)]
-use std::path::Path;
-#[cfg(test)]
-use std::time::{Duration, SystemTime};
-
-// TODO(port, Task 2+): re-enable full UI modules after GPUI port.
 mod explain;
 mod flight;
 mod model;

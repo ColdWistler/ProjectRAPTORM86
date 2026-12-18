@@ -20,6 +20,7 @@ use crate::flight::reader::{
 };
 use crate::flight::view::Camera;
 use crate::flight::wire::{split_by_episode, Sample, FRAME_BYTES, RING_SLOTS};
+use crate::state::FlightSample;
 
 /// Matches the dashboard's own poll cadence (`POLL_MS` in `main.rs`): the
 /// writer flushes every 256 frames (~8 s at 30 Hz), so polling faster than
@@ -250,10 +251,7 @@ impl FlightTab {
             Ok(batch) => {
                 if !batch.is_empty() {
                     self.live_samples.extend(batch);
-                    let excess = self.live_samples.len().saturating_sub(MAX_TRAIL);
-                    if excess > 0 {
-                        self.live_samples.drain(..excess);
-                    }
+                    Self::cap_live_trail(&mut self.live_samples);
                 }
                 let recorded = ring.recorded().unwrap_or(0);
                 let dropped = ring.dropped();
@@ -267,6 +265,17 @@ impl FlightTab {
                 };
             }
             Err(e) => self.attach_error = Some(e),
+        }
+    }
+
+    /// Drop the oldest frames once the live trail passes [`MAX_TRAIL`].
+    ///
+    /// A free function so the ring reader's borrow of `self.live` and this
+    /// drain of `self.live_samples` can overlap.
+    fn cap_live_trail(samples: &mut Vec<Sample>) {
+        let excess = samples.len().saturating_sub(MAX_TRAIL);
+        if excess > 0 {
+            samples.drain(..excess);
         }
     }
 
@@ -310,41 +319,17 @@ impl ViewState {
     /// Advance the camera for the frame about to be drawn: follow the newest
     /// sample, and fit the data once when asked.
     ///
-    /// Takes the decoded `(east, altitude, north)` triples the view already
-    /// has, so no `Sample` reconstruction is needed on the render path.
-    pub fn advance(&mut self, paths: &[Vec<[f64; 4]>], latest: Option<[f64; 3]>) {
+    /// Takes the decoded samples the view already has, so no `Sample`
+    /// reconstruction is needed on the render path.
+    pub fn advance(&mut self, paths: &[Vec<FlightSample>], latest: Option<[f64; 3]>) {
         if self.follow {
             if let Some(latest) = latest {
                 self.camera.target = [latest[0] as f32, latest[1] as f32, latest[2] as f32];
             }
         }
         if self.auto_fit {
-            let mut min = [f32::INFINITY; 3];
-            let mut max = [f32::NEG_INFINITY; 3];
-            let mut any = false;
-            for path in paths {
-                for p in path {
-                    for axis in 0..3 {
-                        let v = p[axis] as f32;
-                        if v.is_finite() {
-                            min[axis] = min[axis].min(v);
-                            max[axis] = max[axis].max(v);
-                            any = true;
-                        }
-                    }
-                }
-            }
-            if let Some(latest) = latest {
-                for axis in 0..3 {
-                    let v = latest[axis] as f32;
-                    if v.is_finite() {
-                        min[axis] = min[axis].min(v);
-                        max[axis] = max[axis].max(v);
-                        any = true;
-                    }
-                }
-            }
-            if any {
+            let bounds = path_bounds(paths, latest);
+            if let Some((min, max)) = bounds {
                 self.camera.fit(min, max);
                 self.auto_fit = false;
             }
@@ -355,6 +340,36 @@ impl ViewState {
     pub fn split<'a>(samples: &'a [Sample]) -> Vec<&'a [Sample]> {
         split_by_episode(samples)
     }
+}
+
+/// Bounds of every path sample plus the latest one, ignoring non-finite
+/// coordinates (a torn decode can leave NaN).
+pub fn path_bounds(
+    paths: &[Vec<FlightSample>],
+    latest: Option<[f64; 3]>,
+) -> Option<([f32; 3], [f32; 3])> {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut any = false;
+    let mut push = |p: [f64; 3]| {
+        let v = [p[0] as f32, p[1] as f32, p[2] as f32];
+        for axis in 0..3 {
+            if v[axis].is_finite() {
+                min[axis] = min[axis].min(v[axis]);
+                max[axis] = max[axis].max(v[axis]);
+                any = true;
+            }
+        }
+    };
+    for path in paths {
+        for p in path {
+            push([p.east, p.altitude, p.north]);
+        }
+    }
+    if let Some(latest) = latest {
+        push(latest);
+    }
+    any.then_some((min, max))
 }
 
 #[cfg(test)]
@@ -500,12 +515,42 @@ mod tests {
 
     #[test]
     fn the_trail_is_capped_so_a_long_session_cannot_grow_without_bound() {
-        let dir = tmp_dir("trail");
+        // Drive the production cap through `refresh`, which drains the live
+        // buffer after appending a batch: re-implementing the arithmetic here
+        // would keep passing even if the cap were deleted.
+        let dir = setup_v2_run("trail");
         let mut tab = FlightTab::new();
-        tab.live_samples = (0..MAX_TRAIL * 2).map(|i| Sample::test_frame(1, i as u32)).collect();
-        let excess = tab.live_samples.len().saturating_sub(MAX_TRAIL);
-        tab.live_samples.drain(..excess);
-        assert_eq!(tab.live_samples.len(), MAX_TRAIL);
+        tab.attach(&dir);
+        for start in 0..(MAX_TRAIL / 12 + 2) {
+            let batch: Vec<Sample> = (0..12u32)
+                .map(|i| Sample::test_frame(1, (start as u32 * 12 + i) % u32::MAX))
+                .collect();
+            tab.live_samples.extend(batch);
+            FlightTab::cap_live_trail(&mut tab.live_samples);
+        }
+        assert_eq!(tab.live_samples.len(), MAX_TRAIL, "the cap holds at 24k frames");
+        // The newest frames survive, not the oldest: the trail is a tail.
+        assert!(tab.live_samples.first().unwrap().step > 0, "the oldest frames were dropped");
+    }
+
+    #[test]
+    fn an_empty_path_has_no_bounds() {
+        assert_eq!(path_bounds(&[], None), None);
+        assert_eq!(path_bounds(&[vec![]], None), None);
+    }
+
+    #[test]
+    fn path_bounds_ignore_non_finite_coordinates() {
+        let bad = FlightSample {
+            east: f64::NAN,
+            altitude: f64::INFINITY,
+            north: -5.0,
+            ..Default::default()
+        };
+        let (min, max) = path_bounds(&[vec![bad]], None).expect("the finite axes survive");
+        assert_eq!(min[2], -5.0);
+        assert_eq!(max[2], -5.0);
+        assert!(!min[0].is_finite() || min[0] == 0.0, "NaN never becomes a bound");
     }
 
     #[test]

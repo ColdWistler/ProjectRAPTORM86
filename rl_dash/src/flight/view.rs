@@ -4,8 +4,6 @@
 //! fractions out), so the GPUI view in `ui/flight.rs` draws it and the tests
 //! assert the geometry without a renderer.
 
-use crate::flight::wire::Sample;
-
 /// Camera around an orbit target, in display space.
 ///
 /// Display axes: `x` = east, `y` = altitude, `z` = north. Samples store NED,
@@ -132,15 +130,6 @@ impl Projector {
 }
 
 /// Display-space coordinates of a sample: `[east, altitude, north]`.
-#[allow(dead_code)]
-pub fn display_point(sample: &Sample) -> [f32; 3] {
-    [
-        sample.east as f32,
-        sample.altitude as f32,
-        sample.north as f32,
-    ]
-}
-
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -163,40 +152,6 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
         [0.0, 0.0, 0.0]
     } else {
         [a[0] / len, a[1] / len, a[2] / len]
-    }
-}
-
-/// Bounds of every path sample plus the latest one.
-#[allow(dead_code)]
-pub fn bounds(paths: &[&[Sample]], latest: Option<&Sample>) -> Option<([f32; 3], [f32; 3])> {
-    let mut min = [f32::INFINITY; 3];
-    let mut max = [f32::NEG_INFINITY; 3];
-    let mut any = false;
-    for sample in paths.iter().flat_map(|p| p.iter()).chain(latest) {
-        let p = display_point(sample);
-        for axis in 0..3 {
-            min[axis] = min[axis].min(p[axis]);
-            max[axis] = max[axis].max(p[axis]);
-        }
-        any = true;
-    }
-    any.then_some((min, max))
-}
-
-/// Altitude range of a set of paths, for the colour ramp.
-#[allow(dead_code)]
-pub fn altitude_range(paths: &[&[Sample]]) -> (f32, f32) {
-    let mut min = f32::INFINITY;
-    let mut max = f32::NEG_INFINITY;
-    for sample in paths.iter().flat_map(|p| p.iter()) {
-        let altitude = sample.altitude as f32;
-        min = min.min(altitude);
-        max = max.max(altitude);
-    }
-    if min.is_finite() && max.is_finite() {
-        (min, max)
-    } else {
-        (0.0, 1.0)
     }
 }
 
@@ -230,6 +185,7 @@ fn lerp_channel(a: u8, b: u8, t: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flight::wire::Sample;
 
     fn size() -> (f32, f32) {
         (1_000.0, 800.0)
@@ -280,21 +236,6 @@ mod tests {
         camera.fit([5.0, 1_000.0, 5.0], [5.0, 1_000.0, 5.0]);
         assert_eq!(camera.target, [5.0, 1_000.0, 5.0]);
         assert!(camera.distance.is_finite() && camera.distance >= 80.0);
-    }
-
-    #[test]
-    fn bounds_cover_every_path_and_the_latest_sample() {
-        let mut a = Sample::test_frame(0, 0);
-        a.east = -50.0;
-        a.altitude = 900.0;
-        let mut b = Sample::test_frame(0, 1);
-        b.east = 150.0;
-        b.altitude = 1_200.0;
-        let mut latest = Sample::test_frame(0, 2);
-        latest.north = 300.0;
-        let (min, max) = bounds(&[&[a, b][..]], Some(&latest)).unwrap();
-        assert_eq!(min, [-50.0, 900.0, 0.0]);
-        assert_eq!(max, [150.0, 1_200.0, 300.0]);
     }
 
     #[test]
