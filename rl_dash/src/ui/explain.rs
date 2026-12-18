@@ -508,7 +508,7 @@ fn tree_canvas(ex: &crate::state::ExplainSnapshot) -> Div {
                         origin + Point::new(px(rect[0] + 4.0), px(rect[1] + 2.0)),
                         label.clone(),
                         10.0,
-                        gpui::black().into(),
+                        gpui::black(),
                     );
                 }
             },

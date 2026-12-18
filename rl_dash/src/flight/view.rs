@@ -203,8 +203,8 @@ mod tests {
         let camera = front_camera();
         let projector = camera.projector(size());
         let ((x, y), depth) = projector.project([100.0, 100.0, 0.0]).unwrap();
-        assert!(x >= 0.0 && x <= 1_000.0, "{x}");
-        assert!(y >= 0.0 && y <= 800.0, "{y}");
+        assert!((0.0..=1_000.0).contains(&x), "{x}");
+        assert!((0.0..=800.0).contains(&y), "{y}");
         assert!(depth > 0.0);
         let ((cx, cy), _) = projector.project([0.0, 0.0, 0.0]).unwrap();
         assert!((cx - 500.0).abs() < 0.5, "{cx}");

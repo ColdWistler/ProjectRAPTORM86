@@ -124,7 +124,6 @@ pub struct Sample {
 }
 
 impl Sample {
-    #[allow(dead_code)]
     /// `true` when this sample ends its episode.
     #[allow(dead_code)]
     pub fn is_episode_end(&self) -> bool {

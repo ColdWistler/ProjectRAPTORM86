@@ -482,7 +482,7 @@ fn heatmap_grid(rows: &[&RunSnapshot], _key: &str) -> HeatmapGrid {
         })
         .fold(0.0f64, f64::max);
     let total = max_iter as usize + 1;
-    let cols = total.min(MAX_COLS).max(1);
+    let cols = total.clamp(1, MAX_COLS);
     let bucket = (total as f64 / cols as f64).ceil().max(1.0) as usize;
 
     let mut cells = Vec::with_capacity(rows.len());
@@ -1763,9 +1763,10 @@ mod tests {
     }
 
     fn snap_with(runs: Vec<RunSnapshot>) -> DashboardSnapshot {
-        let mut s = DashboardSnapshot::default();
-        s.runs = runs;
-        s
+        DashboardSnapshot {
+            runs,
+            ..Default::default()
+        }
     }
 
     #[test]

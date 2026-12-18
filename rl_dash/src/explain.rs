@@ -2096,33 +2096,35 @@ impl ExplainTab {
     /// `load_episode`, `load_obs_episode`) never reach the UI.
     pub fn snapshot(&mut self, run: Option<&RunModel>) -> ExplainSnapshot {
         self.sync(run);
-        let mut snap = ExplainSnapshot::default();
-        snap.active_run = run.map(|r| r.run_id());
-        snap.checkpoint_dir = self.checkpoint_dir.clone();
-        snap.ontology_path = self.ontology_path.clone();
-        snap.ontology_error = self.ontology_error.clone();
-        snap.ontology_bound = self
-            .bound_ontology
-            .as_ref()
-            .map(|b| format!("{} · {} channels", b.version(), b.channel_count()));
-        snap.selected_iteration = self.selected_iteration;
-        snap.selected_episode = self.selected_episode;
-        snap.action_dim = self.action_dim;
-        snap.ig_steps = self.ig_steps;
-        snap.status = self.status.clone();
-        snap.heatmap_error = self.heatmap_error.clone();
-        snap.computing_heatmap = self.computing_heatmap;
-        snap.selected_cell = self.selected_cell;
-        snap.collapsed = self.tree_collapsed.iter().cloned().collect();
-        snap.counterfactual_error = self.counterfactual_error.clone();
-        snap.counterfactual_base = self.counterfactual_base.clone();
-        snap.counterfactual_before = self.counterfactual_before.clone();
-        snap.counterfactual_after = self.counterfactual_result.clone();
-        snap.counterfactual_patches = self
-            .counterfactual_patches
-            .iter()
-            .map(|(i, v)| (*i, f64::from(*v)))
-            .collect();
+        let mut snap = ExplainSnapshot {
+            active_run: run.map(|r| r.run_id()),
+            checkpoint_dir: self.checkpoint_dir.clone(),
+            ontology_path: self.ontology_path.clone(),
+            ontology_error: self.ontology_error.clone(),
+            ontology_bound: self
+                .bound_ontology
+                .as_ref()
+                .map(|b| format!("{} · {} channels", b.version(), b.channel_count())),
+            selected_iteration: self.selected_iteration,
+            selected_episode: self.selected_episode,
+            action_dim: self.action_dim,
+            ig_steps: self.ig_steps,
+            status: self.status.clone(),
+            heatmap_error: self.heatmap_error.clone(),
+            computing_heatmap: self.computing_heatmap,
+            selected_cell: self.selected_cell,
+            collapsed: self.tree_collapsed.iter().cloned().collect(),
+            counterfactual_error: self.counterfactual_error.clone(),
+            counterfactual_base: self.counterfactual_base.clone(),
+            counterfactual_before: self.counterfactual_before.clone(),
+            counterfactual_after: self.counterfactual_result.clone(),
+            counterfactual_patches: self
+                .counterfactual_patches
+                .iter()
+                .map(|(i, v)| (*i, *v))
+                .collect(),
+            ..Default::default()
+        };
 
         let Some(run) = run else {
             snap.blocked_reason = Some("no run selected".to_string());
@@ -2242,7 +2244,7 @@ impl ExplainTab {
                         snap.concept_lines = bound
                             .map(|b| {
                                 ontology_view::ranked_concept_lines(
-                                    &ontology_view::sample_tree(&b, &names, rows),
+                                    &ontology_view::sample_tree(b, &names, rows),
                                     3,
                                 )
                             })

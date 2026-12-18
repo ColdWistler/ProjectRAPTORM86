@@ -337,7 +337,7 @@ impl ViewState {
     }
 
     /// Path slices for the samples the view should draw.
-    pub fn split<'a>(samples: &'a [Sample]) -> Vec<&'a [Sample]> {
+    pub fn split(samples: &[Sample]) -> Vec<&[Sample]> {
         split_by_episode(samples)
     }
 }

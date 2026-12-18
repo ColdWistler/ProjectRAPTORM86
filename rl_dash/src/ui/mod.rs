@@ -29,7 +29,9 @@ use crate::state::UiCommand;
 
 // ── palette ────────────────────────────────────────────────────────────
 
-pub const WINDOW_BG: u32 = 0x09_0f_16;
+// Grouped to dodge clippy's mistyped-literal-suffix lint: a trailing `_16`
+// reads like a forgotten `i16` suffix.
+pub const WINDOW_BG: u32 = 0x09_0f16;
 pub const PANEL_BG: u32 = 0x0e_15_20;
 pub const CARD_BG: u32 = 0x18_1f_2c;
 pub const CARD_BORDER: u32 = 0x37_48_60;
@@ -55,15 +57,16 @@ pub fn palette_color(i: usize) -> Hsla {
     gpui::rgb(PALETTE[i % PALETTE.len()]).into()
 }
 
+/// The boxed closure a [`Callback`] hands to the listener it wraps.
+pub type CallbackFn = Box<dyn FnMut(&mut App)>;
+
 /// A `FnOnce`/`FnMut` callback that can cross a `'static` listener boundary.
 #[derive(Clone)]
-pub struct Callback(Rc<RefCell<Option<Box<dyn FnMut(&mut App)>>>>);
+pub struct Callback(Rc<RefCell<Option<CallbackFn>>>);
 
 impl Callback {
     pub fn new(f: impl FnMut(&mut App) + 'static) -> Self {
-        Self(Rc::new(RefCell::new(Some(
-            Box::new(f) as Box<dyn FnMut(&mut App)>
-        ))))
+        Self(Rc::new(RefCell::new(Some(Box::new(f) as CallbackFn))))
     }
 
     pub fn run(&self, cx: &mut App) {

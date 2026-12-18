@@ -307,6 +307,9 @@ const MARGIN_BOTTOM: f32 = 20.0;
 /// this chart by the caller. The crosshair is drawn when it is inside the plot
 /// area; the value readout rides on the plot. Hovering the details line shows
 /// `note` (the run's manifest).
+// Eight distinct inputs: the metric identity, its spec, geometry, the hover
+// target, the view handle and the manifest line each stand on their own.
+#[allow(clippy::too_many_arguments)]
 pub fn metric_chart(
     key: &str,
     spec: &ChartSpec,

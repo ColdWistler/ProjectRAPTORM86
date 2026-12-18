@@ -235,7 +235,6 @@ pub fn timeline_x(step: u32, max_step: u32, rect: (f32, f32)) -> f32 {
 }
 
 /// Find the marker entry at a given position, if within 8px.
-#[allow(dead_code)]
 /// Returns the marker's `entry` index (not its position in the slice).
 /// Pure function for testability.
 #[allow(dead_code)]

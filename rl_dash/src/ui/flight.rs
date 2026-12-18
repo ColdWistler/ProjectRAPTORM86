@@ -361,6 +361,9 @@ fn altitude_range(paths: &[Vec<FlightSample>]) -> (f32, f32) {
     }
 }
 
+// Everything the scene needs: the decoded geometry, the camera state, the HUD
+// lines, the error/note strings and the paint context.
+#[allow(clippy::too_many_arguments)]
 fn draw_scene(
     scene: &FlightScene,
     vs: &ViewState,
@@ -470,7 +473,7 @@ fn draw_scene(
                 origin + Point::new(px(p[0]), px(p[1])),
                 origin + Point::new(px(nose[0]), px(nose[1])),
             ],
-            gpui::white().into(),
+            gpui::white(),
             2.0,
         );
         paint_rect(
@@ -479,7 +482,7 @@ fn draw_scene(
                 origin: origin + Point::new(px(p[0] - 3.5), px(p[1] - 3.5)),
                 size: gpui::size(px(7.0), px(7.0)),
             },
-            gpui::white().into(),
+            gpui::white(),
             3.5,
         );
         paint_rect(

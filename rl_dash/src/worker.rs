@@ -651,7 +651,7 @@ impl SysHistory {
 
         let mut rx_total = 0u64;
         let mut tx_total = 0u64;
-        for (_, net) in &*networks {
+        for (_, net) in networks {
             rx_total += net.total_received();
             tx_total += net.total_transmitted();
         }
@@ -1026,7 +1026,7 @@ mod tests {
         assert!(snap.runs.is_empty());
         assert!(snap.banner.is_some(), "an empty runs root is explained");
         assert!(
-            snap.system.cpu_per_core.len() > 0,
+            !snap.system.cpu_per_core.is_empty(),
             "sysinfo sampled on the worker"
         );
         assert!(snap.flight.runs.is_empty());
