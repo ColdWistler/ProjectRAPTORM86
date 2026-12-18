@@ -10,7 +10,9 @@ and `0.3.0` (2026-12-07) are the tagged builds of the workspace.
 
 ## [Unreleased]
 
-## 0.4.0 — 2026-12-14 (early build)
+## 0.4.0 — 2026-12-18
+
+First stable build of the new UI tech: `rl_dash` ships on the GPUI stack (replacing the previous egui UI), with the visual Explain dashboard and supporting build/CI updates.
 
 ### Added
 

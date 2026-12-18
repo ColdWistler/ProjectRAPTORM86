@@ -407,7 +407,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Guide | Scope |
 |-------|-------|
-| [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) | Decision traces, conformance guidelines, obs sidecar, attribution, visual Explain dashboard **(0.4.0 early build)** |
+| [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) | Decision traces, conformance guidelines, obs sidecar, attribution, visual Explain dashboard **(0.4.0, first stable build of the new GPUI UI)** |
 | [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) | Trainer CLI, algorithms, hyper-parameters, telemetry, dashboard |
 | [`docs/rl_mission_guide.md`](docs/rl_mission_guide.md) | 35-ch mission contract, scenarios, heuristic, evaluation |
 | [`docs/rl_weather_guide.md`](docs/rl_weather_guide.md) | Weather observation/reward/curriculum integration |
@@ -419,7 +419,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Version | Date | Highlights |
 |---------|------|------------|
-| **v0.4.0 (early build)** | 2026-12-14 | Visual Explain dashboard: episode overview, ranked concept/driver/violation bars, drawn ontology decision tree (IG complete per action dim), clickable notable-decision timeline, and shared report/snapshot overview |
+| **v0.4.0** | 2026-12-18 | First stable build of the new GPUI UI tech. Visual Explain dashboard: episode overview, ranked concept/driver/violation bars, drawn ontology decision tree (IG complete per action dim), clickable notable-decision timeline, and shared report/snapshot overview |
 | **v0.3.0** | 2026-12-07 | Decision tracing and explainability: per-iteration decision traces, obs sidecar (stream v3), Explain tab with IG/saliency heatmaps and counterfactuals, conformance guidelines, audit export |
 | **v0.2.0** | 2026-12-02 | Variable sweep (M-SWEEP Mini), engine-out thrust logic, 35-ch mission contract, 5 training algos, native dashboard, full validation suite |
 | v0.1.x | 2026-10 | Initial physics, GDExtension, PPO avionics training, wind tunnel |
