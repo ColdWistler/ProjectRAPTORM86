@@ -94,7 +94,7 @@ flowchart LR
     Env -.-> Aero
     Env -.-> Weather
     Trainer --> Metrics
-    Metrics -.-> Dashboard["📈 rl_dash (egui)\nLive follow, compare, heatmap"]
+    Metrics -.-> Dashboard["📈 rl_dash (GPUI)\nLive follow, compare, heatmap"]
 ```
 
 ---
@@ -124,7 +124,7 @@ Screenshots from the Flight Lab front-end — launch it with `godot --path godot
 | `flight_core/` | Physics engine + RL weather layer. Zero deps on Godot. |
 | `flight_gd/` | `godot-rust` GDExtension — `FlightSimNode`, `WindTunnelNode`, `WeatherSystem`. |
 | `rl_agent/` | Burn-based RL trainer (PPO, A2C, D3QN, SAC, TD3 + `heuristic`/`hybrid` eval). CPU ndarray / GPU wgpu, auto backend. |
-| `rl_dash/` | Native egui desktop dashboard — live-follows runs, comparison charts, heatmaps, summary tables. |
+| `rl_dash/` | Native GPUI desktop dashboard — live-follows runs, comparison charts, heatmaps, summary tables. All IO/sysinfo/flight decoding happens on a worker thread; the UI only renders snapshots. |
 | `godot/` | Godot 4.7 project — scenes, procedural models, camera, HUD, terrain, smoke. |
 
 **Configuration:** All aircraft mass/aero/geometry lives in TOML (`aircraft.toml`, `m_sweep_mini.toml`, `TwinEngine.toml`, `Engine.toml`, `MQI.toml`).
@@ -171,7 +171,7 @@ Screenshots from the Flight Lab front-end — launch it with `godot --path godot
 | **Backends** | CPU (ndarray) / GPU (wgpu/Vulkan) — `--backend auto` probes & picks |
 | **Telemetry** | `runs/<run_id>/` → `metrics.jsonl` + `run.json` manifest |
 | **Explainability** | Per-iteration decision traces, conformance guidelines, an obs sidecar for exact attribution, and an Explain tab in `rl_dash` (rationale, IG heatmaps, counterfactuals, Markdown/HTML audit export) — see [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) |
-| **Dashboards** | Godot live chart • `rl_dash` native egui app • browser HTML report |
+| **Dashboards** | Godot live chart • `rl_dash` native GPUI app • browser HTML report |
 
 ### Decision Tracing & Explainability
 
@@ -242,14 +242,19 @@ stateDiagram-v2
 ## Quick Start
 
 ```bash
-# 1. Build the GDExtension (release for speed, debug for editor)
-cargo build -p flight_gd --release
-mkdir -p godot/bin
-cp target/release/libflight_gd.so godot/bin/libflight_gd.release.so
+# 1. Build the GDExtension (release for speed, debug for the editor)
+scripts/build_gdext.sh            # debug → godot/bin/libflight_gd.debug.so
+scripts/build_gdext.sh --release  # release → godot/bin/libflight_gd.release.so
 
 # 2. Launch
 godot --path godot
 ```
+
+The build uses godot-rust's `api-custom` feature: the extension API JSON is
+dumped from the local Godot binary (path in `.cargo/config.toml`), so the bindings
+always match the engine that opens the project. The engine must therefore be
+present on every machine that builds the workspace — bump the path or run
+`export GDRUST_GODOT_BIN=/path/to/godot` if Godot lives elsewhere.
 
 The main menu opens. Pick **Flight Sim** (trimmed cruise at 1000 m / 60 m/s) or **Wind Tunnel**.
 
@@ -314,6 +319,7 @@ cargo run -p rl_agent --release -- --mode train --algo ppo --backend auto --miss
 cargo run -p rl_agent --release -- --mode eval-suite --mission mission --model heuristic
 
 # Launch native dashboard (live-follows newest run, or compare any runs)
+# GPUI needs the usual Linux desktop deps (X11/Wayland, Vulkan, fontconfig).
 cargo run -p rl_dash --release
 ```
 

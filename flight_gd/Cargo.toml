@@ -8,4 +8,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 flight_core = { path = "../flight_core" }
-godot = { version = "0.5", features = ["api-4-7"] }
+# Compile bindings against the local Godot 4.8 engine instead of a prebuilt API json.
+# The `api-custom` feature dumps extension_api.json from $GDRUST_GODOT_BIN at build time;
+# see scripts/build_gdext.sh.
+godot = { version = "0.5.6", features = ["api-custom"] }

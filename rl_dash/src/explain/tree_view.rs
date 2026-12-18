@@ -1,6 +1,31 @@
 use crate::explain::charts::edge_width;
-use eframe::egui;
 use rl_agent::ontology::{ChannelValue, NodeValue};
+
+/// A 2D point in layout space (kept UI-free so the layout is testable).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pt {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Pt {
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// A 2D size in layout space.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sz {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Sz {
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
 use std::collections::BTreeSet;
 
 #[allow(dead_code)]
@@ -35,8 +60,8 @@ pub struct SceneNode {
     pub magnitude: f32,
     pub coverage: String,
     pub depth: usize,
-    pub pos: egui::Pos2,
-    pub size: egui::Vec2,
+    pub pos: Pt,
+    pub size: Sz,
     pub is_channel: bool,
 }
 
@@ -53,11 +78,12 @@ pub struct SceneEdge {
 pub struct TreeScene {
     pub nodes: Vec<SceneNode>,
     pub edges: Vec<SceneEdge>,
-    pub size: egui::Vec2,
+    pub size: Sz,
     pub hidden: usize,
 }
 
 /// Hit test result from `draw_tree`.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TreeHit {
     pub clicked: Option<String>,
@@ -111,7 +137,7 @@ pub fn layout_tree(
         return TreeScene {
             nodes,
             edges,
-            size: egui::vec2(0.0, 0.0),
+            size: Sz::new(0.0, 0.0),
             hidden: 0,
         };
     }
@@ -174,8 +200,8 @@ pub fn layout_tree(
                 magnitude,
                 coverage,
                 depth,
-                pos: egui::Pos2::new(x, *cursor_y),
-                size: egui::Vec2::new(c.layer_width, c.node_height),
+                pos: Pt::new(x, *cursor_y),
+                size: Sz::new(c.layer_width, c.node_height),
                 is_channel: false,
             };
             nodes.push(scene_node);
@@ -197,11 +223,11 @@ pub fn layout_tree(
                     magnitude: ch_magnitude,
                     coverage: ch_coverage,
                     depth: depth + 1,
-                    pos: egui::Pos2::new(
+                    pos: Pt::new(
                         (depth + 1) as f32 * (c.layer_width + c.layer_gap),
                         *cursor_y,
                     ),
-                    size: egui::Vec2::new(c.layer_width, c.node_height),
+                    size: Sz::new(c.layer_width, c.node_height),
                     is_channel: true,
                 };
                 nodes.push(scene_node);
@@ -236,8 +262,8 @@ pub fn layout_tree(
                 magnitude,
                 coverage,
                 depth,
-                pos: egui::Pos2::new(x, *cursor_y),
-                size: egui::Vec2::new(c.layer_width, c.node_height),
+                pos: Pt::new(x, *cursor_y),
+                size: Sz::new(c.layer_width, c.node_height),
                 is_channel: false,
             };
             nodes.push(scene_node);
@@ -318,13 +344,13 @@ pub fn layout_tree(
     }
 
     let scene_size = if nodes.is_empty() {
-        egui::vec2(0.0, 0.0)
+        Sz::new(0.0, 0.0)
     } else {
         let max_x: f32 = nodes
             .iter()
             .map(|n| n.pos.x + n.size.x)
             .fold(0.0, |a, b| a.max(b));
-        egui::vec2(max_x + c.layer_width, cursor_y - c.row_gap)
+        Sz::new(max_x + c.layer_width, cursor_y - c.row_gap)
     };
 
     TreeScene {
@@ -336,104 +362,6 @@ pub fn layout_tree(
 }
 
 /// Render the tree scene and return hit test results.
-pub fn draw_tree(ui: &mut egui::Ui, id_salt: &str, scene: &TreeScene) -> TreeHit {
-    let mut hit = TreeHit::default();
-    let id = ui.make_persistent_id(id_salt);
-    let response = ui.allocate_response(scene.size, egui::Sense::click());
-
-    let painter = ui.painter_at(response.rect);
-    let origin = response.rect.min.to_vec2();
-
-    // Draw edges first (behind nodes)
-    let node_map: std::collections::HashMap<_, _> =
-        scene.nodes.iter().map(|n| (n.id.clone(), n)).collect();
-    for edge in &scene.edges {
-        if let (Some(from), Some(to)) = (node_map.get(&edge.from), node_map.get(&edge.to)) {
-            let from_pos =
-                origin + from.pos.to_vec2() + egui::vec2(from.size.x / 2.0, from.size.y / 2.0);
-            let to_pos = origin + to.pos.to_vec2() + egui::vec2(to.size.x / 2.0, to.size.y / 2.0);
-            let color = if edge.net >= 0.0 {
-                egui::Color32::from_rgba_unmultiplied(0, 128, 0, 96)
-            } else {
-                egui::Color32::from_rgba_unmultiplied(128, 0, 0, 96)
-            };
-            painter.line_segment(
-                [from_pos.to_pos2(), to_pos.to_pos2()],
-                egui::Stroke::new(edge.width, color),
-            );
-        }
-    }
-
-    // Draw nodes and check hover/click
-    for node in &scene.nodes {
-        let rect = egui::Rect::from_min_size((origin + node.pos.to_vec2()).to_pos2(), node.size);
-        let node_response = ui.interact(rect, id.with(&node.id), egui::Sense::click());
-
-        // Node fill is diverging by signed net (warm positive, cool negative),
-        // kept light enough for the printed numbers to stay readable.
-        let bg_color = if node.net > 0.0 {
-            if node.is_channel {
-                egui::Color32::from_rgb(232, 246, 232)
-            } else {
-                egui::Color32::from_rgb(214, 239, 214)
-            }
-        } else if node.net < 0.0 {
-            if node.is_channel {
-                egui::Color32::from_rgb(248, 232, 232)
-            } else {
-                egui::Color32::from_rgb(242, 214, 214)
-            }
-        } else {
-            egui::Color32::from_rgb(235, 235, 235)
-        };
-        // Channel leaves are pills; concepts use soft rounded rectangles.
-        let rounding = if node.is_channel {
-            node.size.y / 2.0
-        } else {
-            4.0
-        };
-        painter.rect_filled(rect, rounding, bg_color);
-        painter.rect_stroke(
-            rect,
-            rounding,
-            egui::Stroke::new(1.0, egui::Color32::from_gray(128)),
-            egui::StrokeKind::Inside,
-        );
-
-        // Node label, with the coverage badge right-aligned beside it.
-        let text_color = if node.net >= 0.0 {
-            egui::Color32::from_rgb(0, 100, 0)
-        } else {
-            egui::Color32::from_rgb(100, 0, 0)
-        };
-        painter.text(
-            rect.left_center() + egui::vec2(6.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            &node.label,
-            egui::FontId::proportional(12.0),
-            text_color,
-        );
-        if !node.coverage.is_empty() && !node.is_channel {
-            painter.text(
-                rect.right_center() - egui::vec2(6.0, 0.0),
-                egui::Align2::RIGHT_CENTER,
-                &node.coverage,
-                egui::FontId::proportional(9.0),
-                egui::Color32::from_gray(90),
-            );
-        }
-
-        if node_response.hovered() {
-            hit.hovered = Some(node.id.clone());
-        }
-        if node_response.clicked() {
-            hit.clicked = Some(node.id.clone());
-        }
-    }
-
-    hit
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
