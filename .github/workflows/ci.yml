@@ -9,6 +9,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # rl_dash links gpui, which needs the X11 and xkbcommon client libraries.
+      # The ubuntu-latest image ships none of their -dev packages, so the test
+      # binary cannot link without them (rust-lld: unable to find library -lxcb).
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
