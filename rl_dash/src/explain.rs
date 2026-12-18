@@ -825,13 +825,6 @@ impl ExplainTab {
         self.ontology_path = path;
     }
 
-    /// Action-dimension labels for the switcher (heatmap labels, else the
-    /// four defaults), so a wider policy is named rather than guessed.
-    #[allow(dead_code)]
-    pub fn action_labels(&self) -> Vec<String> {
-        action_labels_for(self.heatmap_data.as_ref())
-    }
-
     pub fn select_cell(&mut self, cell: Option<(usize, usize)>) {
         match cell {
             Some((row, dim)) => self.set_focus(row, dim),
