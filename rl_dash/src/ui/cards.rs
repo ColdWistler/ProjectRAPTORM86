@@ -534,7 +534,8 @@ fn heatmap_canvas(grid: &HeatmapGrid) -> Div {
         .border_1()
         .border_color(gpui::rgb(CARD_BORDER))
         .child(gpui::canvas(
-            move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, _cx: &mut App| {
+            |_, _, _| {},
+            move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, _cx: &mut App| {
                 for (origin, size, fill) in &cells {
                     paint_rect(
                         window,
@@ -547,7 +548,6 @@ fn heatmap_canvas(grid: &HeatmapGrid) -> Div {
                     );
                 }
             },
-            |_, _, _window: &mut Window, _cx: &mut App| {},
         ))
 }
 
@@ -746,9 +746,11 @@ pub fn scatter_panel(
                     .border_1()
                     .border_color(gpui::rgb(CARD_BORDER))
                     .child(gpui::canvas(
+                        |_, _, _| {},
                         {
                             let dots = dots.clone();
                             move |bounds: gpui::Bounds<gpui::Pixels>,
+                                  _,
                                   window: &mut Window,
                                   cx: &mut App| {
                                 let w = f32::from(bounds.size.width);
@@ -779,7 +781,6 @@ pub fn scatter_panel(
                                 );
                             }
                         },
-                        |_, _, _window: &mut Window, _cx: &mut App| {},
                     )),
             ),
     );
@@ -1195,13 +1196,13 @@ fn sparkline(values: &[f64], width: f32, height: f32, color: gpui::Hsla) -> Div 
         .w(px(width))
         .h(px(height))
         .child(gpui::canvas(
+            |_, _, _| {},
             {
                 let pts = pts.clone();
-                move |_: gpui::Bounds<gpui::Pixels>, window: &mut Window, _cx: &mut App| {
+                move |_: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, _cx: &mut App| {
                     paint_polyline(window, &pts, color, 1.5);
                 }
             },
-            |_, _, _window: &mut Window, _cx: &mut App| {},
         ))
 }
 

@@ -254,9 +254,10 @@ fn concept_trend_chart(spec: &ChartSpec) -> Div {
         .border_1()
         .border_color(gpui::rgb(CARD_BORDER))
         .child(gpui::canvas(
+            |_, _, _| {},
             {
                 let spec = spec.clone();
-                move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, _cx: &mut App| {
+                move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, _cx: &mut App| {
                     let plot = gpui::Bounds {
                         origin: bounds.origin + Point::new(px(8.0), px(6.0)),
                         size: gpui::size(
@@ -282,7 +283,6 @@ fn concept_trend_chart(spec: &ChartSpec) -> Div {
                     }
                 }
             },
-            |_, _, _window: &mut Window, _cx: &mut App| {},
         ))
 }
 
@@ -479,7 +479,8 @@ fn tree_canvas(ex: &crate::state::ExplainSnapshot) -> Div {
         .border_1()
         .border_color(gpui::rgb(CARD_BORDER))
         .child(gpui::canvas(
-            move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+            |_, _, _| {},
+            move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
                 let origin = bounds.origin;
                 // Edges first, boxes on top.
                 for (a, b, width) in &edges {
@@ -518,7 +519,6 @@ fn tree_canvas(ex: &crate::state::ExplainSnapshot) -> Div {
                     );
                 }
             },
-            |_, _, _window: &mut Window, _cx: &mut App| {},
         ))
 }
 

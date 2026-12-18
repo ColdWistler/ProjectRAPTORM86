@@ -280,13 +280,13 @@ fn history_chart(spec: &ChartSpec, label: &str) -> Div {
         .border_1()
         .border_color(gpui::rgb(CARD_BORDER))
         .child(gpui::canvas(
+            |_, _, _| {},
             {
                 let spec = spec.clone();
-                move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+                move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
                     draw_history(&spec, bounds, window, cx);
                 }
             },
-            |_, _, _window: &mut Window, _cx: &mut App| {},
         ))
 }
 

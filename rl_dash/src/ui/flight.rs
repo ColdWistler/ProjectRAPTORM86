@@ -227,6 +227,7 @@ fn viewport(
             }
         })
         .child(gpui::canvas(
+            |_, _, _| {},
             {
                 // Project before the canvas: the paint closure moves only the
                 // screen-space geometry, never a 24 k-sample clone.
@@ -234,11 +235,10 @@ fn viewport(
                 let hud = hud_lines(flight);
                 let error = flight.error.clone();
                 let note = flight.note.clone();
-                move |bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App| {
+                move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
                     draw_scene(&scene, &vs, &hud, error.as_deref(), &note, bounds, window, cx)
                 }
             },
-            |_, _, _window: &mut Window, _cx: &mut App| {},
         ))
 }
 

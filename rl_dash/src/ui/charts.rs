@@ -383,16 +383,17 @@ pub fn metric_chart(
                         .ok();
                     }
                 })
+                // Draw in the *paint* callback, not prepaint: GPUI prepaints the
+                // whole tree before painting any of it, so primitives added in
+                // prepaint sink beneath the plot's opaque background and vanish.
                 .child(
                     canvas(
+                        |_, _, _| {},
                         {
                             let spec = spec.clone();
-                            move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                            move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
                                 draw_chart(&spec, bounds, hover_pos, window, cx)
                             }
-                        },
-                        |_, _, window: &mut Window, _cx: &mut App| {
-                            let _ = window;
                         },
                     )
                     .w_full()
@@ -723,6 +724,35 @@ fn paint_dashed(window: &mut Window, pts: &[Point<Pixels>], color: Hsla, width: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: GPUI prepaints the whole tree before painting any of it.
+    /// Drawing from a canvas's prepaint closure puts primitives underneath the
+    /// parent's opaque background, so the frames render but the lines vanish.
+    /// Every custom canvas must draw from its paint closure instead.
+    #[test]
+    fn canvas_drawing_is_never_left_in_prepaint() {
+        // Built from fragments so the forbidden literals do not appear in this
+        // file (which is itself one of the scanned sources).
+        let noops = [
+            ["|_, _, ", "_window: &mut Window, _cx: &mut App| {}"].concat(),
+            ["|_, _, ", "window: &mut Window, _cx: &mut App| {"].concat(),
+        ];
+        let sources = [
+            include_str!("charts.rs"),
+            include_str!("cards.rs"),
+            include_str!("explain.rs"),
+            include_str!("flight.rs"),
+            include_str!("system.rs"),
+        ];
+        for src in sources {
+            for noop in &noops {
+                assert!(
+                    !src.contains(noop),
+                    "a canvas left its drawing in prepaint (paint closure is a noop)"
+                );
+            }
+        }
+    }
 
     #[test]
     fn chart_scale_maps_y_range() {
