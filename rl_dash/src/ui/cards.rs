@@ -4,18 +4,16 @@
 
 use gpui::{div, prelude::*, px, App, Div, Hsla, Point, Window};
 
-use super::charts::{
-    self, BandSpec, ChartSpec, SeriesSpec,
-};
+use super::charts::{self, BandSpec, ChartSpec, SeriesSpec};
 use super::{
     bar, card, cmd_selectable, label, label_colored, label_muted, label_strong, paint_polyline,
-    paint_rect, paint_text, BAD, CARD_BORDER, CARD_BG, GOOD, PALETTE, TEXT_MUTED, WARN,
+    paint_rect, paint_text, BAD, CARD_BG, CARD_BORDER, GOOD, PALETTE, TEXT_MUTED, WARN,
 };
 use crate::state::{GroupMode, RunSnapshot, UiCommand, ViewMode};
 use crate::{best_so_far, friendly_run_short, log10_pts, lower_is_better, smooth, METRICS};
 
 use super::root::RootView;
-use super::{Callback, poke};
+use super::{poke, Callback};
 
 /// Metrics judged against their own rolling baseline.
 const ALERT_RULES: &[(&str, &str, bool)] = &[
@@ -77,11 +75,7 @@ pub fn metric_spec_compact(
         if snap.show_evals && key == "mean_reward_per_step" {
             // eval dots come from the worker's per-run eval list; kept in the
             // snapshot's series for the chart overlay.
-            let dots: Vec<[f64; 2]> = run
-                .eval_dots
-                .iter()
-                .map(|p| [p[0], p[1]])
-                .collect();
+            let dots: Vec<[f64; 2]> = run.eval_dots.iter().map(|p| [p[0], p[1]]).collect();
             if !dots.is_empty() {
                 spec.eval_dots.push((color, dots));
             }
@@ -97,14 +91,21 @@ pub fn metric_spec_compact(
         let name = friendly_run_short(&run.id);
         if snap.seed_bands {
             if let Some(g) = &run.group_key {
-                groups.entry(g.clone()).or_default().push((run.clone(), color));
+                groups
+                    .entry(g.clone())
+                    .or_default()
+                    .push((run.clone(), color));
                 continue;
             }
         }
         spec.series.push(SeriesSpec {
             name: name.clone(),
             color_index: color,
-            pts: if snap.log_y { log10_pts(&pts) } else { pts.clone() },
+            pts: if snap.log_y {
+                log10_pts(&pts)
+            } else {
+                pts.clone()
+            },
             dashed: false,
             width: 2.0,
         });
@@ -128,7 +129,11 @@ pub fn metric_spec_compact(
                 spec.series.push(SeriesSpec {
                     name: name.clone(),
                     color_index: color,
-                    pts: if snap.log_y { log10_pts(&pts) } else { pts.clone() },
+                    pts: if snap.log_y {
+                        log10_pts(&pts)
+                    } else {
+                        pts.clone()
+                    },
                     dashed: false,
                     width: 2.0,
                 });
@@ -173,7 +178,11 @@ pub fn metric_spec_compact(
             .first()
             .map(|(r, _)| r.algo.clone())
             .unwrap_or_default();
-        let short = if algo.is_empty() { "group".to_string() } else { algo };
+        let short = if algo.is_empty() {
+            "group".to_string()
+        } else {
+            algo
+        };
         let color = members[0].1;
         let (mean, lower_pts, upper) = if snap.log_y {
             (log10_pts(&mean), log10_pts(&lower_pts), log10_pts(&upper))
@@ -192,7 +201,9 @@ pub fn metric_spec_compact(
 }
 
 fn run_in_group(snap: &crate::state::DashboardSnapshot, run: &RunSnapshot) -> bool {
-    snap.active_group.as_deref().is_none_or(|g| run.mission == g)
+    snap.active_group
+        .as_deref()
+        .is_none_or(|g| run.mission == g)
 }
 
 /// One-line summary under a chart.
@@ -284,15 +295,26 @@ fn status_strip(snap: &crate::state::DashboardSnapshot) -> Div {
             live += 1;
         }
     }
-    let active_tab = snap.active_group.clone().unwrap_or_else(|| "All".to_string());
+    let active_tab = snap
+        .active_group
+        .clone()
+        .unwrap_or_else(|| "All".to_string());
     let cards: &[(&str, String, u32)] = &[
         (
             "Visible runs",
             format!("{visible}/{total}", total = snap.runs.len()),
             if visible > 0 { GOOD } else { WARN },
         ),
-        ("Live runs", live.to_string(), if live > 0 { GOOD } else { TEXT_MUTED }),
-        ("Stale live", stale.to_string(), if stale > 0 { WARN } else { TEXT_MUTED }),
+        (
+            "Live runs",
+            live.to_string(),
+            if live > 0 { GOOD } else { TEXT_MUTED },
+        ),
+        (
+            "Stale live",
+            stale.to_string(),
+            if stale > 0 { WARN } else { TEXT_MUTED },
+        ),
         ("Active tab", active_tab, 0x78_b4_ff),
         (
             "Last poll",
@@ -341,8 +363,12 @@ pub fn detail_chart(
     view: &gpui::WeakEntity<RootView>,
     root: &RootView,
 ) -> Div {
-    let key = METRICS[snap.selected_metric.min(METRICS.len() - 1)].0.to_string();
-    let label = METRICS[snap.selected_metric.min(METRICS.len() - 1)].1.to_string();
+    let key = METRICS[snap.selected_metric.min(METRICS.len() - 1)]
+        .0
+        .to_string();
+    let label = METRICS[snap.selected_metric.min(METRICS.len() - 1)]
+        .1
+        .to_string();
     let mut col = div().flex().flex_col().gap_3().w_full();
     if snap.show_summary {
         col = col.child(card("Run summary", leaderboard_body(snap)));
@@ -406,7 +432,9 @@ pub fn heatmap_panel(
         .filter(|r| !r.series.is_empty())
         .collect();
     if rows.is_empty() {
-        return head.child(label_muted("no visible data — tick a run on the left (or train!)"));
+        return head.child(label_muted(
+            "no visible data — tick a run on the left (or train!)",
+        ));
     }
 
     let grid = heatmap_grid(&rows, metric_key);
@@ -587,7 +615,15 @@ pub fn table_panel(
         return col.child(label_muted("No visible runs."));
     }
     let headers = [
-        "run", "status", "iters", "latest", "best", "final", "wall", "env steps", "avg SPS",
+        "run",
+        "status",
+        "iters",
+        "latest",
+        "best",
+        "final",
+        "wall",
+        "env steps",
+        "avg SPS",
     ];
     let mut table = div().flex().flex_col().gap_1();
     table = table.child(
@@ -631,7 +667,9 @@ pub fn table_panel(
                         .map(charts::fmt)
                         .unwrap_or_else(|| "—".into()),
                 ))
-                .child(label(final_v.map(charts::fmt).unwrap_or_else(|| "—".into())))
+                .child(label(
+                    final_v.map(charts::fmt).unwrap_or_else(|| "—".into()),
+                ))
                 .child(label_muted(charts::fmt_duration(run.wall_secs)))
                 .child(label(
                     run.env_steps
@@ -657,8 +695,14 @@ pub fn bar_panel(
     let (_key, metric_label) = METRICS[idx];
     let mut bars: Vec<(String, f64, usize)> = Vec::new();
     for (i, run) in panel_runs(snap).iter().enumerate() {
-        let Some(last) = run.series.last() else { continue };
-        bars.push((crate::friendly_run_short(&run.id), last[1], i % PALETTE.len()));
+        let Some(last) = run.series.last() else {
+            continue;
+        };
+        bars.push((
+            crate::friendly_run_short(&run.id),
+            last[1],
+            i % PALETTE.len(),
+        ));
     }
     let col = div()
         .flex()
@@ -689,11 +733,11 @@ pub fn bar_panel(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .w(px(260.0))
-                            .child(bar((val.abs() / max_v) as f32, PALETTE[color], 14.0)),
-                    )
+                    .child(div().w(px(260.0)).child(bar(
+                        (val.abs() / max_v) as f32,
+                        PALETTE[color],
+                        14.0,
+                    )))
                     .child(label_muted(charts::fmt(val))),
             );
     }
@@ -711,12 +755,20 @@ pub fn scatter_panel(
         .child(label_muted("Latest Reward vs Env Steps"));
     let mut pts: Vec<(f64, f64, usize)> = Vec::new();
     for (i, run) in panel_runs(snap).iter().enumerate() {
-        pts.push((run.env_steps.unwrap_or(0.0), run.latest_reward.unwrap_or(0.0), i % PALETTE.len()));
+        pts.push((
+            run.env_steps.unwrap_or(0.0),
+            run.latest_reward.unwrap_or(0.0),
+            i % PALETTE.len(),
+        ));
     }
     if pts.is_empty() {
         return col.child(label_muted("No data for visible runs"));
     }
-    let max_x = pts.iter().map(|(x, _, _)| *x).fold(1.0f64, f64::max).max(1.0);
+    let max_x = pts
+        .iter()
+        .map(|(x, _, _)| *x)
+        .fold(1.0f64, f64::max)
+        .max(1.0);
     let (min_y, max_y) = pts
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, y, _)| {
@@ -733,56 +785,49 @@ pub fn scatter_panel(
         })
         .collect();
     col = col.child(
-        div()
-            .w(px(560.0))
-            .max_w(px(560.0))
-            .h(px(300.0))
-            .child(
-                div()
-                    .w_full()
-                    .h_full()
-                    .rounded_sm()
-                    .bg(gpui::rgb(0x0c_12_18))
-                    .border_1()
-                    .border_color(gpui::rgb(CARD_BORDER))
-                    .child(gpui::canvas(
-                        |_, _, _| {},
-                        {
-                            let dots = dots.clone();
-                            move |bounds: gpui::Bounds<gpui::Pixels>,
-                                  _,
-                                  window: &mut Window,
-                                  cx: &mut App| {
-                                let w = f32::from(bounds.size.width);
-                                let h = f32::from(bounds.size.height);
-                                for (frac, color) in &dots {
-                                    let c = bounds.origin
-                                        + Point::new(
-                                            px(frac[0] * (w - 20.0) + 10.0),
-                                            px(frac[1] * (h - 20.0) + 10.0),
-                                        );
-                                    paint_rect(
-                                        window,
-                                        gpui::Bounds {
-                                            origin: Point::new(c.x - px(5.0), c.y - px(5.0)),
-                                            size: gpui::size(px(10.0), px(10.0)),
-                                        },
-                                        gpui::rgb(PALETTE[*color % PALETTE.len()]).into(),
-                                        5.0,
-                                    );
-                                }
-                                paint_text(
-                                    window,
-                                    cx,
-                                    bounds.origin + Point::new(px(4.0), px(h - 14.0)),
-                                    format!("0 … {max_x:.0} env steps · y = latest reward / step"),
-                                    9.0,
-                                    gpui::rgb(TEXT_MUTED).into(),
+        div().w(px(560.0)).max_w(px(560.0)).h(px(300.0)).child(
+            div()
+                .w_full()
+                .h_full()
+                .rounded_sm()
+                .bg(gpui::rgb(0x0c_12_18))
+                .border_1()
+                .border_color(gpui::rgb(CARD_BORDER))
+                .child(gpui::canvas(|_, _, _| {}, {
+                    let dots = dots.clone();
+                    move |bounds: gpui::Bounds<gpui::Pixels>,
+                          _,
+                          window: &mut Window,
+                          cx: &mut App| {
+                        let w = f32::from(bounds.size.width);
+                        let h = f32::from(bounds.size.height);
+                        for (frac, color) in &dots {
+                            let c = bounds.origin
+                                + Point::new(
+                                    px(frac[0] * (w - 20.0) + 10.0),
+                                    px(frac[1] * (h - 20.0) + 10.0),
                                 );
-                            }
-                        },
-                    )),
-            ),
+                            paint_rect(
+                                window,
+                                gpui::Bounds {
+                                    origin: Point::new(c.x - px(5.0), c.y - px(5.0)),
+                                    size: gpui::size(px(10.0), px(10.0)),
+                                },
+                                gpui::rgb(PALETTE[*color % PALETTE.len()]).into(),
+                                5.0,
+                            );
+                        }
+                        paint_text(
+                            window,
+                            cx,
+                            bounds.origin + Point::new(px(4.0), px(h - 14.0)),
+                            format!("0 … {max_x:.0} env steps · y = latest reward / step"),
+                            9.0,
+                            gpui::rgb(TEXT_MUTED).into(),
+                        );
+                    }
+                })),
+        ),
     );
     col
 }
@@ -801,21 +846,30 @@ fn trend_row(
         .flex()
         .flex_wrap()
         .gap_3()
-        .child(
-            div()
-                .w(px(430.0))
-                .child(root.chart_for(snap, "trend:reward", "mean_reward_per_step", "Reward / step", 200.0, view)),
-        )
-        .child(
-            div()
-                .w(px(430.0))
-                .child(root.chart_for(snap, "trend:policy", "policy_loss", "Policy loss", 200.0, view)),
-        )
-        .child(
-            div()
-                .w(px(430.0))
-                .child(root.chart_for(snap, "trend:fourth", fourth.0, fourth.1, 200.0, view)),
-        )
+        .child(div().w(px(430.0)).child(root.chart_for(
+            snap,
+            "trend:reward",
+            "mean_reward_per_step",
+            "Reward / step",
+            200.0,
+            view,
+        )))
+        .child(div().w(px(430.0)).child(root.chart_for(
+            snap,
+            "trend:policy",
+            "policy_loss",
+            "Policy loss",
+            200.0,
+            view,
+        )))
+        .child(div().w(px(430.0)).child(root.chart_for(
+            snap,
+            "trend:fourth",
+            fourth.0,
+            fourth.1,
+            200.0,
+            view,
+        )))
         .child(card("Reward comparison (latest)", reward_bars_body(snap)))
 }
 
@@ -862,7 +916,10 @@ fn kpi_strip(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<Roo
                 0xc8_c8_c8,
             ),
             "sps" => (
-                primary.mean_sps.map(charts::fmt).unwrap_or_else(|| "—".into()),
+                primary
+                    .mean_sps
+                    .map(charts::fmt)
+                    .unwrap_or_else(|| "—".into()),
                 0xc8_c8_c8,
             ),
             "wall" => (charts::fmt_duration(primary.wall_secs), 0xc8_c8_c8),
@@ -870,7 +927,11 @@ fn kpi_strip(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<Roo
                 let best = stat_of(primary, key).and_then(|s| s.best);
                 (
                     best.map(charts::fmt).unwrap_or_else(|| "—".into()),
-                    if best.unwrap_or(0.0) >= 0.0 { GOOD } else { 0xf2_9a_33 },
+                    if best.unwrap_or(0.0) >= 0.0 {
+                        GOOD
+                    } else {
+                        0xf2_9a_33
+                    },
                 )
             }
             _ => {
@@ -885,7 +946,11 @@ fn kpi_strip(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<Roo
                         GOOD
                     }
                 } else if *key == "mean_reward_per_step" || *key == "eval_reward" {
-                    if latest.unwrap_or(0.0) >= 0.0 { GOOD } else { 0xf2_9a_33 }
+                    if latest.unwrap_or(0.0) >= 0.0 {
+                        GOOD
+                    } else {
+                        0xf2_9a_33
+                    }
                 } else {
                     0xdc_dce0
                 };
@@ -999,11 +1064,7 @@ fn kpi_headline(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<
     let mut row = div().flex().flex_wrap().gap_2();
     for (title, key, lower_better) in tiles.iter().copied() {
         let (value, delta, color) = if key.is_empty() {
-            (
-                primary.iters.to_string(),
-                None,
-                gpui::rgb(0x78_b4_ff),
-            )
+            (primary.iters.to_string(), None, gpui::rgb(0x78_b4_ff))
         } else {
             let spark = spark_of(primary, key);
             let latest = spark.last().copied();
@@ -1065,10 +1126,18 @@ fn kpi_headline(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<
                         } else {
                             ("▼", gpui::rgb(BAD))
                         };
-                        div().text_xs().text_color(dc).child(format!("{arrow} {:.1}%", d.abs()))
+                        div()
+                            .text_xs()
+                            .text_color(dc)
+                            .child(format!("{arrow} {:.1}%", d.abs()))
                     })),
             )
-            .child(sparkline(&spark_of(primary, key), 90.0, 14.0, Hsla::from(color)));
+            .child(sparkline(
+                &spark_of(primary, key),
+                90.0,
+                14.0,
+                Hsla::from(color),
+            ));
         let tile = if key.is_empty() {
             // The "Progress" tile has no metric, so it opens nothing: a
             // per-tile id keeps GPUI's interaction state from being shared.
@@ -1115,13 +1184,14 @@ impl TileExt for Div {
                 .cursor_pointer();
         };
         let view = view.clone();
-    let cb_view = view.clone();
-    let cb = Callback::new(move |cx: &mut App| {
-            cb_view.update(cx, |v, _| {
-                v.send(UiCommand::SetMetric(idx));
-                v.send(UiCommand::SetView(ViewMode::Detail));
-            })
-            .ok();
+        let cb_view = view.clone();
+        let cb = Callback::new(move |cx: &mut App| {
+            cb_view
+                .update(cx, |v, _| {
+                    v.send(UiCommand::SetMetric(idx));
+                    v.send(UiCommand::SetView(ViewMode::Detail));
+                })
+                .ok();
         });
         let poke_view = view.clone();
         // One id per tile: GPUI keys hover/pending-mouse-down state by element
@@ -1195,15 +1265,12 @@ fn sparkline(values: &[f64], width: f32, height: f32, color: gpui::Hsla) -> Div 
     div()
         .w(px(width))
         .h(px(height))
-        .child(gpui::canvas(
-            |_, _, _| {},
-            {
-                let pts = pts.clone();
-                move |_: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, _cx: &mut App| {
-                    paint_polyline(window, &pts, color, 1.5);
-                }
-            },
-        ))
+        .child(gpui::canvas(|_, _, _| {}, {
+            let pts = pts.clone();
+            move |_: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, _cx: &mut App| {
+                paint_polyline(window, &pts, color, 1.5);
+            }
+        }))
 }
 
 fn alerts_body(snap: &crate::state::DashboardSnapshot) -> Div {
@@ -1219,17 +1286,13 @@ fn alerts_body(snap: &crate::state::DashboardSnapshot) -> Div {
             _ => GOOD,
         };
         col = col.child(
-            div()
-                .flex()
-                .gap_2()
-                .child(label_colored("●", color))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(label_strong(alert.title.clone()))
-                        .child(label_muted(alert.detail.clone())),
-                ),
+            div().flex().gap_2().child(label_colored("●", color)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(label_strong(alert.title.clone()))
+                    .child(label_muted(alert.detail.clone())),
+            ),
         );
     }
     col
@@ -1260,8 +1323,12 @@ pub fn training_alerts(snap: &crate::state::DashboardSnapshot) -> Vec<Alert> {
         return alerts;
     }
     for (key, title, lower_better) in ALERT_RULES {
-        let Some((mean, sd)) = run.rolling else { continue };
-        let Some(latest) = spark_of(run, key).last().copied() else { continue };
+        let Some((mean, sd)) = run.rolling else {
+            continue;
+        };
+        let Some(latest) = spark_of(run, key).last().copied() else {
+            continue;
+        };
         if !latest.is_finite() || !mean.is_finite() || sd <= 1e-9 {
             continue;
         }
@@ -1376,9 +1443,13 @@ fn metric_snapshot_body(snap: &crate::state::DashboardSnapshot) -> Div {
         let latest = spark.last().copied();
         // Best over the whole run, not the 40-point sparkline: a long run's
         // best iteration can be far behind the sparkline window.
-        let best = stat_of(run, key)
-            .and_then(|s| s.best)
-            .or_else(|| spark.iter().copied().fold(f64::NEG_INFINITY, f64::max).pipe_some());
+        let best = stat_of(run, key).and_then(|s| s.best).or_else(|| {
+            spark
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+                .pipe_some()
+        });
         let cell = |v: Option<f64>| -> String {
             match v {
                 Some(v) if key == "crash_rate" => format!("{:.1}%", v * 100.0),
@@ -1524,7 +1595,11 @@ fn reward_bars_body(snap: &crate::state::DashboardSnapshot) -> Div {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(180.0)).child(bar((val.abs() / max_v) as f32, PALETTE[color], 12.0)))
+                    .child(div().w(px(180.0)).child(bar(
+                        (val.abs() / max_v) as f32,
+                        PALETTE[color],
+                        12.0,
+                    )))
                     .child(label_muted(charts::fmt(val))),
             )
             .children(best.map(|b| label_muted(format!("best ↑ {}", charts::fmt(b)))));
@@ -1544,7 +1619,16 @@ fn leaderboard_body(snap: &crate::state::DashboardSnapshot) -> Div {
     }
     let _ = &mut rows;
     let headers = [
-        "run", "status", "iters", "wall", "env steps", "avg SPS", "final", "best", "crash", "backend",
+        "run",
+        "status",
+        "iters",
+        "wall",
+        "env steps",
+        "avg SPS",
+        "final",
+        "best",
+        "crash",
+        "backend",
     ];
     let mut table = div().flex().flex_col().gap_1();
     table = table.child(
@@ -1580,7 +1664,11 @@ fn leaderboard_body(snap: &crate::state::DashboardSnapshot) -> Div {
                 .gap_3()
                 .child(label_strong(friendly_run_short(&run.id)))
                 .child(label_colored(
-                    if run.is_live { "● live".to_string() } else { run.status.clone() },
+                    if run.is_live {
+                        "● live".to_string()
+                    } else {
+                        run.status.clone()
+                    },
                     status_color,
                 ))
                 .child(label(run.iters.to_string()))
@@ -1595,14 +1683,14 @@ fn leaderboard_body(snap: &crate::state::DashboardSnapshot) -> Div {
                         .map(|v| format!("{v:.0}"))
                         .unwrap_or_else(|| "—".into()),
                 ))
-                .child(label(final_v.map(charts::fmt).unwrap_or_else(|| "—".into())))
-                .child(label(best_v.map(charts::fmt).unwrap_or_else(|| "—".into())))
                 .child(label(
-                    crash
-                        .map(charts::fmt)
-                        .unwrap_or_else(|| "—".into()),
+                    final_v.map(charts::fmt).unwrap_or_else(|| "—".into()),
                 ))
-                .child(label_muted(crate::model::short_backend(Some(&run.backend)).to_string())),
+                .child(label(best_v.map(charts::fmt).unwrap_or_else(|| "—".into())))
+                .child(label(crash.map(charts::fmt).unwrap_or_else(|| "—".into())))
+                .child(label_muted(
+                    crate::model::short_backend(Some(&run.backend)).to_string(),
+                )),
         );
     }
     table
@@ -1611,7 +1699,10 @@ fn leaderboard_body(snap: &crate::state::DashboardSnapshot) -> Div {
 // ── helpers used by root.rs ────────────────────────────────────────────
 
 /// Group tab strip (All + one tab per group).
-pub fn group_tabs(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<RootView>) -> Div {
+pub fn group_tabs(
+    snap: &crate::state::DashboardSnapshot,
+    view: &gpui::WeakEntity<RootView>,
+) -> Div {
     let mut tabs: Vec<(String, String, usize, bool)> = Vec::new();
     let mut index: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for run in &snap.runs {
@@ -1657,7 +1748,6 @@ pub fn group_tabs(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntit
 
 // ── tests ──────────────────────────────────────────────────────────────
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1701,12 +1791,19 @@ mod tests {
         ];
         r.stale_secs = Some(60);
         let mut snap = snap_with(vec![r]);
-        snap.visible.insert("20260101_000000_1_ppo_seed1_x".into(), true);
+        snap.visible
+            .insert("20260101_000000_1_ppo_seed1_x".into(), true);
         let alerts = training_alerts(&snap);
-        assert_eq!(alerts[0].severity, "bad", "a stale trainer outranks metric warnings");
+        assert_eq!(
+            alerts[0].severity, "bad",
+            "a stale trainer outranks metric warnings"
+        );
         assert!(alerts.iter().any(|a| a.title == "Reward regressing"));
         // reward 5 is far below mean 10 ± 1 → warn
-        let warn = alerts.iter().find(|a| a.title == "Reward regressing").unwrap();
+        let warn = alerts
+            .iter()
+            .find(|a| a.title == "Reward regressing")
+            .unwrap();
         assert_eq!(warn.severity, "warn");
     }
 
@@ -1736,22 +1833,26 @@ mod tests {
     fn key_stats_answer_best_and_points_without_the_drawn_series() {
         let mut a = run("a", "completed", false);
         a.series = vec![[0.0, 1.0], [1.0, 9.0]];
-        a.key_stats = vec![
-            (
-                "mean_reward_per_step".into(),
-                crate::state::KeyStat {
-                    latest: Some(2.0),
-                    best: Some(9.0),
-                    min: Some(1.0),
-                    max: Some(9.0),
-                    points: 40,
-                },
-            ),
-        ];
+        a.key_stats = vec![(
+            "mean_reward_per_step".into(),
+            crate::state::KeyStat {
+                latest: Some(2.0),
+                best: Some(9.0),
+                min: Some(1.0),
+                max: Some(9.0),
+                points: 40,
+            },
+        )];
         let stat = stat_of(&a, "mean_reward_per_step").expect("the worker ships the stat");
-        assert_eq!(stat.points, 40, "the count covers the full run, not the 2 drawn points");
+        assert_eq!(
+            stat.points, 40,
+            "the count covers the full run, not the 2 drawn points"
+        );
         assert_eq!(stat.best, Some(9.0));
-        assert!(stat_of(&a, "policy_loss").is_none(), "an absent key has no stat");
+        assert!(
+            stat_of(&a, "policy_loss").is_none(),
+            "an absent key has no stat"
+        );
     }
 
     #[test]

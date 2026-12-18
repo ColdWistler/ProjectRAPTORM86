@@ -213,8 +213,7 @@ pub fn spawn_worker(
                 let on_explain = state.view == ViewMode::Detail
                     && state.detail_tab == crate::state::DetailTab::Explain;
                 if on_flight {
-                    snap.flight =
-                        flight_snapshot(&runs, &last_update, &mut flight, flight_fit);
+                    snap.flight = flight_snapshot(&runs, &last_update, &mut flight, flight_fit);
                     flight_fit = false;
                 }
                 if on_explain {
@@ -270,7 +269,11 @@ fn rescan(
         }
     }
 
-    let gone: Vec<String> = runs.keys().filter(|k| !seen.contains_key(*k)).cloned().collect();
+    let gone: Vec<String> = runs
+        .keys()
+        .filter(|k| !seen.contains_key(*k))
+        .cloned()
+        .collect();
     for k in gone {
         runs.remove(&k);
         state.visible.remove(&k);
@@ -290,7 +293,10 @@ fn rescan(
 fn active_tab_run_ids(state: &WorkerState, runs: &BTreeMap<String, RunModel>) -> Vec<String> {
     runs.iter()
         .filter(|(_, run)| {
-            state.active_group.as_deref().is_none_or(|g| group_key_of(state, run) == g)
+            state
+                .active_group
+                .as_deref()
+                .is_none_or(|g| group_key_of(state, run) == g)
         })
         .map(|(id, _)| id.clone())
         .collect()
@@ -380,11 +386,28 @@ fn run_snapshots(
                     .collect(),
                 sparklines: crate::state::KPI_KEYS
                     .iter()
-                    .map(|(k, _)| (k.to_string(), run.sparkline(k, crate::state::KPI_LOOKBACK * 2)))
+                    .map(|(k, _)| {
+                        (
+                            k.to_string(),
+                            run.sparkline(k, crate::state::KPI_LOOKBACK * 2),
+                        )
+                    })
                     .collect(),
-                eval_dots: if state.show_evals { downsample(&run.eval_reward_dots(mode), MAX_SERIES_POINTS) } else { Vec::new() },
-                eval_xs: if state.show_evals { run.eval_xs(mode) } else { Vec::new() },
-                checkpoint_xs: if state.show_checkpoints { run.checkpoint_xs(mode) } else { Vec::new() },
+                eval_dots: if state.show_evals {
+                    downsample(&run.eval_reward_dots(mode), MAX_SERIES_POINTS)
+                } else {
+                    Vec::new()
+                },
+                eval_xs: if state.show_evals {
+                    run.eval_xs(mode)
+                } else {
+                    Vec::new()
+                },
+                checkpoint_xs: if state.show_checkpoints {
+                    run.checkpoint_xs(mode)
+                } else {
+                    Vec::new()
+                },
                 group_key: run.group_key(),
                 rolling: run.rolling_stats(key),
                 stale_secs,
@@ -491,13 +514,24 @@ fn system_snapshot(
     let cpu_history: Vec<Vec<f32>> = history.cpu.clone();
     let total_mem = sys.total_memory();
     let used_mem = total_mem.saturating_sub(sys.available_memory());
-    let mem_used_pct = if total_mem > 0 { used_mem as f32 / total_mem as f32 * 100.0 } else { 0.0 };
+    let mem_used_pct = if total_mem > 0 {
+        used_mem as f32 / total_mem as f32 * 100.0
+    } else {
+        0.0
+    };
     let total_swap = sys.total_swap();
     let used_swap = sys.used_swap();
-    let swap_used_pct = if total_swap > 0 { used_swap as f32 / total_swap as f32 * 100.0 } else { 0.0 };
+    let swap_used_pct = if total_swap > 0 {
+        used_swap as f32 / total_swap as f32 * 100.0
+    } else {
+        0.0
+    };
 
-    let (disk_used_pct, disk_avail_gb, disk_total_gb) =
-        (history.disk_pct, history.disk_avail_gb, history.disk_total_gb);
+    let (disk_used_pct, disk_avail_gb, disk_total_gb) = (
+        history.disk_pct,
+        history.disk_avail_gb,
+        history.disk_total_gb,
+    );
 
     let mut processes: Vec<crate::state::ProcessSnapshot> = sys
         .processes()
@@ -505,15 +539,21 @@ fn system_snapshot(
         .filter_map(|(pid, p)| {
             let name = p.name().to_owned();
             let lower = name.to_ascii_lowercase();
-            (lower.contains("rl_agent") || lower.contains("rl_dash")).then(|| crate::state::ProcessSnapshot {
-                pid: pid.as_u32(),
-                name,
-                cpu_percent: p.cpu_usage(),
-                memory_mb: p.memory() as f64 / 1e6,
+            (lower.contains("rl_agent") || lower.contains("rl_dash")).then(|| {
+                crate::state::ProcessSnapshot {
+                    pid: pid.as_u32(),
+                    name,
+                    cpu_percent: p.cpu_usage(),
+                    memory_mb: p.memory() as f64 / 1e6,
+                }
             })
         })
         .collect();
-    processes.sort_by(|a, b| b.cpu_percent.partial_cmp(&a.cpu_percent).unwrap_or(std::cmp::Ordering::Equal));
+    processes.sort_by(|a, b| {
+        b.cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     crate::state::SystemSnapshot {
         cpu_per_core,
@@ -576,14 +616,22 @@ impl SysHistory {
         let used_mem = (sys.total_memory() - sys.available_memory()) as f64;
         push_capped(
             &mut self.mem,
-            if total_mem > 0.0 { (used_mem / total_mem * 100.0) as f32 } else { 0.0 },
+            if total_mem > 0.0 {
+                (used_mem / total_mem * 100.0) as f32
+            } else {
+                0.0
+            },
             HISTORY_LEN,
         );
         let total_swap = sys.total_swap() as f64;
         let used_swap = sys.used_swap() as f64;
         push_capped(
             &mut self.swap,
-            if total_swap > 0.0 { (used_swap / total_swap * 100.0) as f32 } else { 0.0 },
+            if total_swap > 0.0 {
+                (used_swap / total_swap * 100.0) as f32
+            } else {
+                0.0
+            },
             HISTORY_LEN,
         );
 
@@ -645,7 +693,10 @@ fn active_explain_run<'a>(
         .rev()
         .find(|(id, run)| {
             state.visible.get(*id).copied().unwrap_or(false)
-                && state.active_group.as_deref().is_none_or(|g| group_key_of(state, run) == g)
+                && state
+                    .active_group
+                    .as_deref()
+                    .is_none_or(|g| group_key_of(state, run) == g)
         })
         .map(|(_, run)| run)
 }
@@ -770,7 +821,10 @@ mod tests {
     use crate::state::DetailTab;
 
     /// Spawn a worker against `root` and wait for the first snapshot.
-    fn first_snapshot(_cmds: &Sender<UiCommand>, snaps: &Receiver<DashboardSnapshot>) -> DashboardSnapshot {
+    fn first_snapshot(
+        _cmds: &Sender<UiCommand>,
+        snaps: &Receiver<DashboardSnapshot>,
+    ) -> DashboardSnapshot {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
             if let Ok(s) = snaps.try_recv() {
@@ -867,7 +921,10 @@ mod tests {
         assert_eq!(run.iters, 6, "the torn final line is not counted");
         assert_eq!(run.series.len(), 6, "every complete record has a point");
         assert!(run.model_name.contains("smoke"), "{}", run.model_name);
-        assert_eq!(run.mission, "smoke", "the default grouping is by model name");
+        assert_eq!(
+            run.mission, "smoke",
+            "the default grouping is by model name"
+        );
         assert!(run.checkpoint_xs.is_empty(), "guides are opt-in");
         assert_eq!(snap.selected_metric, 0);
         assert_eq!(snap.x_mode, UiXMode::Iteration);
@@ -926,7 +983,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(grouped, "grouping by mission uses the manifest's --mission value");
+        assert!(
+            grouped,
+            "grouping by mission uses the manifest's --mission value"
+        );
 
         cmds.send(UiCommand::Rescan).unwrap();
         cmds.send(UiCommand::ClearData).unwrap();
@@ -965,12 +1025,16 @@ mod tests {
         let snap = snap.expect("the worker published a snapshot");
         assert!(snap.runs.is_empty());
         assert!(snap.banner.is_some(), "an empty runs root is explained");
-        assert!(snap.system.cpu_per_core.len() > 0, "sysinfo sampled on the worker");
+        assert!(
+            snap.system.cpu_per_core.len() > 0,
+            "sysinfo sampled on the worker"
+        );
         assert!(snap.flight.runs.is_empty());
 
         // The explain and flight panels are only built while their tab is on
         // screen, so the worker must answer a request for one.
-        cmds.send(UiCommand::SetView(crate::state::ViewMode::Detail)).unwrap();
+        cmds.send(UiCommand::SetView(crate::state::ViewMode::Detail))
+            .unwrap();
         cmds.send(UiCommand::SetDetailTab(crate::state::DetailTab::Explain))
             .unwrap();
         let start = Instant::now();
@@ -1001,20 +1065,36 @@ mod tests {
         write_run(&dir, "smoke");
 
         let (cmds, snaps) = spawn_worker(root.clone(), 0);
-        let snap = snapshot_where(&cmds, &snaps, |c| {
-            c.send(UiCommand::SetGroupMode(crate::state::GroupMode::Mission))
-                .unwrap();
-        }, |s| s.group_mode == crate::state::GroupMode::Mission);
-        let run = snap.runs.iter().find(|r| r.id.contains("ppo_seed7")).unwrap();
+        let snap = snapshot_where(
+            &cmds,
+            &snaps,
+            |c| {
+                c.send(UiCommand::SetGroupMode(crate::state::GroupMode::Mission))
+                    .unwrap();
+            },
+            |s| s.group_mode == crate::state::GroupMode::Mission,
+        );
+        let run = snap
+            .runs
+            .iter()
+            .find(|r| r.id.contains("ppo_seed7"))
+            .unwrap();
         assert_eq!(run.mission, "capture", "grouping by mission uses --mission");
 
         // Select that tab, then force a rescan: the tab must not be nulled.
-        let snap = snapshot_where(&cmds, &snaps, |c| {
-            c.send(UiCommand::SetActiveGroup(Some("capture".into()))).unwrap();
-            c.send(UiCommand::Rescan).unwrap();
-            c.send(UiCommand::SetView(crate::state::ViewMode::Detail)).unwrap();
-            c.send(UiCommand::SetDetailTab(DetailTab::Explain)).unwrap();
-        }, |s| s.active_group.is_some() && s.explain.active_run.is_some());
+        let snap = snapshot_where(
+            &cmds,
+            &snaps,
+            |c| {
+                c.send(UiCommand::SetActiveGroup(Some("capture".into())))
+                    .unwrap();
+                c.send(UiCommand::Rescan).unwrap();
+                c.send(UiCommand::SetView(crate::state::ViewMode::Detail))
+                    .unwrap();
+                c.send(UiCommand::SetDetailTab(DetailTab::Explain)).unwrap();
+            },
+            |s| s.active_group.is_some() && s.explain.active_run.is_some(),
+        );
         assert_eq!(snap.active_group.as_deref(), Some("capture"));
         assert!(
             snap.explain.active_run.is_some(),
@@ -1040,17 +1120,27 @@ mod tests {
         let _ = snapshot_where(&cmds, &snaps, |_| {}, |s| s.runs.len() == 2);
         // Follow-live re-checks the newest run on every poll, so "uncheck all"
         // proves itself by leaving at least one run unchecked here.
-        let snap = snapshot_where(&cmds, &snaps, |c| {
-            c.send(UiCommand::SetVisibleAll(false)).unwrap();
-        }, |s| s.runs.len() == 2 && s.visible.values().any(|v| !*v));
+        let snap = snapshot_where(
+            &cmds,
+            &snaps,
+            |c| {
+                c.send(UiCommand::SetVisibleAll(false)).unwrap();
+            },
+            |s| s.runs.len() == 2 && s.visible.values().any(|v| !*v),
+        );
         assert!(
             snap.visible.values().any(|v| !*v),
             "uncheck all reached the worker"
         );
 
-        let snap = snapshot_where(&cmds, &snaps, |c| {
-            c.send(UiCommand::SetVisibleAll(true)).unwrap();
-        }, |s| s.runs.len() == 2 && s.visible.values().all(|v| *v));
+        let snap = snapshot_where(
+            &cmds,
+            &snaps,
+            |c| {
+                c.send(UiCommand::SetVisibleAll(true)).unwrap();
+            },
+            |s| s.runs.len() == 2 && s.visible.values().all(|v| *v),
+        );
         assert!(
             snap.visible.values().all(|v| *v),
             "select all stuck: {}",
@@ -1058,11 +1148,18 @@ mod tests {
         );
 
         // Scoped to the active tab, not to every run on disk.
-        let snap = snapshot_where(&cmds, &snaps, |c| {
-            c.send(UiCommand::SetGroupMode(crate::state::GroupMode::Model)).unwrap();
-            c.send(UiCommand::SetActiveGroup(Some("alpha".into()))).unwrap();
-            c.send(UiCommand::SetVisibleAll(false)).unwrap();
-        }, |s| s.active_group.as_deref() == Some("alpha") && s.visible.values().any(|v| !*v));
+        let snap = snapshot_where(
+            &cmds,
+            &snaps,
+            |c| {
+                c.send(UiCommand::SetGroupMode(crate::state::GroupMode::Model))
+                    .unwrap();
+                c.send(UiCommand::SetActiveGroup(Some("alpha".into())))
+                    .unwrap();
+                c.send(UiCommand::SetVisibleAll(false)).unwrap();
+            },
+            |s| s.active_group.as_deref() == Some("alpha") && s.visible.values().any(|v| !*v),
+        );
         let alpha = snap
             .visible
             .iter()
@@ -1088,11 +1185,17 @@ mod tests {
 
         let (cmds, snaps) = spawn_worker(root.clone(), 0);
         let _ = first_snapshot(&cmds, &snaps);
-        let snap = snapshot_where(&cmds, &snaps, |c| {
-            c.send(UiCommand::SetView(crate::state::ViewMode::Detail)).unwrap();
-            c.send(UiCommand::SetDetailTab(DetailTab::Flight)).unwrap();
-            c.send(UiCommand::FlightFit).unwrap();
-        }, |s| s.flight.fit_requested);
+        let snap = snapshot_where(
+            &cmds,
+            &snaps,
+            |c| {
+                c.send(UiCommand::SetView(crate::state::ViewMode::Detail))
+                    .unwrap();
+                c.send(UiCommand::SetDetailTab(DetailTab::Flight)).unwrap();
+                c.send(UiCommand::FlightFit).unwrap();
+            },
+            |s| s.flight.fit_requested,
+        );
         assert!(snap.flight.fit_requested, "the view is asked to re-fit");
         // And the flag is consumed, so the camera is not re-fitted every tick.
         let start = Instant::now();
@@ -1122,10 +1225,15 @@ mod tests {
         let first = first_snapshot(&cmds, &snaps);
         let cores = first.system.cpu_per_core.len();
         assert!(cores > 0, "sysinfo sampled on the worker");
-        let seen = snapshot_where(&cmds, &snaps, |_| {}, |s| {
-            s.system.cpu_history.len() == cores
-                && s.system.cpu_history.iter().all(|h| h.len() >= 2)
-        });
+        let seen = snapshot_where(
+            &cmds,
+            &snaps,
+            |_| {},
+            |s| {
+                s.system.cpu_history.len() == cores
+                    && s.system.cpu_history.iter().all(|h| h.len() >= 2)
+            },
+        );
         assert_eq!(
             seen.system.cpu_history.len(),
             cores,
@@ -1149,10 +1257,17 @@ mod tests {
         std::fs::write(dir.join("metrics.jsonl"), lines).unwrap();
 
         let (cmds, snaps) = spawn_worker(root.clone(), 0);
-        let snap = snapshot_where(&cmds, &snaps, |_| {}, |s| {
-            s.runs.iter().any(|r| r.error.is_some())
-        });
-        let run = snap.runs.iter().find(|r| r.id.contains("ppo_seed7_bad")).unwrap();
+        let snap = snapshot_where(
+            &cmds,
+            &snaps,
+            |_| {},
+            |s| s.runs.iter().any(|r| r.error.is_some()),
+        );
+        let run = snap
+            .runs
+            .iter()
+            .find(|r| r.id.contains("ppo_seed7_bad"))
+            .unwrap();
         assert!(
             run.error.as_deref().is_some_and(|e| e.contains("parse")),
             "{:?}",
@@ -1171,7 +1286,11 @@ mod tests {
         assert_eq!(out.len(), 151, "150 thinned points plus the final one");
         assert_eq!(out.last().unwrap()[1], 9_999.0 * 0.5, "the tail survives");
         assert!(out[0][1] < out[1][1], "the shape is preserved");
-        assert_eq!(downsample(&pts[..5], 150).len(), 5, "short series are untouched");
+        assert_eq!(
+            downsample(&pts[..5], 150).len(),
+            5,
+            "short series are untouched"
+        );
         assert_eq!(downsample(&[], 150).len(), 0, "an empty series stays empty");
     }
 
@@ -1188,7 +1307,11 @@ mod tests {
         let stat = key_stat(&model, "mean_reward_per_step");
         assert_eq!(stat.points, 100);
         assert_eq!(stat.latest, Some(99.0));
-        assert_eq!(stat.best, Some(99.0), "the best is the maximum over the run");
+        assert_eq!(
+            stat.best,
+            Some(99.0),
+            "the best is the maximum over the run"
+        );
         assert_eq!(stat.min, Some(0.0));
 
         let missing = key_stat(&model, "policy_loss");

@@ -12,11 +12,24 @@ use std::time::Instant;
 
 /// Top-level dashboard layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewMode { Main, Detail, AllCharts }
+pub enum ViewMode {
+    Main,
+    Detail,
+    AllCharts,
+}
 
 /// Detail tabs (Detailed Analysis mode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DetailTab { Chart, Heatmap, Table, Bar, Scatter, System, Flight, Explain }
+pub enum DetailTab {
+    Chart,
+    Heatmap,
+    Table,
+    Bar,
+    Scatter,
+    System,
+    Flight,
+    Explain,
+}
 
 impl DetailTab {
     pub const ALL: [DetailTab; 8] = [
@@ -46,10 +59,13 @@ impl DetailTab {
 
 /// How runs are grouped into tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GroupMode { Model, Mission, Status }
+pub enum GroupMode {
+    Model,
+    Mission,
+    Status,
+}
 
 impl GroupMode {
-
     pub fn label(self) -> &'static str {
         match self {
             GroupMode::Model => "Model",
@@ -71,11 +87,20 @@ impl GroupMode {
 
 /// Horizontal axis of the charts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum XMode { Iteration, EnvSteps, WallClock }
+pub enum XMode {
+    Iteration,
+    EnvSteps,
+    WallClock,
+}
 
 /// Sort key for the run list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortKey { Name, Iters, LatestReward, Status }
+pub enum SortKey {
+    Name,
+    Iters,
+    LatestReward,
+    Status,
+}
 
 /// Counterfactual presets offered by the Explain tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -701,13 +726,23 @@ pub fn apply_command(state: &mut WorkerState, cmd: UiCommand) -> bool {
             true
         }
         UiCommand::FlightFit
-        | UiCommand::SetCheckpointDir(_) | UiCommand::ExplainSetActionDim(_) | UiCommand::ExplainSetIgSteps(_)
-        | UiCommand::ExplainSetOntologyPath(_) | UiCommand::ExplainCounterfactual(_)
-        | UiCommand::ExplainSelectCell(_) | UiCommand::ExplainToggleCollapsed(_)
-        | UiCommand::FlightSelectRun(_) | UiCommand::FlightSelectSourceLive
+        | UiCommand::SetCheckpointDir(_)
+        | UiCommand::ExplainSetActionDim(_)
+        | UiCommand::ExplainSetIgSteps(_)
+        | UiCommand::ExplainSetOntologyPath(_)
+        | UiCommand::ExplainCounterfactual(_)
+        | UiCommand::ExplainSelectCell(_)
+        | UiCommand::ExplainToggleCollapsed(_)
+        | UiCommand::FlightSelectRun(_)
+        | UiCommand::FlightSelectSourceLive
         | UiCommand::FlightSelectEpisode(_)
-        | UiCommand::ExplainSelectIteration(_) | UiCommand::ExplainSelectEpisode(_) | UiCommand::ExplainComputeHeatmap
-        | UiCommand::ExplainExport | UiCommand::Rescan | UiCommand::ClearData | UiCommand::Quit => {
+        | UiCommand::ExplainSelectIteration(_)
+        | UiCommand::ExplainSelectEpisode(_)
+        | UiCommand::ExplainComputeHeatmap
+        | UiCommand::ExplainExport
+        | UiCommand::Rescan
+        | UiCommand::ClearData
+        | UiCommand::Quit => {
             // handled by worker loop
             true
         }
@@ -778,25 +813,49 @@ mod tests {
     fn a_no_op_command_reports_no_change() {
         let mut state = WorkerState::new(PathBuf::from("runs"), 0);
         // Setting a value that is already there is a no-op.
-        assert!(!apply_command(&mut state, UiCommand::SetFilterText(String::new())));
+        assert!(!apply_command(
+            &mut state,
+            UiCommand::SetFilterText(String::new())
+        ));
         assert!(!apply_command(&mut state, UiCommand::SetMetric(0)));
-        assert!(!apply_command(&mut state, UiCommand::SetSort(SortKey::Name)));
-        assert!(!apply_command(&mut state, UiCommand::SetView(ViewMode::Main)));
-        assert!(!apply_command(&mut state, UiCommand::SetDetailTab(DetailTab::Chart)));
-        assert!(!apply_command(&mut state, UiCommand::SetGroupMode(GroupMode::Model)));
+        assert!(!apply_command(
+            &mut state,
+            UiCommand::SetSort(SortKey::Name)
+        ));
+        assert!(!apply_command(
+            &mut state,
+            UiCommand::SetView(ViewMode::Main)
+        ));
+        assert!(!apply_command(
+            &mut state,
+            UiCommand::SetDetailTab(DetailTab::Chart)
+        ));
+        assert!(!apply_command(
+            &mut state,
+            UiCommand::SetGroupMode(GroupMode::Model)
+        ));
         // A real change reports true.
-        assert!(apply_command(&mut state, UiCommand::SetFilterText("ppo".into())));
+        assert!(apply_command(
+            &mut state,
+            UiCommand::SetFilterText("ppo".into())
+        ));
         assert!(apply_command(&mut state, UiCommand::SetMetric(1)));
         // Toggles always flip, so they always change.
         assert!(apply_command(&mut state, UiCommand::ToggleKpis));
-        assert!(!state.show_kpis, "the strip starts visible, so one toggle hides it");
+        assert!(
+            !state.show_kpis,
+            "the strip starts visible, so one toggle hides it"
+        );
         assert!(apply_command(&mut state, UiCommand::ToggleKpis));
         assert!(state.show_kpis);
     }
 
     #[test]
     fn group_mode_key_uses_the_selected_dimension() {
-        assert_eq!(GroupMode::Model.key("PPO · h[8]", "capture", "running"), "PPO · h[8]");
+        assert_eq!(
+            GroupMode::Model.key("PPO · h[8]", "capture", "running"),
+            "PPO · h[8]"
+        );
         assert_eq!(GroupMode::Mission.key("m", "capture", "running"), "capture");
         assert_eq!(GroupMode::Status.key("m", "capture", "running"), "running");
     }
@@ -831,7 +890,11 @@ mod tests {
             ..Default::default()
         };
         let snap = snap_of(all, &state);
-        assert_eq!(visible_run_ids(&snap).len(), 3, "no filter keeps everything");
+        assert_eq!(
+            visible_run_ids(&snap).len(),
+            3,
+            "no filter keeps everything"
+        );
 
         state.hide_completed = true;
         let snap = snap_of(
@@ -878,7 +941,11 @@ mod tests {
             ],
             &state,
         );
-        assert_eq!(visible_run_ids(&snap).len(), 2, "substring filter matches the run id");
+        assert_eq!(
+            visible_run_ids(&snap).len(),
+            2,
+            "substring filter matches the run id"
+        );
 
         // A group tab keeps only the runs whose key matches it.
         state.filter_text = String::new();
@@ -891,7 +958,10 @@ mod tests {
             ],
             &state,
         );
-        assert_eq!(visible_run_ids(&snap), vec!["20261215_140000_3_sac_seed3".to_string()]);
+        assert_eq!(
+            visible_run_ids(&snap),
+            vec!["20261215_140000_3_sac_seed3".to_string()]
+        );
     }
 
     /// Sorting is part of the same predicate the list renders.
@@ -902,9 +972,21 @@ mod tests {
         state.sort_desc = true;
         let snap = DashboardSnapshot {
             runs: vec![
-                RunSnapshot { id: "a".into(), iters: 1, ..Default::default() },
-                RunSnapshot { id: "b".into(), iters: 9, ..Default::default() },
-                RunSnapshot { id: "c".into(), iters: 4, ..Default::default() },
+                RunSnapshot {
+                    id: "a".into(),
+                    iters: 1,
+                    ..Default::default()
+                },
+                RunSnapshot {
+                    id: "b".into(),
+                    iters: 9,
+                    ..Default::default()
+                },
+                RunSnapshot {
+                    id: "c".into(),
+                    iters: 4,
+                    ..Default::default()
+                },
             ],
             sort_by: state.sort_by,
             sort_desc: state.sort_desc,

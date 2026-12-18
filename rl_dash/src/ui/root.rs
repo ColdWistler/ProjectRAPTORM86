@@ -11,7 +11,9 @@ use gpui::{
     Subscription, WeakEntity, Window,
 };
 
-use crate::state::{DashboardSnapshot, DetailTab, GroupMode, RunSnapshot, SortKey, UiCommand, ViewMode, XMode};
+use crate::state::{
+    DashboardSnapshot, DetailTab, GroupMode, RunSnapshot, SortKey, UiCommand, ViewMode, XMode,
+};
 use crate::{friendly_run_label, short_run_label, METRICS};
 
 use super::cards;
@@ -21,13 +23,17 @@ use super::flight as flight_panel;
 use super::system as system_panel;
 use super::{
     action_button, action_selectable, cmd_button, cmd_option_close, cmd_selectable, cmd_toggle,
-    label_colored, label_muted, label_strong, text_field, divider, ACCENT, BAD, CARD_BORDER,
-    CARD_BG, GOOD, PANEL_BG, TEXT, TEXT_MUTED, WARN, WINDOW_BG,
+    divider, label_colored, label_muted, label_strong, text_field, ACCENT, BAD, CARD_BG,
+    CARD_BORDER, GOOD, PANEL_BG, TEXT, TEXT_MUTED, WARN, WINDOW_BG,
 };
 
 /// Which text field the keyboard is editing.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum EditField { Filter, CheckpointDir, OntologyPath }
+pub enum EditField {
+    Filter,
+    CheckpointDir,
+    OntologyPath,
+}
 
 pub struct RootView {
     pub runs_root: PathBuf,
@@ -68,7 +74,9 @@ impl RootView {
         // are event-driven, so the UI thread never polls the filesystem.
         let this = cx.weak_entity();
         let task = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
             let live = this.update(cx, |view, cx| {
                 let mut changed = false;
                 while let Ok(snap) = view.snapshots.try_recv() {
@@ -119,12 +127,13 @@ impl RootView {
     }
 
     fn run_in_active_group(&self, snap: &DashboardSnapshot, run: &RunSnapshot) -> bool {
-        snap.active_group.as_deref().is_none_or(|g| run.mission == g)
+        snap.active_group
+            .as_deref()
+            .is_none_or(|g| run.mission == g)
     }
 
     fn checked(&self, snap: &DashboardSnapshot, id: &str) -> bool {
-        snap.visible.get(id).copied().unwrap_or(false)
-            && self.run_in_active_group_of(snap, id)
+        snap.visible.get(id).copied().unwrap_or(false) && self.run_in_active_group_of(snap, id)
     }
 
     fn run_in_active_group_of(&self, snap: &DashboardSnapshot, id: &str) -> bool {
@@ -139,7 +148,10 @@ impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         self.keystrokes = Some(cx.observe_keystrokes(
-            move |this: &mut RootView, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>| {
+            move |this: &mut RootView,
+                  event: &KeystrokeEvent,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
                 let ks = event.keystroke.clone();
                 this.on_keystroke(ks, window, cx);
             },
@@ -199,7 +211,12 @@ impl RootView {
             .child(label_muted(self.runs_root.display().to_string()))
             .child(cmd_button(
                 "panel",
-                if self.left_open { "◀ hide controls" } else { "▶ controls" }.to_string(),
+                if self.left_open {
+                    "◀ hide controls"
+                } else {
+                    "▶ controls"
+                }
+                .to_string(),
                 UiCommand::ToggleSummary,
                 view,
             ));
@@ -207,7 +224,12 @@ impl RootView {
         // The panel toggle is UI-local, so it needs the action variant.
         bar = bar.child(action_selectable(
             "panel_local",
-            if self.left_open { "controls ✓" } else { "controls" }.to_string(),
+            if self.left_open {
+                "controls ✓"
+            } else {
+                "controls"
+            }
+            .to_string(),
             self.left_open,
             {
                 let view = view.clone();
@@ -224,7 +246,9 @@ impl RootView {
 
         // The selected metric is worker state; reading a UI-local copy here is how
         // the label ends up disagreeing with the chart.
-        let metric_label = METRICS[snap.selected_metric.min(METRICS.len() - 1)].1.to_string();
+        let metric_label = METRICS[snap.selected_metric.min(METRICS.len() - 1)]
+            .1
+            .to_string();
         bar = bar.child(
             div()
                 .flex()
@@ -286,7 +310,11 @@ impl RootView {
     }
 
     fn status_chips(&self, snap: &DashboardSnapshot, view: &WeakEntity<RootView>) -> gpui::Div {
-        let visible = snap.runs.iter().filter(|r| self.checked(snap, &r.id)).count();
+        let visible = snap
+            .runs
+            .iter()
+            .filter(|r| self.checked(snap, &r.id))
+            .count();
         let live = snap
             .runs
             .iter()
@@ -318,7 +346,12 @@ impl RootView {
             .flex()
             .flex_wrap()
             .gap_2()
-            .child(cmd_button("rescan", "Rescan".to_string(), UiCommand::Rescan, view))
+            .child(cmd_button(
+                "rescan",
+                "Rescan".to_string(),
+                UiCommand::Rescan,
+                view,
+            ))
             // The visibility map is worker-owned: writing it here would be
             // overwritten by the next publish within one poll tick, so both
             // buttons send a command scoped to the active tab.
@@ -343,7 +376,11 @@ impl RootView {
             .child(label_muted(format!("{} runs", snap.runs.len())))
     }
 
-    fn left_panel(&self, snap: &DashboardSnapshot, view: &WeakEntity<RootView>) -> super::StatefulDiv {
+    fn left_panel(
+        &self,
+        snap: &DashboardSnapshot,
+        view: &WeakEntity<RootView>,
+    ) -> super::StatefulDiv {
         div()
             .flex()
             .flex_col()
@@ -391,15 +428,20 @@ impl RootView {
                             format!("window {}", snap.window)
                         }
                     )))
-                    .child(div().flex().gap_1().children([1u32, 5, 20, 50].iter().map(|w| {
-                        cmd_selectable(
-                            &format!("smooth_{w}"),
-                            w.to_string(),
-                            snap.window == *w,
-                            UiCommand::SetWindow(*w),
-                            view,
-                        )
-                    })))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .children([1u32, 5, 20, 50].iter().map(|w| {
+                                cmd_selectable(
+                                    &format!("smooth_{w}"),
+                                    w.to_string(),
+                                    snap.window == *w,
+                                    UiCommand::SetWindow(*w),
+                                    view,
+                                )
+                            })),
+                    )
                     .child(cmd_selectable(
                         "smooth_0",
                         "off".to_string(),
@@ -553,7 +595,11 @@ impl RootView {
             .children(self.run_list(snap, view))
     }
 
-    fn sort_menu(&self, snap: &DashboardSnapshot, view: &WeakEntity<RootView>) -> Vec<super::StatefulDiv> {
+    fn sort_menu(
+        &self,
+        snap: &DashboardSnapshot,
+        view: &WeakEntity<RootView>,
+    ) -> Vec<super::StatefulDiv> {
         if !self.sort_menu {
             return Vec::new();
         }
@@ -582,7 +628,10 @@ impl RootView {
                 .child(label_muted("metric"))
                 .child(action_button(
                     "metric_menu_l",
-                    format!("{} ▾", METRICS[snap.selected_metric.min(METRICS.len() - 1)].1),
+                    format!(
+                        "{} ▾",
+                        METRICS[snap.selected_metric.min(METRICS.len() - 1)].1
+                    ),
                     {
                         let view = view.clone();
                         move |cx: &mut App| {
@@ -724,7 +773,10 @@ impl RootView {
             .bg(gpui::rgb(PANEL_BG))
             .border_t_1()
             .border_color(gpui::rgb(CARD_BORDER))
-            .child(label_muted(format!("last poll {}ms ago", snap.last_poll_ms_ago)))
+            .child(label_muted(format!(
+                "last poll {}ms ago",
+                snap.last_poll_ms_ago
+            )))
             .child(label_muted(format!(
                 "cpu {:.0}%",
                 sys.cpu_per_core.first().copied().unwrap_or(0.0)
@@ -789,7 +841,11 @@ impl RootView {
                 self.send(UiCommand::SetView(next));
             }
             "arrowleft" => {
-                let next = if snap_selected == 0 { METRICS.len() - 1 } else { snap_selected - 1 };
+                let next = if snap_selected == 0 {
+                    METRICS.len() - 1
+                } else {
+                    snap_selected - 1
+                };
                 self.send(UiCommand::SetMetric(next));
             }
             "arrowright" => {
@@ -827,7 +883,13 @@ impl RootView {
         height: f32,
         view: &WeakEntity<RootView>,
     ) -> gpui::Div {
-        self.chart_spec(snap, id, &cards::metric_spec(snap, key, label), height, view)
+        self.chart_spec(
+            snap,
+            id,
+            &cards::metric_spec(snap, key, label),
+            height,
+            view,
+        )
     }
 
     /// Draw an already-built chart spec (so a caller that has to test for
@@ -917,7 +979,12 @@ fn manifest_note(snap: &DashboardSnapshot) -> Option<String> {
 }
 
 impl SortKey {
-    const ALL: [SortKey; 4] = [SortKey::Name, SortKey::Iters, SortKey::LatestReward, SortKey::Status];
+    const ALL: [SortKey; 4] = [
+        SortKey::Name,
+        SortKey::Iters,
+        SortKey::LatestReward,
+        SortKey::Status,
+    ];
 
     fn label(self) -> &'static str {
         match self {

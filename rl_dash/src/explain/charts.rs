@@ -1,7 +1,6 @@
 use crate::explain::NotableKind;
 use rl_agent::ontology::{ranked_concepts, AttributionTree};
 
-
 // ---------------------------------------------------------------------------
 // Types and constants used by the chart encoders
 // ---------------------------------------------------------------------------

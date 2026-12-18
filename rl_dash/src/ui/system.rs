@@ -54,33 +54,35 @@ pub fn system_tab(
                 .child(label_muted(format!("{usage:.0}%"))),
         );
     }
-    col = col.child(cores).child(div().w(px(640.0)).max_w(px(640.0)).child(history_chart(
-        &ChartSpec {
-            title: "CPU % per core".into(),
-            x_label: "elapsed (s)".into(),
-            y_label: "%".into(),
-            series: (0..sys.cpu_history.len().max(1))
-                .map(|i| SeriesSpec {
-                    name: format!("Core {i}"),
-                    color_index: i % PALETTE.len(),
-                    pts: sys
-                        .cpu_history
-                        .get(i)
-                        .map(|h| {
-                            h.iter()
-                                .enumerate()
-                                .map(|(j, v)| [j as f64 * SAMPLE_SECS, f64::from(*v)])
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                    dashed: false,
-                    width: 1.5,
-                })
-                .collect(),
-            ..Default::default()
-        },
-        "CPU % per core",
-    )));
+    col = col.child(cores).child(
+        div().w(px(640.0)).max_w(px(640.0)).child(history_chart(
+            &ChartSpec {
+                title: "CPU % per core".into(),
+                x_label: "elapsed (s)".into(),
+                y_label: "%".into(),
+                series: (0..sys.cpu_history.len().max(1))
+                    .map(|i| SeriesSpec {
+                        name: format!("Core {i}"),
+                        color_index: i % PALETTE.len(),
+                        pts: sys
+                            .cpu_history
+                            .get(i)
+                            .map(|h| {
+                                h.iter()
+                                    .enumerate()
+                                    .map(|(j, v)| [j as f64 * SAMPLE_SECS, f64::from(*v)])
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        dashed: false,
+                        width: 1.5,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            "CPU % per core",
+        )),
+    );
 
     // RAM + swap history
     if sys.mem_history.len() >= 2 {
@@ -157,7 +159,11 @@ pub fn system_tab(
             sys.disk_total_gb,
             sys.disk_used_pct
         )))
-        .child(div().w(px(420.0)).child(bar(sys.disk_used_pct / 100.0, 0x8c_d9_73, 12.0)));
+        .child(
+            div()
+                .w(px(420.0))
+                .child(bar(sys.disk_used_pct / 100.0, 0x8c_d9_73, 12.0)),
+        );
 
     if sys.net_rx_history.len() >= 2 {
         let spec = ChartSpec {
@@ -279,15 +285,12 @@ fn history_chart(spec: &ChartSpec, label: &str) -> Div {
         .bg(gpui::rgb(0x0c_12_18))
         .border_1()
         .border_color(gpui::rgb(CARD_BORDER))
-        .child(gpui::canvas(
-            |_, _, _| {},
-            {
-                let spec = spec.clone();
-                move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
-                    draw_history(&spec, bounds, window, cx);
-                }
-            },
-        ))
+        .child(gpui::canvas(|_, _, _| {}, {
+            let spec = spec.clone();
+            move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
+                draw_history(&spec, bounds, window, cx);
+            }
+        }))
 }
 
 fn draw_history(

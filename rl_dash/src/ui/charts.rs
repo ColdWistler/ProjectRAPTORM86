@@ -132,7 +132,12 @@ pub struct ChartFrame {
 
 impl ChartFrame {
     pub fn new(x: (f64, f64), y: (f64, f64)) -> Self {
-        let mut f = Self { x_min: x.0, x_max: x.1, y_min: y.0, y_max: y.1 };
+        let mut f = Self {
+            x_min: x.0,
+            x_max: x.1,
+            y_min: y.0,
+            y_max: y.1,
+        };
         f.normalize();
         f
     }
@@ -215,15 +220,16 @@ pub fn nice_ticks(min: f64, max: f64, count: usize) -> Vec<f64> {
     let raw = (max - min) / count.max(1) as f64;
     let mag = 10f64.powf(raw.abs().log10().floor());
     let norm = raw / mag;
-    let step = mag * if norm < 1.5 {
-        1.0
-    } else if norm < 3.0 {
-        2.0
-    } else if norm < 7.0 {
-        5.0
-    } else {
-        10.0
-    };
+    let step = mag
+        * if norm < 1.5 {
+            1.0
+        } else if norm < 3.0 {
+            2.0
+        } else if norm < 7.0 {
+            5.0
+        } else {
+            10.0
+        };
     let mut out = Vec::new();
     let mut t = (min / step).ceil() * step;
     while t <= max + step * 1e-9 {
@@ -387,15 +393,12 @@ pub fn metric_chart(
                 // whole tree before painting any of it, so primitives added in
                 // prepaint sink beneath the plot's opaque background and vanish.
                 .child(
-                    canvas(
-                        |_, _, _| {},
-                        {
-                            let spec = spec.clone();
-                            move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
-                                draw_chart(&spec, bounds, hover_pos, window, cx)
-                            }
-                        },
-                    )
+                    canvas(|_, _, _| {}, {
+                        let spec = spec.clone();
+                        move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
+                            draw_chart(&spec, bounds, hover_pos, window, cx)
+                        }
+                    })
                     .w_full()
                     .h_full(),
                 ),
@@ -433,8 +436,7 @@ fn draw_chart(
     cx: &mut App,
 ) {
     let plot = Bounds {
-        origin: bounds.origin
-            + Point::new(px(MARGIN_LEFT), px(MARGIN_TOP)),
+        origin: bounds.origin + Point::new(px(MARGIN_LEFT), px(MARGIN_TOP)),
         size: gpui::size(
             px((f32::from(bounds.size.width) - MARGIN_LEFT - MARGIN_RIGHT).max(10.0)),
             px((f32::from(bounds.size.height) - MARGIN_TOP - MARGIN_BOTTOM).max(10.0)),
@@ -442,7 +444,10 @@ fn draw_chart(
     };
     let w = f32::from(plot.size.width);
     let h = f32::from(plot.size.height);
-    let frame = ChartFrame::new(spec.x_bounds().unwrap_or((0.0, 1.0)), spec.y_bounds().unwrap_or((0.0, 1.0)));
+    let frame = ChartFrame::new(
+        spec.x_bounds().unwrap_or((0.0, 1.0)),
+        spec.y_bounds().unwrap_or((0.0, 1.0)),
+    );
 
     // Legend: one row per series, dropped once it stops being readable.
     if spec.legend && spec.series.len() + spec.bands.len() <= MAX_LEGEND_ITEMS {
@@ -503,7 +508,10 @@ fn draw_chart(
     paint_text(
         window,
         cx,
-        Point::new(px(f32::from(bounds.origin.x) + 4.0), px(f32::from(bounds.origin.y) + 4.0)),
+        Point::new(
+            px(f32::from(bounds.origin.x) + 4.0),
+            px(f32::from(bounds.origin.y) + 4.0),
+        ),
         spec.y_label.clone(),
         9.0,
         gpui::rgb(TEXT_MUTED).into(),
@@ -544,7 +552,10 @@ fn draw_chart(
     }
 
     // vertical guides: evals then checkpoints (data on top)
-    let guides: &[(Vec<f64>, u32)] = &[(spec.eval_guides.clone(), EVAL_MARKER), (spec.ckpt_guides.clone(), CKPT_MARKER)];
+    let guides: &[(Vec<f64>, u32)] = &[
+        (spec.eval_guides.clone(), EVAL_MARKER),
+        (spec.ckpt_guides.clone(), CKPT_MARKER),
+    ];
     for (xs, color) in guides {
         for x in xs {
             let px_x = plot.origin.x + px(frame.map_x(*x, w));
@@ -614,8 +625,7 @@ fn draw_chart(
         }
         let color = palette_color(*color_index);
         for p in dots {
-            let c = plot.origin
-                + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h)));
+            let c = plot.origin + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h)));
             paint_rect(
                 window,
                 Bounds {
@@ -650,12 +660,18 @@ fn draw_chart(
             )];
             for b in &spec.bands {
                 if let Some(i) = hover_index(&b.mean, data_x) {
-                    lines.push((palette_color(b.color_index), format!("{} · {}", b.name, fmt(b.mean[i][1]))));
+                    lines.push((
+                        palette_color(b.color_index),
+                        format!("{} · {}", b.name, fmt(b.mean[i][1])),
+                    ));
                 }
             }
             for s in spec.visible_series() {
                 if let Some(i) = hover_index(&s.pts, data_x) {
-                    lines.push((palette_color(s.color_index), format!("{} · {}", s.name, fmt(s.pts[i][1]))));
+                    lines.push((
+                        palette_color(s.color_index),
+                        format!("{} · {}", s.name, fmt(s.pts[i][1])),
+                    ));
                 }
             }
             let more = lines.len().saturating_sub(MAX_CROSSHAIR_SERIES + 1);
@@ -772,7 +788,10 @@ mod tests {
         assert!(frame.y_min.is_finite() && frame.y_max.is_finite());
         assert!(frame.y_max > frame.y_min);
         let flat = ChartFrame::new((1.0, 1.0), (5.0, 5.0));
-        assert!(flat.y_max > flat.y_min, "a flat series keeps a usable range");
+        assert!(
+            flat.y_max > flat.y_min,
+            "a flat series keeps a usable range"
+        );
         assert!(flat.map_y(5.0, 100.0) >= 0.0 && flat.map_y(5.0, 100.0) <= 100.0);
     }
 

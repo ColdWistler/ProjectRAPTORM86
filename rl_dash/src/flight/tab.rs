@@ -528,9 +528,16 @@ mod tests {
             tab.live_samples.extend(batch);
             FlightTab::cap_live_trail(&mut tab.live_samples);
         }
-        assert_eq!(tab.live_samples.len(), MAX_TRAIL, "the cap holds at 24k frames");
+        assert_eq!(
+            tab.live_samples.len(),
+            MAX_TRAIL,
+            "the cap holds at 24k frames"
+        );
         // The newest frames survive, not the oldest: the trail is a tail.
-        assert!(tab.live_samples.first().unwrap().step > 0, "the oldest frames were dropped");
+        assert!(
+            tab.live_samples.first().unwrap().step > 0,
+            "the oldest frames were dropped"
+        );
     }
 
     #[test]
@@ -550,7 +557,10 @@ mod tests {
         let (min, max) = path_bounds(&[vec![bad]], None).expect("the finite axes survive");
         assert_eq!(min[2], -5.0);
         assert_eq!(max[2], -5.0);
-        assert!(!min[0].is_finite() || min[0] == 0.0, "NaN never becomes a bound");
+        assert!(
+            !min[0].is_finite() || min[0] == 0.0,
+            "NaN never becomes a bound"
+        );
     }
 
     #[test]
@@ -561,6 +571,9 @@ mod tests {
         tab.select_episode(Some(99));
         let (samples, error, _note) = tab.samples(&dir);
         assert!(samples.is_empty());
-        assert!(error.is_some(), "a missing episode file must surface an error");
+        assert!(
+            error.is_some(),
+            "a missing episode file must surface an error"
+        );
     }
 }

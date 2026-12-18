@@ -309,7 +309,6 @@ impl MetricsRecord {
 
 // ── Run model ────────────────────────────────────────────────────────
 
-
 /// Horizontal axis of the chart: what each record's x-coordinate means.
 ///
 /// The dashboard's own [`crate::state::XMode`] selects which one the UI asks

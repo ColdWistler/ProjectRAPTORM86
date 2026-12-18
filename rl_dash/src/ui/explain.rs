@@ -7,15 +7,18 @@ use gpui::{div, prelude::*, px, App, Div, Point, SharedString, Window};
 use super::charts::{self, ChartSpec, SeriesSpec};
 use super::{
     bar, cmd_button, cmd_option, label, label_colored, label_muted, label_strong, paint_rect,
-    paint_text, palette_color, text_field, BAD, CARD_BORDER, GOOD, PALETTE, TEXT_MUTED,
-    WARN,
+    paint_text, palette_color, text_field, BAD, CARD_BORDER, GOOD, PALETTE, TEXT_MUTED, WARN,
 };
 use crate::state::{CfPreset, DashboardSnapshot, UiCommand};
 
 use super::root::{EditField, RootView};
 
 /// Explain tab panel.
-pub fn explain_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, root: &RootView) -> Div {
+pub fn explain_tab(
+    snap: &DashboardSnapshot,
+    view: &gpui::WeakEntity<RootView>,
+    root: &RootView,
+) -> Div {
     let ex = &snap.explain;
     let mut col = div().flex().flex_col().gap_3().w_full();
 
@@ -70,7 +73,9 @@ pub fn explain_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, 
     if ex.trace_records.is_empty() {
         header = header.child(label_muted("decision trace: none in this run"));
     } else {
-        let chosen = ex.selected_iteration.or_else(|| ex.trace_records.last().map(|(i, _)| *i));
+        let chosen = ex
+            .selected_iteration
+            .or_else(|| ex.trace_records.last().map(|(i, _)| *i));
         header = header.child(label_muted("trace")).children(
             ex.trace_records
                 .iter()
@@ -90,12 +95,10 @@ pub fn explain_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, 
 
     // episode picker
     if !ex.episodes.is_empty() {
-        header = header.child(label_muted("episode")).children(
-            ex.episodes
-                .iter()
-                .rev()
-                .take(40)
-                .map(|ep| {
+        header =
+            header
+                .child(label_muted("episode"))
+                .children(ex.episodes.iter().rev().take(40).map(|ep| {
                     cmd_option(
                         &format!("explain_ep_{}", ep.episode),
                         format!("#{:06} ({} steps)", ep.episode, ep.steps),
@@ -103,8 +106,7 @@ pub fn explain_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, 
                         UiCommand::ExplainSelectEpisode(Some(ep.episode)),
                         view,
                     )
-                }),
-        );
+                }));
     }
 
     // action dim + IG steps
@@ -129,19 +131,17 @@ pub fn explain_tab(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>, 
             })
             .collect::<Vec<_>>(),
     );
-    header = header.child(label_muted("IG steps")).children(
-        [10usize, 20, 40, 80]
-            .iter()
-            .map(|steps| {
-                cmd_option(
-                    &format!("ig_{steps}"),
-                    steps.to_string(),
-                    ex.ig_steps == *steps,
-                    UiCommand::ExplainSetIgSteps(*steps),
-                    view,
-                )
-            }),
-    );
+    header = header
+        .child(label_muted("IG steps"))
+        .children([10usize, 20, 40, 80].iter().map(|steps| {
+            cmd_option(
+                &format!("ig_{steps}"),
+                steps.to_string(),
+                ex.ig_steps == *steps,
+                UiCommand::ExplainSetIgSteps(*steps),
+                view,
+            )
+        }));
     header = header
         .child(cmd_button(
             "explain_compute",
@@ -245,7 +245,10 @@ fn overview_card(ex: &crate::state::ExplainSnapshot) -> Div {
 }
 
 fn concept_trend_chart(spec: &ChartSpec) -> Div {
-    let frame = charts::ChartFrame::new(spec.x_bounds().unwrap_or((0.0, 1.0)), spec.y_bounds().unwrap_or((0.0, 1.0)));
+    let frame = charts::ChartFrame::new(
+        spec.x_bounds().unwrap_or((0.0, 1.0)),
+        spec.y_bounds().unwrap_or((0.0, 1.0)),
+    );
     div()
         .w_full()
         .h(px(150.0))
@@ -253,37 +256,34 @@ fn concept_trend_chart(spec: &ChartSpec) -> Div {
         .bg(gpui::rgb(0x0c_12_18))
         .border_1()
         .border_color(gpui::rgb(CARD_BORDER))
-        .child(gpui::canvas(
-            |_, _, _| {},
-            {
-                let spec = spec.clone();
-                move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, _cx: &mut App| {
-                    let plot = gpui::Bounds {
-                        origin: bounds.origin + Point::new(px(8.0), px(6.0)),
-                        size: gpui::size(
-                            px((f32::from(bounds.size.width) - 16.0).max(10.0)),
-                            px((f32::from(bounds.size.height) - 16.0).max(10.0)),
-                        ),
-                    };
-                    let w = f32::from(plot.size.width);
-                    let h = f32::from(plot.size.height);
-                    for s in &spec.series {
-                        if s.pts.len() < 2 {
-                            continue;
-                        }
-                        let pts: Vec<Point<gpui::Pixels>> = s
-                            .pts
-                            .iter()
-                            .map(|p| {
-                                plot.origin
-                                    + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h)))
-                            })
-                            .collect();
-                        super::paint_polyline(window, &pts, palette_color(s.color_index), 1.5);
+        .child(gpui::canvas(|_, _, _| {}, {
+            let spec = spec.clone();
+            move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, _cx: &mut App| {
+                let plot = gpui::Bounds {
+                    origin: bounds.origin + Point::new(px(8.0), px(6.0)),
+                    size: gpui::size(
+                        px((f32::from(bounds.size.width) - 16.0).max(10.0)),
+                        px((f32::from(bounds.size.height) - 16.0).max(10.0)),
+                    ),
+                };
+                let w = f32::from(plot.size.width);
+                let h = f32::from(plot.size.height);
+                for s in &spec.series {
+                    if s.pts.len() < 2 {
+                        continue;
                     }
+                    let pts: Vec<Point<gpui::Pixels>> = s
+                        .pts
+                        .iter()
+                        .map(|p| {
+                            plot.origin
+                                + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h)))
+                        })
+                        .collect();
+                    super::paint_polyline(window, &pts, palette_color(s.color_index), 1.5);
                 }
-            },
-        ))
+            }
+        }))
 }
 
 fn heatmap_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>) -> Div {
@@ -326,8 +326,7 @@ fn heatmap_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>) -> 
                     let view = view.clone();
                     move |cx: &mut App| {
                         view.update(cx, |v, _| {
-                            let next = if v.snapshot.explain.selected_cell
-                                == Some((row_index, dim))
+                            let next = if v.snapshot.explain.selected_cell == Some((row_index, dim))
                             {
                                 None
                             } else {
@@ -343,9 +342,7 @@ fn heatmap_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>) -> 
         }
         grid = grid.child(cells);
     }
-    body = body.child(
-        super::scroll("heatmap", 360.0, grid),
-    );
+    body = body.child(super::scroll("heatmap", 360.0, grid));
 
     if !ex.channel_bars.is_empty() {
         let max = ex
@@ -431,20 +428,16 @@ fn tree_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>) -> Div
         )))
         .child(super::scroll("tree", 260.0, tree_canvas(ex)));
     if !ex.collapsed.is_empty() {
-        body = body.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(ex.collapsed.iter().take(20).map(|id| {
-                    cmd_button(
-                        &format!("uncollapse_{id}"),
-                        format!("expand {id}"),
-                        UiCommand::ExplainToggleCollapsed(id.clone()),
-                        view,
-                    )
-                })),
-        );
+        body = body.child(div().flex().flex_wrap().gap_2().children(
+            ex.collapsed.iter().take(20).map(|id| {
+                cmd_button(
+                    &format!("uncollapse_{id}"),
+                    format!("expand {id}"),
+                    UiCommand::ExplainToggleCollapsed(id.clone()),
+                    view,
+                )
+            }),
+        ));
     }
     super::card("Decision tree", body)
 }
@@ -543,13 +536,18 @@ fn timeline_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>) ->
             .unwrap_or(("?", TEXT_MUTED));
         let mut row = div().flex().gap_2();
         row = row
-            .child(label_colored(format!("{} step {}", lane_name, marker.step), color))
+            .child(label_colored(
+                format!("{} step {}", lane_name, marker.step),
+                color,
+            ))
             .child(label_muted(marker.label.clone()));
         if marker.placeable {
             row = row.child(super::action_selectable(
                 &format!("notable_{}", marker.step),
                 "explain".to_string(),
-                ex.selected_cell.map(|(r, _)| Some(r) == marker.row).unwrap_or(false),
+                ex.selected_cell
+                    .map(|(r, _)| Some(r) == marker.row)
+                    .unwrap_or(false),
                 {
                     let view = view.clone();
                     let row_index = marker.row;
@@ -572,7 +570,9 @@ fn timeline_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootView>) ->
 fn rationale_card(snap: &DashboardSnapshot) -> Div {
     let ex = &snap.explain;
     let mut body = div().flex().flex_col().gap_2();
-    body = body.child(label_muted("top-k trace, taken action (all dims) — partial"));
+    body = body.child(label_muted(
+        "top-k trace, taken action (all dims) — partial",
+    ));
     if let Some(step) = ex.trace_step {
         body = body.child(label_muted(format!("Step {step}")));
     }
@@ -665,7 +665,10 @@ fn counterfactual_card(snap: &DashboardSnapshot, view: &gpui::WeakEntity<RootVie
 fn conformance_card(snap: &DashboardSnapshot) -> Div {
     let ex = &snap.explain;
     if ex.conformance_rules.is_empty() {
-        return super::card("Conformance", label_muted("No conformance data in this run."));
+        return super::card(
+            "Conformance",
+            label_muted("No conformance data in this run."),
+        );
     }
     let mut body = div().flex().flex_col().gap_2();
     for rule in &ex.conformance_rules {
@@ -676,7 +679,10 @@ fn conformance_card(snap: &DashboardSnapshot) -> Div {
                 .flex_col()
                 .gap_1()
                 .child(label_colored(
-                    format!("{} [{}] — {} violation(s)", rule.id, rule.severity, rule.violations),
+                    format!(
+                        "{} [{}] — {} violation(s)",
+                        rule.id, rule.severity, rule.violations
+                    ),
                     color,
                 ))
                 .child(label_muted(rule.description.clone())),

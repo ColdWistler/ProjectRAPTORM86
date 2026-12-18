@@ -1839,7 +1839,8 @@ mod tests {
             .join("runs");
         let dirs = crate::model::discover_runs(&root);
         let Some(dir) = dirs.iter().find(|d| {
-            d.file_name().is_some_and(|n| n.to_string_lossy().ends_with("_explain"))
+            d.file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with("_explain"))
         }) else {
             eprintln!("no _explain fixture on disk — run scripts/make_explain_fixture.py");
             return;
@@ -1878,7 +1879,11 @@ mod tests {
         // 4. feature names + ontology bind
         let ckpt = default_checkpoint_dir(&run).expect("checkpoint_dir advertised");
         let names = feature_names_for_run(&run, &ckpt);
-        eprintln!("{id}: {} feature names, first {:?}", names.len(), names.first());
+        eprintln!(
+            "{id}: {} feature names, first {:?}",
+            names.len(),
+            names.first()
+        );
         let bound = bind_ontology_for_path("embedded", &names).expect("ontology binds");
 
         // 5. observation sidecar — what the heatmap attributes
@@ -1899,7 +1904,11 @@ mod tests {
         // 7. episode violations joined from conformance
         let frames = crate::flight::reader::load_episode(&run.dir, eps[0].episode)
             .expect("episode frames load");
-        eprintln!("{id}: episode {} has {} frames", eps[0].episode, frames.len());
+        eprintln!(
+            "{id}: episode {} has {} frames",
+            eps[0].episode,
+            frames.len()
+        );
         let viol = episode_violations(&run, eps[0].episode, &frames);
         eprintln!("{id}: {} (step, rule) violations joined", viol.len());
         assert!(!viol.is_empty(), "violations should join to the episode");
@@ -1910,7 +1919,7 @@ mod tests {
         assert!(!paths.is_empty());
         let _ = bound;
     }
-    }
+}
 
 /// Shared builders for tests in sibling modules (`ontology_view`, ...).
 #[cfg(test)]
@@ -2073,7 +2082,6 @@ pub fn concept_trend(
     trends
 }
 
-
 // ── snapshot construction (worker → UI) ─────────────────────────────────
 
 use crate::state::{
@@ -2093,9 +2101,10 @@ impl ExplainTab {
         snap.checkpoint_dir = self.checkpoint_dir.clone();
         snap.ontology_path = self.ontology_path.clone();
         snap.ontology_error = self.ontology_error.clone();
-        snap.ontology_bound = self.bound_ontology.as_ref().map(|b| {
-            format!("{} · {} channels", b.version(), b.channel_count())
-        });
+        snap.ontology_bound = self
+            .bound_ontology
+            .as_ref()
+            .map(|b| format!("{} · {} channels", b.version(), b.channel_count()));
         snap.selected_iteration = self.selected_iteration;
         snap.selected_episode = self.selected_episode;
         snap.action_dim = self.action_dim;
@@ -2248,7 +2257,11 @@ impl ExplainTab {
                                 (name, *v)
                             })
                             .collect();
-                        ranked.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap_or(std::cmp::Ordering::Equal));
+                        ranked.sort_by(|a, b| {
+                            b.1.abs()
+                                .partial_cmp(&a.1.abs())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        });
                         snap.trace_topk = ranked;
                     }
                     snap.policy_stats = card_policy_stats(
@@ -2269,13 +2282,20 @@ impl ExplainTab {
             // is the most expensive derivation in the tab; it only changes
             // when the run, the ontology or the record count does, so it is
             // memoized and the snapshot clones the result.
-            let cache_key = (run.dir.clone(), self.ontology_path.clone(), run.records.len());
+            let cache_key = (
+                run.dir.clone(),
+                self.ontology_path.clone(),
+                run.records.len(),
+            );
             if self.concept_cache.as_ref().map(|c| &c.key) != Some(&cache_key) {
                 let trends = concept_trend(run, bound, &names)
                     .into_iter()
                     .map(|t| (t.concept, t.points))
                     .collect();
-                self.concept_cache = Some(ConceptTrendCache { key: cache_key, trends });
+                self.concept_cache = Some(ConceptTrendCache {
+                    key: cache_key,
+                    trends,
+                });
             }
             snap.concept_trends = self
                 .concept_cache
@@ -2285,10 +2305,7 @@ impl ExplainTab {
             if let (Some((row, dim)), Some(h)) = (self.selected_cell, &self.heatmap_data) {
                 if let Some(tree) = ontology_view::card_tree(h, row, dim, bound) {
                     let bars = charts::concept_bars(&tree, 40);
-                    snap.channel_bars = bars
-                        .iter()
-                        .map(|b| (b.label.clone(), b.net))
-                        .collect();
+                    snap.channel_bars = bars.iter().map(|b| (b.label.clone(), b.net)).collect();
                     let scene = tree_view::layout_tree(
                         &tree.root,
                         &self.tree_collapsed,
@@ -2328,14 +2345,13 @@ impl ExplainTab {
                 let mut bars: Vec<(String, f32)> = vec
                     .iter()
                     .enumerate()
-                    .map(|(i, &v)| {
-                        (
-                            names.get(i).cloned().unwrap_or_else(|| format!("f{i}")),
-                            v,
-                        )
-                    })
+                    .map(|(i, &v)| (names.get(i).cloned().unwrap_or_else(|| format!("f{i}")), v))
                     .collect();
-                bars.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap_or(std::cmp::Ordering::Equal));
+                bars.sort_by(|a, b| {
+                    b.1.abs()
+                        .partial_cmp(&a.1.abs())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
                 snap.channel_bars = bars.into_iter().take(12).collect();
             }
         }
@@ -2344,15 +2360,22 @@ impl ExplainTab {
         let mut catalog: std::collections::BTreeMap<String, ConformanceRuleSnapshot> =
             std::collections::BTreeMap::new();
         for record in &run.records {
-            let Some(c) = &record.conformance else { continue };
+            let Some(c) = &record.conformance else {
+                continue;
+            };
             for rule in &c.rules {
-                let entry = catalog.entry(rule.id.clone()).or_insert_with(|| ConformanceRuleSnapshot {
-                    id: rule.id.clone(),
-                    severity: rule.severity.clone(),
-                    description: rule.description.clone(),
-                    violations: 0,
-                });
-                if let Some((_, count)) = c.violations_per_rule.iter().find(|(id, _)| id == &rule.id) {
+                let entry =
+                    catalog
+                        .entry(rule.id.clone())
+                        .or_insert_with(|| ConformanceRuleSnapshot {
+                            id: rule.id.clone(),
+                            severity: rule.severity.clone(),
+                            description: rule.description.clone(),
+                            violations: 0,
+                        });
+                if let Some((_, count)) =
+                    c.violations_per_rule.iter().find(|(id, _)| id == &rule.id)
+                {
                     entry.violations += count;
                 }
             }

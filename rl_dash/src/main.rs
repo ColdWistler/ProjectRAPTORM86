@@ -72,10 +72,18 @@ pub(crate) fn smooth(pts: &[[f64; 2]], window: u32) -> Vec<[f64; 2]> {
 }
 
 pub(crate) fn best_so_far(pts: &[[f64; 2]], lower_better: bool) -> Vec<[f64; 2]> {
-    let mut best = if lower_better { f64::INFINITY } else { f64::NEG_INFINITY };
+    let mut best = if lower_better {
+        f64::INFINITY
+    } else {
+        f64::NEG_INFINITY
+    };
     let mut out = Vec::with_capacity(pts.len());
     for &p in pts {
-        best = if lower_better { best.min(p[1]) } else { best.max(p[1]) };
+        best = if lower_better {
+            best.min(p[1])
+        } else {
+            best.max(p[1])
+        };
         out.push([p[0], best]);
     }
     out
@@ -100,7 +108,13 @@ pub(crate) fn short_run_label(id: &str) -> String {
         return id.to_string();
     };
     if date.len() == 8 && time.len() == 6 && time.chars().all(|c| c.is_ascii_digit()) {
-        format!("{}:{}:{} · {}", &time[0..2], &time[2..4], &time[4..6], friendly_run_rest(rest))
+        format!(
+            "{}:{}:{} · {}",
+            &time[0..2],
+            &time[2..4],
+            &time[4..6],
+            friendly_run_rest(rest)
+        )
     } else {
         id.to_string()
     }
@@ -113,8 +127,17 @@ pub(crate) fn friendly_run_label(id: &str) -> String {
     else {
         return id.replace('_', " ");
     };
-    let time_fmt = if date.len() == 8 && time.len() == 6 && time.chars().all(|c| c.is_ascii_digit()) {
-        format!("{}-{}-{} {}:{}:{}", &date[0..4], &date[4..6], &date[6..8], &time[0..2], &time[2..4], &time[4..6])
+    let time_fmt = if date.len() == 8 && time.len() == 6 && time.chars().all(|c| c.is_ascii_digit())
+    {
+        format!(
+            "{}-{}-{} {}:{}:{}",
+            &date[0..4],
+            &date[4..6],
+            &date[6..8],
+            &time[0..2],
+            &time[2..4],
+            &time[4..6]
+        )
     } else {
         id.to_string()
     };
@@ -135,7 +158,11 @@ pub(crate) fn friendly_run_short(id: &str) -> String {
         String::new()
     };
     let pretty = friendly_run_rest(rest);
-    if hhmm.is_empty() { pretty } else { format!("{pretty} · {hhmm}") }
+    if hhmm.is_empty() {
+        pretty
+    } else {
+        format!("{pretty} · {hhmm}")
+    }
 }
 
 fn friendly_run_rest(rest: &str) -> String {
@@ -147,10 +174,14 @@ fn friendly_run_rest(rest: &str) -> String {
             continue;
         }
         if ch.is_ascii_digit() {
-            if !out.ends_with(' ') && !out.is_empty() { out.push(' '); }
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
             out.push(ch);
             while let Some(next) = chars.peek().copied() {
-                if !next.is_ascii_digit() { break; }
+                if !next.is_ascii_digit() {
+                    break;
+                }
                 out.push(next);
                 chars.next();
             }
@@ -170,12 +201,19 @@ fn friendly_run_rest(rest: &str) -> String {
             _ if lower.chars().all(|c| c.is_ascii_digit()) => lower,
             _ => {
                 let mut c = lower.chars();
-                match c.next() { Some(first) => format!("{}{}", first.to_uppercase(), c.as_str()), None => String::new() }
+                match c.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), c.as_str()),
+                    None => String::new(),
+                }
             }
         };
         words.push(pretty);
     }
-    if words.is_empty() { rest.replace('_', " ") } else { words.join(" ") }
+    if words.is_empty() {
+        rest.replace('_', " ")
+    } else {
+        words.join(" ")
+    }
 }
 
 pub(crate) fn parse_args() -> (PathBuf, usize) {
@@ -184,11 +222,18 @@ pub(crate) fn parse_args() -> (PathBuf, usize) {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--runs" => { if let Some(v) = args.next() { runs_root = PathBuf::from(v); } }
+            "--runs" => {
+                if let Some(v) = args.next() {
+                    runs_root = PathBuf::from(v);
+                }
+            }
             "--metric" => {
                 if let Some(v) = args.next() {
-                    if let Some(i) = METRICS.iter().position(|(k, _)| *k == v) { metric = i; }
-                    else { eprintln!("unknown metric '{v}', defaulting to {}", METRICS[0].0); }
+                    if let Some(i) = METRICS.iter().position(|(k, _)| *k == v) {
+                        metric = i;
+                    } else {
+                        eprintln!("unknown metric '{v}', defaulting to {}", METRICS[0].0);
+                    }
                 }
             }
             "--help" | "-h" => {

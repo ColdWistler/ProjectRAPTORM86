@@ -3,18 +3,28 @@ use rl_agent::ontology::{ChannelValue, NodeValue};
 
 /// A 2D point in layout space (kept UI-free so the layout is testable).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Pt { pub x: f32, pub y: f32 }
+pub struct Pt {
+    pub x: f32,
+    pub y: f32,
+}
 
 impl Pt {
-    pub fn new(x: f32, y: f32) -> Self { Self { x, y } }
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
 }
 
 /// A 2D size in layout space.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Sz { pub x: f32, pub y: f32 }
+pub struct Sz {
+    pub x: f32,
+    pub y: f32,
+}
 
 impl Sz {
-    pub fn new(x: f32, y: f32) -> Self { Self { x, y } }
+    pub fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
 }
 use std::collections::BTreeSet;
 

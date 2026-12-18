@@ -8,8 +8,8 @@
 use gpui::{div, prelude::*, px, App, Div, Point, Window};
 
 use super::{
-    cmd_button, cmd_option, label_muted, paint_polygon, paint_polyline, paint_rect, paint_text, BAD,
-    CARD_BORDER, TEXT_MUTED,
+    cmd_button, cmd_option, label_muted, paint_polygon, paint_polyline, paint_rect, paint_text,
+    BAD, CARD_BORDER, TEXT_MUTED,
 };
 use crate::flight::view::{self, Camera};
 use crate::flight::ViewState;
@@ -125,7 +125,9 @@ pub fn flight_tab(
                 },
                 view,
             ))
-            .child(label_muted("drag = orbit · scroll = zoom · double-click = fit")),
+            .child(label_muted(
+                "drag = orbit · scroll = zoom · double-click = fit",
+            )),
     );
 
     if !flight.live && !flight.episodes.is_empty() {
@@ -226,20 +228,26 @@ fn viewport(
                 }
             }
         })
-        .child(gpui::canvas(
-            |_, _, _| {},
-            {
-                // Project before the canvas: the paint closure moves only the
-                // screen-space geometry, never a 24 k-sample clone.
-                let scene = project_scene(flight, &vs);
-                let hud = hud_lines(flight);
-                let error = flight.error.clone();
-                let note = flight.note.clone();
-                move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
-                    draw_scene(&scene, &vs, &hud, error.as_deref(), &note, bounds, window, cx)
-                }
-            },
-        ))
+        .child(gpui::canvas(|_, _, _| {}, {
+            // Project before the canvas: the paint closure moves only the
+            // screen-space geometry, never a 24 k-sample clone.
+            let scene = project_scene(flight, &vs);
+            let hud = hud_lines(flight);
+            let error = flight.error.clone();
+            let note = flight.note.clone();
+            move |bounds: gpui::Bounds<gpui::Pixels>, _, window: &mut Window, cx: &mut App| {
+                draw_scene(
+                    &scene,
+                    &vs,
+                    &hud,
+                    error.as_deref(),
+                    &note,
+                    bounds,
+                    window,
+                    cx,
+                )
+            }
+        }))
 }
 
 /// Screen-space geometry for one frame of the flight view.
@@ -294,7 +302,11 @@ fn project_scene(flight: &FlightSnapshot, vs: &ViewState) -> FlightScene {
     };
     if latest.has_mission {
         let home = [latest.home_east, 0.0, latest.home_north];
-        let pickup = [latest.target_east, latest.target_altitude, latest.target_north];
+        let pickup = [
+            latest.target_east,
+            latest.target_altitude,
+            latest.target_north,
+        ];
         let aircraft = [latest.east, latest.altitude, latest.north];
         if let (Some((home, _)), Some((pickup, _)), Some((aircraft, _))) = (
             project(&projector, &home),
@@ -307,7 +319,11 @@ fn project_scene(flight: &FlightSnapshot, vs: &ViewState) -> FlightScene {
     if let Some((p, _)) = project(&projector, &[latest.east, latest.altitude, latest.north]) {
         // NED yaw: 0 points north, positive toward east.
         let (sy, cy) = (latest.yaw.sin(), latest.yaw.cos());
-        let nose = [latest.east + sy * 80.0, latest.altitude, latest.north + cy * 80.0];
+        let nose = [
+            latest.east + sy * 80.0,
+            latest.altitude,
+            latest.north + cy * 80.0,
+        ];
         if let Some((q, _)) = project(&projector, &nose) {
             scene.aircraft = Some((p, q));
         }
@@ -521,10 +537,15 @@ fn draw_grid(window: &mut Window, camera: &Camera, rect: (f32, f32)) {
                 [f64::from(cx + extent), 0.0, f64::from(cz + offset)],
             ),
         ] {
-            if let (Some((pa, _)), Some((pb, _))) = (project(&projector, &a), project(&projector, &b)) {
+            if let (Some((pa, _)), Some((pb, _))) =
+                (project(&projector, &a), project(&projector, &b))
+            {
                 paint_polyline(
                     window,
-                    &[Point::new(px(pa[0]), px(pa[1])), Point::new(px(pb[0]), px(pb[1]))],
+                    &[
+                        Point::new(px(pa[0]), px(pa[1])),
+                        Point::new(px(pb[0]), px(pb[1])),
+                    ],
                     gpui::rgb(0x1e_2a_3a).into(),
                     1.0,
                 );
@@ -574,12 +595,7 @@ fn phase_name(phase: u32) -> Option<&'static str> {
     if phase == crate::flight::wire::PHASE_NONE {
         return None;
     }
-    Some(
-        PHASE_NAMES
-            .get(phase as usize)
-            .copied()
-            .unwrap_or("DONE"),
-    )
+    Some(PHASE_NAMES.get(phase as usize).copied().unwrap_or("DONE"))
 }
 
 #[cfg(test)]
@@ -640,7 +656,10 @@ mod tests {
         // Re-requesting a fit re-frames instead of leaving the stale camera.
         vs.auto_fit = true;
         vs.advance(&paths, None);
-        assert_eq!(vs.camera.distance, fitted, "the same path fits the same way");
+        assert_eq!(
+            vs.camera.distance, fitted,
+            "the same path fits the same way"
+        );
 
         // An empty scene keeps the flag pending rather than dividing by zero.
         let mut empty = ViewState::default();
@@ -666,6 +685,9 @@ mod tests {
         let shown: Vec<u32> = flight.episodes.iter().take(60).map(|e| e.episode).collect();
         assert_eq!(shown.first(), Some(&249), "the newest episode leads");
         assert_eq!(shown.last(), Some(&190), "60 newest are offered");
-        assert!(flight.episodes.len() > shown.len(), "older ones stay reachable");
+        assert!(
+            flight.episodes.len() > shown.len(),
+            "older ones stay reachable"
+        );
     }
 }

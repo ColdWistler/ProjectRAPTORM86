@@ -17,8 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, App, Div, Hsla, Pixels, PathBuilder, Point, SharedString, Stateful,
-    Window,
+    div, prelude::*, px, App, Div, Hsla, PathBuilder, Pixels, Point, SharedString, Stateful, Window,
 };
 
 /// A div with an element id, which is what interactivity and scrolling need.
@@ -48,16 +47,8 @@ pub const CKPT_MARKER: u32 = 0xd7_8c_f2;
 
 /// Series colours, cycling exactly like the old egui `PALETTE`.
 pub const PALETTE: [u32; 10] = [
-    0x4d_a6_f2,
-    0xf2_73_66,
-    0x73_d9_86,
-    0xf2_cc_4d,
-    0xd7_8c_f2,
-    0x4d_d9_d9,
-    0xf2_9a_33,
-    0x8c_d9_73,
-    0xf2_73_b4,
-    0x9a_a6_f2,
+    0x4d_a6_f2, 0xf2_73_66, 0x73_d9_86, 0xf2_cc_4d, 0xd7_8c_f2, 0x4d_d9_d9, 0xf2_9a_33, 0x8c_d9_73,
+    0xf2_73_b4, 0x9a_a6_f2,
 ];
 
 pub fn palette_color(i: usize) -> Hsla {
@@ -70,7 +61,9 @@ pub struct Callback(Rc<RefCell<Option<Box<dyn FnMut(&mut App)>>>>);
 
 impl Callback {
     pub fn new(f: impl FnMut(&mut App) + 'static) -> Self {
-        Self(Rc::new(RefCell::new(Some(Box::new(f) as Box<dyn FnMut(&mut App)>))))
+        Self(Rc::new(RefCell::new(Some(
+            Box::new(f) as Box<dyn FnMut(&mut App)>
+        ))))
     }
 
     pub fn run(&self, cx: &mut App) {
@@ -222,16 +215,17 @@ pub fn cmd_option_close(
     let cb_view = view.clone();
     let _ = &cb_view;
     let cb = Callback::new(move |cx: &mut App| {
-        cb_view.update(cx, |v, cx| {
-            v.send(cmd.clone());
-            match close {
-                "metric" => v.metric_menu = false,
-                "sort" => v.sort_menu = false,
-                _ => {}
-            }
-            cx.notify();
-        })
-        .ok();
+        cb_view
+            .update(cx, |v, cx| {
+                v.send(cmd.clone());
+                match close {
+                    "metric" => v.metric_menu = false,
+                    "sort" => v.sort_menu = false,
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
     });
     option_widget(key, label, selected, cb, &view)
 }
@@ -251,9 +245,12 @@ fn option_widget(
         .rounded_sm()
         .text_sm()
         .cursor_pointer()
-        .when(selected, |s| s.bg(gpui::rgb(SELECTED)).text_color(gpui::white()))
+        .when(selected, |s| {
+            s.bg(gpui::rgb(SELECTED)).text_color(gpui::white())
+        })
         .when(!selected, |s| {
-            s.text_color(gpui::rgb(TEXT)).hover(|s| s.bg(gpui::rgb(INTERACTIVE)))
+            s.text_color(gpui::rgb(TEXT))
+                .hover(|s| s.bg(gpui::rgb(INTERACTIVE)))
         })
         .on_click(move |_, _, cx| {
             cb.run(cx);
@@ -283,8 +280,13 @@ pub fn cmd_selectable(
         .rounded_sm()
         .text_sm()
         .cursor_pointer()
-        .when(selected, |s| s.bg(gpui::rgb(SELECTED)).text_color(gpui::white()))
-        .when(!selected, |s| s.text_color(gpui::rgb(TEXT)).hover(|s| s.bg(gpui::rgb(INTERACTIVE))))
+        .when(selected, |s| {
+            s.bg(gpui::rgb(SELECTED)).text_color(gpui::white())
+        })
+        .when(!selected, |s| {
+            s.text_color(gpui::rgb(TEXT))
+                .hover(|s| s.bg(gpui::rgb(INTERACTIVE)))
+        })
         .on_click(move |_, _, cx| {
             cb.run(cx);
             poke(&view, cx);
@@ -311,8 +313,13 @@ pub fn action_selectable(
         .rounded_sm()
         .text_sm()
         .cursor_pointer()
-        .when(selected, |s| s.bg(gpui::rgb(SELECTED)).text_color(gpui::white()))
-        .when(!selected, |s| s.text_color(gpui::rgb(TEXT)).hover(|s| s.bg(gpui::rgb(INTERACTIVE))))
+        .when(selected, |s| {
+            s.bg(gpui::rgb(SELECTED)).text_color(gpui::white())
+        })
+        .when(!selected, |s| {
+            s.text_color(gpui::rgb(TEXT))
+                .hover(|s| s.bg(gpui::rgb(INTERACTIVE)))
+        })
         .on_click(move |_, _, cx| {
             cb.run(cx);
             poke(&view, cx);
@@ -351,7 +358,9 @@ pub fn text_field(
             poke(&view, cx);
         })
         .child(if text.is_empty() {
-            div().text_color(gpui::rgb(TEXT_MUTED)).child(placeholder.to_string())
+            div()
+                .text_color(gpui::rgb(TEXT_MUTED))
+                .child(placeholder.to_string())
         } else {
             div().child(text.to_string())
         })
@@ -403,11 +412,17 @@ pub fn card(title: &str, body: Div) -> Div {
 }
 
 pub fn label(text: impl Into<SharedString>) -> Div {
-    div().text_sm().text_color(gpui::rgb(TEXT)).child(text.into())
+    div()
+        .text_sm()
+        .text_color(gpui::rgb(TEXT))
+        .child(text.into())
 }
 
 pub fn label_muted(text: impl Into<SharedString>) -> Div {
-    div().text_xs().text_color(gpui::rgb(TEXT_MUTED)).child(text.into())
+    div()
+        .text_xs()
+        .text_color(gpui::rgb(TEXT_MUTED))
+        .child(text.into())
 }
 
 pub fn label_strong(text: impl Into<SharedString>) -> Div {
@@ -419,7 +434,10 @@ pub fn label_strong(text: impl Into<SharedString>) -> Div {
 }
 
 pub fn label_colored(text: impl Into<SharedString>, color: u32) -> Div {
-    div().text_sm().text_color(gpui::rgb(color)).child(text.into())
+    div()
+        .text_sm()
+        .text_color(gpui::rgb(color))
+        .child(text.into())
 }
 
 pub fn divider() -> Div {

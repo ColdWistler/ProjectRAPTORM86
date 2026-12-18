@@ -122,10 +122,7 @@ impl Projector {
         }
         let x = dot(v, self.right) / depth * self.focal;
         let y = dot(v, self.up) / depth * self.focal;
-        Some((
-            (self.size.0 * 0.5 + x, self.size.1 * 0.5 - y),
-            depth,
-        ))
+        Some(((self.size.0 * 0.5 + x, self.size.1 * 0.5 - y), depth))
     }
 }
 
@@ -250,7 +247,10 @@ mod tests {
 
     #[test]
     fn altitude_ramp_clamps_outside_the_range() {
-        assert_eq!(sample_color(5_000.0, u32::MAX, 0.0, 1_000.0), [255, 145, 60]);
+        assert_eq!(
+            sample_color(5_000.0, u32::MAX, 0.0, 1_000.0),
+            [255, 145, 60]
+        );
         assert_eq!(sample_color(-500.0, u32::MAX, 0.0, 1_000.0), [40, 160, 200]);
     }
 
