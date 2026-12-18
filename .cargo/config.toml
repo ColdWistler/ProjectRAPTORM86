@@ -1,0 +1,10 @@
+# flight_gd builds its godot-rust bindings with the `api-custom` feature: the
+# extension_api.json is dumped from a local Godot binary at build time, so the
+# bindings always match the engine that will load the extension (see
+# scripts/build_gdext.sh). Everything that invokes cargo in this workspace
+# (cargo, rust-analyzer, CI, ...) needs to know which binary that is.
+#
+# Godot here lives at /usr/bin/godot. If it moves (or you clone this project on
+# a machine where Godot is elsewhere), update this path.
+[env]
+GDRUST_GODOT_BIN = "/usr/bin/godot"
