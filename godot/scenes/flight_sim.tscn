@@ -33,47 +33,47 @@ shadow_enabled = true
 light_volumetric_fog_energy = 1.0
 
 [node name="Runway" type="MeshInstance3D" parent="." unique_id=1656802888]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.05, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 4.95, 0)
 material_override = SubResource("Mat_runway")
 mesh = SubResource("BoxMesh_runway")
 
 [node name="Marker_400E" type="MeshInstance3D" parent="." unique_id=1274612183]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 14, -60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 19, -60)
 material_override = SubResource("Mat_marker_red")
 mesh = SubResource("BoxMesh_marker")
 
 [node name="Marker_400W" type="MeshInstance3D" parent="." unique_id=1971931735]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 14, 60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -400, 19, 60)
 material_override = SubResource("Mat_marker_yellow")
 mesh = SubResource("BoxMesh_marker")
 
 [node name="Marker_200E" type="MeshInstance3D" parent="." unique_id=1641476663]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -200, 14, -60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -200, 19, -60)
 material_override = SubResource("Mat_marker_yellow")
 mesh = SubResource("BoxMesh_marker")
 
 [node name="Marker_200W" type="MeshInstance3D" parent="." unique_id=101238140]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -200, 14, 60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -200, 19, 60)
 material_override = SubResource("Mat_marker_red")
 mesh = SubResource("BoxMesh_marker")
 
 [node name="Marker_200E2" type="MeshInstance3D" parent="." unique_id=457601718]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 200, 14, -60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 200, 19, -60)
 material_override = SubResource("Mat_marker_red")
 mesh = SubResource("BoxMesh_marker")
 
 [node name="Marker_200W2" type="MeshInstance3D" parent="." unique_id=1932218555]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 200, 14, 60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 200, 19, 60)
 material_override = SubResource("Mat_marker_yellow")
 mesh = SubResource("BoxMesh_marker")
 
 [node name="Marker_400E2" type="MeshInstance3D" parent="." unique_id=2070209155]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 400, 14, -60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 400, 19, -60)
 material_override = SubResource("Mat_marker_yellow")
 mesh = SubResource("BoxMesh_marker")
 
 [node name="Marker_400W2" type="MeshInstance3D" parent="." unique_id=1386830573]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 400, 14, 60)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 400, 19, 60)
 material_override = SubResource("Mat_marker_red")
 mesh = SubResource("BoxMesh_marker")
 
