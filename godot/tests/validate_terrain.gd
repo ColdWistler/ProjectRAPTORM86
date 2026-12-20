@@ -376,6 +376,42 @@ func _run() -> void:
 	gen.world_size = sync_ws
 	gen.water_level = sync_wl
 
+	# River ribbon integration (Task 3 probe): the generator owns the ribbons
+	# (preview == flight, same pattern as the water plane); _river_paths is the
+	# Plan 5 input; the node must survive regenerate (rebuilt, not stale/freed).
+	if gen.get("_river_paths") == null:
+		_fail("generator does not expose _river_paths (Task 3 wiring missing)")
+		return
+	if not gen._pipeline_built:
+		gen._build_pipeline()
+	var ribbons: MeshInstance3D = gen.get_node_or_null("RiverRibbons")
+	if ribbons == null:
+		_fail("generator did not spawn a RiverRibbons node")
+		return
+	if ribbons.mesh == null or ribbons.mesh.get_surface_count() == 0:
+		_fail("RiverRibbons mesh missing or empty")
+		return
+	var ridx = ribbons.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX]
+	if ridx == null or ridx.size() < 3:
+		_fail("RiverRibbons mesh has no triangles")
+		return
+	var rmat := ribbons.material_override as ShaderMaterial
+	if rmat == null or rmat.shader == null:
+		_fail("RiverRibbons material_override is not a shader-loaded ShaderMaterial")
+		return
+	print("RIBBONS ok: tris=", ridx.size() / 3, " paths=", gen._river_paths.size())
+	# Regenerate path: a new seed must rebuild the ribbons, not leave them stale.
+	gen.regenerate()
+	gen._process(0.5)
+	var ribbons2: MeshInstance3D = gen.get_node_or_null("RiverRibbons")
+	if ribbons2 == null or ribbons2.mesh == null or ribbons2.mesh.get_surface_count() == 0:
+		_fail("RiverRibbons missing/empty after regenerate")
+		return
+	var ridx2 = ribbons2.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX]
+	if ridx2 == null or ridx2.size() < 3:
+		_fail("RiverRibbons mesh empty after regenerate")
+		return
+
 	gen.regenerate()
 	if gen.chunk_count() != 0:
 		_fail("regenerate did not clear the world")

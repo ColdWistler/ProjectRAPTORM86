@@ -169,10 +169,13 @@ static func build_ribbon_mesh(paths: Array, heights: PackedFloat32Array, res: in
 			norms.append(up)
 			norms.append(up)
 			norms.append(up)
-			uvs.append(Vector2(arc, 0.0))
-			uvs.append(Vector2(arc, 1.0))
-			uvs.append(Vector2(arc + seg_len, 1.0))
-			uvs.append(Vector2(arc + seg_len, 0.0))
+			# v = signed metres across (-w/2 .. +w/2, per-endpoint width) so the
+			# shader's pixel_world_size quantisation makes real cross-band pixels
+			# (v in 0..1 would quantise to a constant — ledger ruling).
+			uvs.append(Vector2(arc, -w0 * 0.5))
+			uvs.append(Vector2(arc, w0 * 0.5))
+			uvs.append(Vector2(arc + seg_len, w1 * 0.5))
+			uvs.append(Vector2(arc + seg_len, -w1 * 0.5))
 			idxs.append(base)
 			idxs.append(base + 1)
 			idxs.append(base + 2)

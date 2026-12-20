@@ -17,7 +17,12 @@ const TerrainErosionScript := preload("res://scripts/terrain/erosion.gd")
 const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 const TerrainTextureAtlasScript := preload("res://scripts/terrain/texture_atlas.gd")
 const WaterSurfaceScript := preload("res://scripts/terrain/water_surface.gd")
+const RiverRibbonsScript := preload("res://scripts/terrain/river_ribbons.gd")
 const SPLAT_SHADER_PATH := "res://shaders/terrain_splat.gdshader"
+const RIVER_SHADER_PATH := "res://shaders/river_pixel.gdshader"
+## River source-altitude knob (Plan 3 Task 4 tuning): sources need
+## heights >= water_level + frac * height_multiplier.
+const RIVER_SOURCE_HEIGHT_FRAC := 0.30
 
 # ---- World size -------------------------------------------------------
 @export_range(100.0, 2000.0, 10.0) var chunk_size := 500.0:
@@ -200,6 +205,13 @@ var _water = null
 ## Last (world_size, water_level) the water plane was synced to.
 var _water_sync := Vector2(-1.0, -1.0)
 
+# ---- River ribbons (Plan 3) --------------------------------------------
+## Generator-owned merged strip-mesh (preview == flight by construction, same
+## pattern as the water plane). _river_paths holds the generated cell-index
+## chains — the Plan 5 input (bed carving + water crash consume these).
+var _river_paths: Array = []
+var _ribbons: MeshInstance3D = null
+
 func _ready() -> void:
 	if _material == null:
 		_material = _make_splat_material()
@@ -369,6 +381,7 @@ func _build_pipeline() -> void:
 	_pipeline_dirty = false
 	_pipeline_idle = 0.0
 	_pipeline_build_count += 1
+	_rebuild_ribbons()
 
 ## Bilinear sample of the eroded pipeline grid at world (x, z). Builds the grid
 ## on first use so callers never see an empty pipeline; falls back to the raw
@@ -485,6 +498,38 @@ func _sync_water() -> void:
 	# rendered water plane.
 	if _material is ShaderMaterial:
 		_material.set_shader_parameter("water_level", water_level)
+
+## Apron-ring blocker for river generation: cells whose ground the apron lifts
+## (flatten > 0) are dammed — no river crosses the causeway (Plan 2 ruling).
+func _cell_blocked(cell: int) -> bool:
+	var res := pipeline_grid_res
+	var xz := RiverRibbonsScript.cell_center(int(cell % res), int(cell / res), res, world_size)
+	return _flatten_amount(xz.x, xz.y) > 0.0
+
+## Rebuild the river ribbons (Plan 3): generate the seeded descent paths and
+## the merged strip mesh, swap them into the generator-owned RiverRibbons node.
+## Called at the end of every pipeline build (debounced like everything else).
+## Ribbons are generator-owned so the Terrain preview and the flight world get
+## identical rivers by construction; _river_paths is the Plan 5 input.
+func _rebuild_ribbons() -> void:
+	if _pipeline_heights.size() != pipeline_grid_res * pipeline_grid_res:
+		return # grid not ready (same fallback pattern as water_depth)
+	var h_min := water_level + RIVER_SOURCE_HEIGHT_FRAC * height_multiplier
+	var paths := RiverRibbonsScript.generate_rivers(_pipeline_heights, water_level, pipeline_grid_res, noise_seed, h_min, Callable(self, "_cell_blocked"))
+	_river_paths = paths
+	var rib_mesh := RiverRibbonsScript.build_ribbon_mesh(paths, _pipeline_heights, pipeline_grid_res, world_size)
+	if _ribbons == null or not is_instance_valid(_ribbons):
+		_ribbons = MeshInstance3D.new()
+		_ribbons.name = "RiverRibbons"
+		add_child(_ribbons)
+		var shader: Shader = load(RIVER_SHADER_PATH)
+		if shader == null:
+			push_warning("TerrainGenerator: river shader failed to load at %s — rivers render unshaded" % RIVER_SHADER_PATH)
+		else:
+			var mat := ShaderMaterial.new()
+			mat.shader = shader
+			_ribbons.material_override = mat
+	_ribbons.mesh = rib_mesh
 
 func _target_position() -> Vector3:
 	if target == null:
