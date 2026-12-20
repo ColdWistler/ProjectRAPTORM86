@@ -35,6 +35,16 @@ func _run() -> void:
 			_fail("splat shader uniform %s is not an ImageTexture" % uname)
 			return
 
+	# Task 3: the generator OWNS the water surface, so the Terrain-tab preview and
+	# the flight world get identical water by construction (one code path).
+	var water_node: Node = gen.get_node_or_null("WaterSurface")
+	if water_node == null:
+		_fail("generator did not spawn a WaterSurface child (Task 3)")
+		return
+	if not is_equal_approx(water_node.position.y, gen.water_level):
+		_fail("water surface not at water_level (Task 3)")
+		return
+
 	gen._update_world()
 	var guard := 0
 	while gen.pending_count() > 0 and guard < 5000:

@@ -16,6 +16,7 @@ const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
 const TerrainErosionScript := preload("res://scripts/terrain/erosion.gd")
 const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 const TerrainTextureAtlasScript := preload("res://scripts/terrain/texture_atlas.gd")
+const WaterSurfaceScript := preload("res://scripts/terrain/water_surface.gd")
 const SPLAT_SHADER_PATH := "res://shaders/terrain_splat.gdshader"
 
 # ---- World size -------------------------------------------------------
@@ -190,6 +191,15 @@ var _pipeline_idle := 0.0
 ## stopped for this long, so an interactive slider drag doesn't rebuild every frame.
 const PIPELINE_DEBOUNCE := 0.2
 
+# ---- Water surface (Plan 2 Task 3) ------------------------------------
+## The generator OWNS the basic water plane (ocean/lakes) so the Terrain-tab
+## preview and the flight world get identical water by construction — one code
+## path, no parallel wiring in main_menu/flight_sim. River ribbons + foam are
+## Plan 3; water collision is a later milestone.
+var _water = null
+## Last (world_size, water_level) the water plane was synced to.
+var _water_sync := Vector2(-1.0, -1.0)
+
 func _ready() -> void:
 	if _material == null:
 		_material = _make_splat_material()
@@ -197,6 +207,7 @@ func _ready() -> void:
 		regions = _default_regions()
 	if _noise == null:
 		_recreate_noise()
+	_ensure_water()
 
 ## Build the terrain splat ShaderMaterial (Plan 2): the pixel-tile atlas bound
 ## as nearest-filtered samplers. Falls back to the legacy vertex-colour material
@@ -433,6 +444,27 @@ func _rebuild_all() -> void:
 	_pending.clear()
 	_grid_fill = -1
 	_grid_has_center = false
+	_sync_water()
+
+## Spawn the water plane once (called from _ready) and keep it matched to the
+## current world_size/water_level.
+func _ensure_water() -> void:
+	if _water != null and is_instance_valid(_water):
+		return
+	_water = WaterSurfaceScript.new()
+	_water.name = "WaterSurface"
+	add_child(_water)
+	_sync_water()
+
+## Re-sync the water plane only when its params actually changed (cheap guard:
+## this runs on every world rebuild, not every frame).
+func _sync_water() -> void:
+	if _water == null or not is_instance_valid(_water):
+		return
+	if is_equal_approx(_water_sync.x, world_size) and is_equal_approx(_water_sync.y, water_level):
+		return
+	_water_sync = Vector2(world_size, water_level)
+	_water.set_water_params(world_size, water_level)
 
 func _target_position() -> Vector3:
 	if target == null:
