@@ -233,7 +233,7 @@ pub fn command_center(
     view: &gpui::WeakEntity<RootView>,
     root: &RootView,
 ) -> Div {
-    let mut col = div().flex().flex_col().gap_3().w_full();
+    let mut col = div().flex().flex_col().gap_2().w_full();
     col = col
         .child(
             div()
@@ -242,23 +242,36 @@ pub fn command_center(
                 .gap_1()
                 .child(label_strong("Command Center"))
                 .child(label_muted(
-                    "Live training overview · multiple metrics at a glance · switch to Detailed Analysis for deep-dive tabs",
+                    "Live training overview. Open Detailed for drilldowns.",
                 )),
         )
         .child(status_strip(snap))
-        .child(label_strong("Executive summary"))
-        .child(kpi_headline(snap, view))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(label_strong("Executive summary"))
+                .child(kpi_headline(snap, view)),
+        )
         .child(
             div()
                 .flex()
                 .flex_wrap()
-                .gap_3()
-                .child(card("Alerts", alerts_body(snap)))
-                .child(card("Metric snapshot", metric_snapshot_body(snap))),
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(320.0))
+                        .child(card("Alerts", alerts_body(snap))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(320.0))
+                        .child(card("Metric snapshot", metric_snapshot_body(snap))),
+                ),
         )
-        // The full metric list is a drilldown, not a competing strip of
-        // thirteen tiles: the summary answers three questions and the rest
-        // stays one click away.
         .child(if snap.show_kpis {
             card("All metrics", kpi_strip(snap, view))
         } else {
@@ -269,9 +282,19 @@ pub fn command_center(
             div()
                 .flex()
                 .flex_wrap()
-                .gap_3()
-                .child(card("Run health", run_health_body(snap)))
-                .child(card("Latest values", latest_values_body(snap))),
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(320.0))
+                        .child(card("Run health", run_health_body(snap))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(360.0))
+                        .child(card("Latest values", latest_values_body(snap))),
+                ),
         )
         .child(card("Run leaderboard", leaderboard_body(snap)));
     col
@@ -336,10 +359,11 @@ fn status_strip(snap: &crate::state::DashboardSnapshot) -> Div {
         row = row.child(
             div()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .min_w(px(120.0))
-                .p_2()
+                .items_center()
+                .gap_2()
+                .min_w(px(150.0))
+                .px_2()
+                .py_1()
                 .rounded_sm()
                 .border_1()
                 .border_color(gpui::rgb(CARD_BORDER))
@@ -845,32 +869,37 @@ fn trend_row(
     div()
         .flex()
         .flex_wrap()
-        .gap_3()
-        .child(div().w(px(430.0)).child(root.chart_for(
+        .gap_2()
+        .child(div().flex_1().min_w(px(320.0)).child(root.chart_for(
             snap,
             "trend:reward",
             "mean_reward_per_step",
             "Reward / step",
-            200.0,
+            190.0,
             view,
         )))
-        .child(div().w(px(430.0)).child(root.chart_for(
+        .child(div().flex_1().min_w(px(320.0)).child(root.chart_for(
             snap,
             "trend:policy",
             "policy_loss",
             "Policy loss",
-            200.0,
+            190.0,
             view,
         )))
-        .child(div().w(px(430.0)).child(root.chart_for(
+        .child(div().flex_1().min_w(px(320.0)).child(root.chart_for(
             snap,
             "trend:fourth",
             fourth.0,
             fourth.1,
-            200.0,
+            190.0,
             view,
         )))
-        .child(card("Reward comparison (latest)", reward_bars_body(snap)))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(320.0))
+                .child(card("Reward comparison (latest)", reward_bars_body(snap))),
+        )
 }
 
 /// The 13-tile metric strip, one tile per metric with its sparkline, plus the
@@ -966,7 +995,7 @@ fn kpi_strip(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<Roo
             .flex()
             .flex_col()
             .gap_1()
-            .w(px(128.0))
+            .min_w(px(128.0))
             .p_2()
             .rounded_sm()
             .border_1()
@@ -1008,14 +1037,16 @@ fn kpi_strip(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<Roo
                         .ok();
                 });
                 let poke_view = view.clone();
-                tile.id(gpui::SharedString::from(format!("kpi-tile-{key}")))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        cb.run(cx);
-                        poke(&poke_view, cx);
-                    })
+                tile.id(gpui::SharedString::from(format!(
+                    "kpi-strip-{label}-{key}-{mode}"
+                )))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    cb.run(cx);
+                    poke(&poke_view, cx);
+                })
             }
-            None => tile.id(gpui::SharedString::from(format!("kpi-tile-plain-{label}"))),
+            None => tile.id(gpui::SharedString::from(format!("kpi-strip-plain-{label}"))),
         };
         strip = strip.child(tile);
     }
@@ -1101,9 +1132,9 @@ fn kpi_headline(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<
             .flex()
             .flex_col()
             .gap_1()
-            .w(px(168.0))
+            .min_w(px(150.0))
             .p_2()
-            .rounded_md()
+            .rounded_sm()
             .border_1()
             .border_color(gpui::rgb(CARD_BORDER))
             .bg(gpui::rgb(CARD_BG))
@@ -1139,15 +1170,8 @@ fn kpi_headline(snap: &crate::state::DashboardSnapshot, view: &gpui::WeakEntity<
                 Hsla::from(color),
             ));
         let tile = if key.is_empty() {
-            // The "Progress" tile has no metric, so it opens nothing: a
-            // per-tile id keeps GPUI's interaction state from being shared.
-            gpui::div()
-                .id("tile-empty-progress")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .w_full()
-                .cursor_pointer()
+            // The "Progress" tile has no metric chart target; keep id stable.
+            tile.id("tile-empty-progress")
         } else {
             tile.on_click_or_hover(key, title, view)
         };
@@ -1195,9 +1219,9 @@ impl TileExt for Div {
         });
         let poke_view = view.clone();
         // One id per tile: GPUI keys hover/pending-mouse-down state by element
-        // id, so five tiles sharing "kpi-tile" would share their state.
+        // id, so tiles sharing an id would share their state.
         gpui::div()
-            .id(gpui::SharedString::from(format!("kpi-tile-{key}")))
+            .id(gpui::SharedString::from(format!("kpi-head-{key}")))
             .flex()
             .flex_col()
             .gap_1()

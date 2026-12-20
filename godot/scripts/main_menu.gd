@@ -19,6 +19,12 @@ const TEXT_SPEC    := Color(0.639, 0.824, 0.933)
 const BORDER       := Color(0.137, 0.176, 0.220)
 const BORDER_LIGHT := Color(0.196, 0.251, 0.310)
 
+# App version shown in the nav and About page; keep in step with Cargo.toml.
+const APP_VERSION := "0.4.1"
+
+# Corner-radius scale: 4 for chips/keycaps, 8 for controls/cards/tiles, 12 for
+# page panels; focus rings are control+1 (9).
+
 # ── Aircraft data (mirrors the TOML configs) ────────────────────────
 const AIRCRAFT := {
 	"MQI": {
@@ -146,15 +152,15 @@ const PREVIEW_GEN_KEYS := [
 ]
 
 const AVIONICS := {
-	"IMU": "Inertial Measurement Unit — 6-axis accelerometer/gyroscope (MEMS ICM-42688-P class) providing body-frame angular rates and specific force.",
-	"GPS": "Global Positioning System — lat/lon/alt at 5 Hz with selectable noise model; provides Earth-frame position and ground speed.",
-	"Baro": "Barometric Altimeter — pressure-derived altitude with standard atmosphere conversion and drift modelling.",
-	"Magnetometer": "3-axis magnetic compass — heading reference for yaw estimation; subject to hard/soft-iron interference.",
-	"Airspeed": "Pitot-static airspeed sensor — measures dynamic pressure for true airspeed; includes lag, noise, and blockage models.",
-	"Flight Controller": "PID attitude controller — roll/pitch/yaw-rate inner loops with integral windup protection; mixer converts rates to servo commands.",
-	"Servos": "Actuator suite — elevator, aileron, rudder servo models with rate limits, deadband, and position quantisation.",
-	"ESC": "Electronic Speed Controller — models throttle command-to-motor-response delay and efficiency.",
-	"Battery": "LiPo battery — internal-resistance Thevenin model; tracks voltage sag under load and remaining capacity.",
+	"IMU": "Inertial Measurement Unit. 6-axis accelerometer/gyroscope (MEMS ICM-42688-P class) providing body-frame angular rates and specific force.",
+	"GPS": "Global Positioning System. lat/lon/alt at 5 Hz with selectable noise model; provides Earth-frame position and ground speed.",
+	"Baro": "Barometric Altimeter. pressure-derived altitude with standard atmosphere conversion and drift modelling.",
+	"Magnetometer": "3-axis magnetic compass. heading reference for yaw estimation; subject to hard/soft-iron interference.",
+	"Airspeed": "Pitot-static airspeed sensor. measures dynamic pressure for true airspeed; includes lag, noise, and blockage models.",
+	"Flight Controller": "PID attitude controller. roll/pitch/yaw-rate inner loops with integral windup protection; mixer converts rates to servo commands.",
+	"Servos": "Actuator suite. elevator, aileron, rudder servo models with rate limits, deadband, and position quantisation.",
+	"ESC": "Electronic Speed Controller. models throttle command-to-motor-response delay and efficiency.",
+	"Battery": "LiPo battery. internal-resistance Thevenin model; tracks voltage sag under load and remaining capacity.",
 }
 
 # ── State ────────────────────────────────────────────────────────────
@@ -353,10 +359,10 @@ func _build_nav_bar() -> PanelContainer:
 
 		var btn_style := StyleBoxFlat.new()
 		btn_style.bg_color = Color.TRANSPARENT
-		btn_style.corner_radius_top_left = 6
-		btn_style.corner_radius_top_right = 6
-		btn_style.corner_radius_bottom_left = 6
-		btn_style.corner_radius_bottom_right = 6
+		btn_style.corner_radius_top_left = 8
+		btn_style.corner_radius_top_right = 8
+		btn_style.corner_radius_bottom_left = 8
+		btn_style.corner_radius_bottom_right = 8
 		btn_style.border_width_bottom = 2
 		btn_style.border_color = Color.TRANSPARENT
 		btn_style.content_margin_left = 16
@@ -384,10 +390,10 @@ func _build_nav_bar() -> PanelContainer:
 		btn_focus.border_width_top = 1
 		btn_focus.border_width_bottom = 1
 		btn_focus.border_color = ACCENT
-		btn_focus.corner_radius_top_left = 7
-		btn_focus.corner_radius_top_right = 7
-		btn_focus.corner_radius_bottom_left = 7
-		btn_focus.corner_radius_bottom_right = 7
+		btn_focus.corner_radius_top_left = 9
+		btn_focus.corner_radius_top_right = 9
+		btn_focus.corner_radius_bottom_left = 9
+		btn_focus.corner_radius_bottom_right = 9
 		btn_focus.expand_margin_left = 1
 		btn_focus.expand_margin_right = 1
 		btn_focus.expand_margin_top = 1
@@ -407,7 +413,7 @@ func _build_nav_bar() -> PanelContainer:
 
 	# Build stamp
 	var ver := Label.new()
-	ver.text = "v0.1"
+	ver.text = "v" + APP_VERSION
 	ver.add_theme_font_size_override("font_size", 11)
 	ver.add_theme_color_override("font_color", TEXT_DIM)
 	ver.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -495,7 +501,6 @@ func _build_home_header() -> Control:
 	copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(copy)
 
-	copy.add_child(_make_eyebrow("SIX-DEGREE-OF-FREEDOM FLIGHT DYNAMICS"))
 
 	var title := Label.new()
 	title.text = "Take the aircraft up."
@@ -561,13 +566,18 @@ func _build_primary_flight_panel() -> Control:
 	col.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(col)
 
-	col.add_child(_make_eyebrow("FLIGHT SIMULATOR"))
 
 	var title := Label.new()
-	title.text = "MQI  ·  Light tactical UAV"
+	title.text = "MQI"
 	title.add_theme_font_size_override("font_size", 28)
 	title.add_theme_color_override("font_color", TEXT_LIGHT)
 	col.add_child(title)
+
+	var role := Label.new()
+	role.text = "Light tactical UAV"
+	role.add_theme_font_size_override("font_size", 15)
+	role.add_theme_color_override("font_color", TEXT_MID)
+	col.add_child(role)
 
 	var desc := Label.new()
 	desc.text = "Single-engine reconnaissance drone. Start in a trimmed cruise above the generated range with chase camera, flaps, trim, autopilot hold, and live weather."
@@ -582,7 +592,7 @@ func _build_primary_flight_panel() -> Control:
 	col.add_child(setup)
 	_home_terrain_value = _add_setup_item(setup, "TERRAIN", "")
 	_home_wind_value = _add_setup_item(setup, "WIND", "")
-	_add_setup_item(setup, "START", "1,000 m · 60 m/s")
+	_add_setup_item(setup, "START", "1,000 m at 60 m/s")
 	_refresh_home_setup()
 
 	var actions := HBoxContainer.new()
@@ -605,7 +615,6 @@ func _build_home_rail() -> Control:
 	rail.custom_minimum_size.x = 340
 	rail.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rail.add_theme_constant_override("separation", 8)
-	rail.add_child(_make_eyebrow("ALSO IN THE LAB"))
 
 	rail.add_child(_make_rail_button(
 		"Aircraft", "Four airframes, live 3D previews", "3", _bind_tab("Aircraft")))
@@ -630,12 +639,6 @@ func _build_home_footer() -> Control:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 
-	var hint := Label.new()
-	hint.text = "1 flight   ·   2 wind tunnel   ·   3 aircraft   ·   4 terrain   ·   5 RL   ·   6 about"
-	hint.add_theme_font_size_override("font_size", 12)
-	hint.add_theme_color_override("font_color", TEXT_DIM)
-	row.add_child(hint)
-
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
@@ -647,13 +650,6 @@ func _build_home_footer() -> Control:
 	row.add_child(esc)
 
 	return row
-
-func _make_eyebrow(text: String) -> Label:
-	var lbl := Label.new()
-	lbl.text = text
-	lbl.add_theme_font_size_override("font_size", 11)
-	lbl.add_theme_color_override("font_color", ACCENT)
-	return lbl
 
 func _add_fact(parent: Container, value_text: String, label_text: String) -> void:
 	var col := VBoxContainer.new()
@@ -701,14 +697,14 @@ func _refresh_home_setup() -> void:
 	if _home_terrain_value == null or _home_wind_value == null:
 		return
 	if bool(_terrain_settings.get("procedural_terrain", true)):
-		_home_terrain_value.text = "Procedural · seed %d" % int(_terrain_settings.get("noise_seed", 0))
+		_home_terrain_value.text = "Procedural, seed %d" % int(_terrain_settings.get("noise_seed", 0))
 	else:
 		_home_terrain_value.text = "Imported landscape"
 	var speed := float(_terrain_settings.get("wind_speed", 0.0))
 	var bearing := float(_terrain_settings.get("wind_direction", 0.0))
 	_home_wind_value.text = (
 		"Calm" if speed < 0.05
-		else "%.1f m/s · %d°" % [speed, roundi(bearing)])
+		else "%.1f m/s @ %d°" % [speed, roundi(bearing)])
 
 func _launch_wind_tunnel() -> void:
 	get_tree().change_scene_to_file("res://scenes/wind_tunnel.tscn")
@@ -727,10 +723,10 @@ func _make_keyed_button(label_text: String, key_text: String, primary: bool, min
 	normal.border_width_top = 1
 	normal.border_width_bottom = 1
 	normal.border_color = ACCENT if primary else BORDER_LIGHT
-	normal.corner_radius_top_left = 7
-	normal.corner_radius_top_right = 7
-	normal.corner_radius_bottom_left = 7
-	normal.corner_radius_bottom_right = 7
+	normal.corner_radius_top_left = 8
+	normal.corner_radius_top_right = 8
+	normal.corner_radius_bottom_left = 8
+	normal.corner_radius_bottom_right = 8
 	btn.add_theme_stylebox_override("normal", normal)
 
 	var hover := normal.duplicate()
@@ -752,10 +748,10 @@ func _make_keyed_button(label_text: String, key_text: String, primary: bool, min
 	focus.border_width_top = 2
 	focus.border_width_bottom = 2
 	focus.border_color = ACCENT
-	focus.corner_radius_top_left = 8
-	focus.corner_radius_top_right = 8
-	focus.corner_radius_bottom_left = 8
-	focus.corner_radius_bottom_right = 8
+	focus.corner_radius_top_left = 9
+	focus.corner_radius_top_right = 9
+	focus.corner_radius_bottom_left = 9
+	focus.corner_radius_bottom_right = 9
 	focus.expand_margin_left = 2
 	focus.expand_margin_right = 2
 	focus.expand_margin_top = 2
@@ -916,10 +912,10 @@ func _make_ghost_button(label_text: String) -> Button:
 	normal.border_width_top = 1
 	normal.border_width_bottom = 1
 	normal.border_color = BORDER
-	normal.corner_radius_top_left = 6
-	normal.corner_radius_top_right = 6
-	normal.corner_radius_bottom_left = 6
-	normal.corner_radius_bottom_right = 6
+	normal.corner_radius_top_left = 8
+	normal.corner_radius_top_right = 8
+	normal.corner_radius_bottom_left = 8
+	normal.corner_radius_bottom_right = 8
 	normal.content_margin_left = 10
 	normal.content_margin_right = 10
 	normal.content_margin_top = 8
@@ -942,10 +938,10 @@ func _make_ghost_button(label_text: String) -> Button:
 	focus.border_width_top = 2
 	focus.border_width_bottom = 2
 	focus.border_color = ACCENT
-	focus.corner_radius_top_left = 7
-	focus.corner_radius_top_right = 7
-	focus.corner_radius_bottom_left = 7
-	focus.corner_radius_bottom_right = 7
+	focus.corner_radius_top_left = 9
+	focus.corner_radius_top_right = 9
+	focus.corner_radius_bottom_left = 9
+	focus.corner_radius_bottom_right = 9
 	focus.expand_margin_left = 2
 	focus.expand_margin_right = 2
 	focus.expand_margin_top = 2
@@ -973,7 +969,7 @@ func _build_aircraft_page() -> Control:
 	vbox.add_child(heading)
 
 	var sub := Label.new()
-	sub.text = "Four selectable aircraft — two propeller-driven UAV drones, one turbofan jet, and the custom M-SWEEP Mini variable-sweep delivery drone with skyhook — each with a full TOML configuration driving the Rust physics engine. The root aircraft.toml remains the non-previewed avionics/RL default."
+	sub.text = "Four selectable aircraft, each with a full TOML configuration driving the Rust physics engine: two propeller-driven UAV drones, one turbofan jet, and the M-SWEEP Mini variable-sweep delivery drone with skyhook recovery. The root aircraft.toml remains the non-previewed avionics/RL default."
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.add_theme_font_size_override("font_size", 15)
 	sub.add_theme_color_override("font_color", TEXT_MID)
@@ -1035,7 +1031,7 @@ func _make_aircraft_card(ac_name: String, data: Dictionary) -> PanelContainer:
 	var ac_label := Label.new()
 	ac_label.text = ac_name
 	ac_label.add_theme_font_size_override("font_size", 28)
-	ac_label.add_theme_color_override("font_color", ACCENT)
+	ac_label.add_theme_color_override("font_color", TEXT_LIGHT)
 	name_row.add_child(ac_label)
 
 	var role_label := Label.new()
@@ -1636,7 +1632,7 @@ func _make_settings_heading(text: String) -> Label:
 	var heading := Label.new()
 	heading.text = text
 	heading.add_theme_font_size_override("font_size", 20)
-	heading.add_theme_color_override("font_color", ACCENT)
+	heading.add_theme_color_override("font_color", TEXT_LIGHT)
 	return heading
 
 func _make_settings_label(text: String) -> Label:
@@ -1884,41 +1880,46 @@ func _build_about_page() -> Control:
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(vbox)
 
-	# ── Version banner ──────────────────────────────────────────────
-	var version_banner := Label.new()
-	version_banner.text = "ProjectRAPTORM86  v0.2.0"
-	version_banner.add_theme_font_size_override("font_size", 28)
-	version_banner.add_theme_color_override("font_color", TEXT_LIGHT)
-	version_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(version_banner)
+	# ── Header ──────────────────────────────────────────────
+	var about_title := Label.new()
+	about_title.text = "ProjectRAPTORM86"
+	about_title.add_theme_font_size_override("font_size", 28)
+	about_title.add_theme_color_override("font_color", TEXT_LIGHT)
+	vbox.add_child(about_title)
 
-	var subtitle := Label.new()
-	subtitle.text = "Full-pass aircraft design correction — variable sweep, engine-out, mission contract"
-	subtitle.add_theme_font_size_override("font_size", 14)
-	subtitle.add_theme_color_override("font_color", TEXT_MID)
-	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(subtitle)
+	var about_sub := Label.new()
+	about_sub.text = "A pure-Rust 6-DOF flight dynamics engine exposed to Godot 4 via GDExtension, with a full RL stack for autonomy research."
+	about_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	about_sub.add_theme_font_size_override("font_size", 14)
+	about_sub.add_theme_color_override("font_color", TEXT_MID)
+	vbox.add_child(about_sub)
+
+	var about_version := Label.new()
+	about_version.text = "v%s" % APP_VERSION
+	about_version.add_theme_font_size_override("font_size", 12)
+	about_version.add_theme_color_override("font_color", TEXT_DIM)
+	vbox.add_child(about_version)
 
 	vbox.add_child(HSeparator.new())
 
 	# ── Section: Architecture ──────────────────────────────────────
 	var arch_heading := Label.new()
 	arch_heading.text = "Architecture"
-	arch_heading.add_theme_font_size_override("font_size", 32)
+	arch_heading.add_theme_font_size_override("font_size", 24)
 	arch_heading.add_theme_color_override("font_color", TEXT_LIGHT)
 	vbox.add_child(arch_heading)
 
 	var arch_desc := RichTextLabel.new()
 	arch_desc.bbcode_enabled = true
 	arch_desc.text = (
-		"[color=#5b8cbf]flight_core[/color]  — Pure-Rust physics engine with quaternion 6-DOF rigid-body dynamics,\n" +
+		"[color=#7fbde2]flight_core[/color]: Pure-Rust physics engine with quaternion 6-DOF rigid-body dynamics,\n" +
 		"RK4 integrator at 60 Hz, 1976 US Standard Atmosphere, nonlinear post-stall aero,\n" +
 		"wind (steady / shear / Dryden turbulence), terrain collision, trimming, and autopilot.\n\n" +
-		"[color=#5b8cbf]flight_gd[/color]  — godot-rust GDExtension exposing FlightSimNode and WindTunnelNode\n" +
+		"[color=#7fbde2]flight_gd[/color]: godot-rust GDExtension exposing FlightSimNode and WindTunnelNode\n" +
 		"as native Godot nodes. Rust computes all physics; Godot renders.\n\n" +
-		"[color=#5b8cbf]godot/[/color]  — Godot 4.7 project with scenes, procedural models, chase/orbit camera,\n" +
+		"[color=#7fbde2]godot/[/color]: Godot 4.7 project with scenes, procedural models, chase/orbit camera,\n" +
 		"HUD, sky, terrain, runway, and the MultiMesh smoke renderer.\n\n" +
-		"[color=#5b8cbf]rl_agent[/color]  — Pure-Rust burn/PPO reinforcement-learning trainer with a pluggable\n" +
+		"[color=#7fbde2]rl_agent[/color]: Pure-Rust burn/PPO reinforcement-learning trainer with a pluggable\n" +
 		"algorithm layer; launch training from the RL tab (or the CLI)."
 	)
 	arch_desc.add_theme_font_size_override("normal_font_size", 14)
@@ -1932,7 +1933,7 @@ func _build_about_page() -> Control:
 	# ── Section: Avionics Module ───────────────────────────────────
 	var av_heading := Label.new()
 	av_heading.text = "Avionics Module"
-	av_heading.add_theme_font_size_override("font_size", 32)
+	av_heading.add_theme_font_size_override("font_size", 24)
 	av_heading.add_theme_color_override("font_color", TEXT_LIGHT)
 	vbox.add_child(av_heading)
 
@@ -1960,7 +1961,7 @@ func _build_about_page() -> Control:
 	# ── Section: Controls Reference ────────────────────────────────
 	var ctrl_heading := Label.new()
 	ctrl_heading.text = "Controls Reference"
-	ctrl_heading.add_theme_font_size_override("font_size", 32)
+	ctrl_heading.add_theme_font_size_override("font_size", 24)
 	ctrl_heading.add_theme_color_override("font_color", TEXT_LIGHT)
 	vbox.add_child(ctrl_heading)
 
@@ -2055,10 +2056,10 @@ func _make_avionics_tile(mod_name: String, description: String) -> PanelContaine
 	style.border_width_right = 1
 	style.border_width_bottom = 1
 	style.border_color = BORDER
-	style.corner_radius_top_left = 6
-	style.corner_radius_top_right = 6
-	style.corner_radius_bottom_left = 6
-	style.corner_radius_bottom_right = 6
+	style.corner_radius_top_left = 8
+	style.corner_radius_top_right = 8
+	style.corner_radius_bottom_left = 8
+	style.corner_radius_bottom_right = 8
 	style.content_margin_left = 16
 	style.content_margin_right = 16
 	style.content_margin_top = 14
@@ -2072,7 +2073,7 @@ func _make_avionics_tile(mod_name: String, description: String) -> PanelContaine
 	var lbl := Label.new()
 	lbl.text = mod_name
 	lbl.add_theme_font_size_override("font_size", 17)
-	lbl.add_theme_color_override("font_color", ACCENT)
+	lbl.add_theme_color_override("font_color", TEXT_LIGHT)
 	inner.add_child(lbl)
 
 	var desc := Label.new()
@@ -2121,7 +2122,7 @@ func _make_controls_card(section_title: String, controls: Dictionary) -> PanelCo
 	var heading := Label.new()
 	heading.text = section_title
 	heading.add_theme_font_size_override("font_size", 20)
-	heading.add_theme_color_override("font_color", ACCENT)
+	heading.add_theme_color_override("font_color", TEXT_LIGHT)
 	inner.add_child(heading)
 
 	inner.add_child(HSeparator.new())
@@ -2166,10 +2167,10 @@ func _make_action_button(label: String, min_w: int, min_h: int, primary: bool = 
 	normal.border_width_top = 1
 	normal.border_width_bottom = 1
 	normal.border_color = ACCENT if primary else BORDER_LIGHT
-	normal.corner_radius_top_left = 7
-	normal.corner_radius_top_right = 7
-	normal.corner_radius_bottom_left = 7
-	normal.corner_radius_bottom_right = 7
+	normal.corner_radius_top_left = 8
+	normal.corner_radius_top_right = 8
+	normal.corner_radius_bottom_left = 8
+	normal.corner_radius_bottom_right = 8
 	normal.content_margin_left = 18
 	normal.content_margin_right = 18
 	normal.content_margin_top = 8
@@ -2195,10 +2196,10 @@ func _make_action_button(label: String, min_w: int, min_h: int, primary: bool = 
 	focus.border_width_top = 2
 	focus.border_width_bottom = 2
 	focus.border_color = ACCENT
-	focus.corner_radius_top_left = 8
-	focus.corner_radius_top_right = 8
-	focus.corner_radius_bottom_left = 8
-	focus.corner_radius_bottom_right = 8
+	focus.corner_radius_top_left = 9
+	focus.corner_radius_top_right = 9
+	focus.corner_radius_bottom_left = 9
+	focus.corner_radius_bottom_right = 9
 	focus.expand_margin_left = 2
 	focus.expand_margin_right = 2
 	focus.expand_margin_top = 2

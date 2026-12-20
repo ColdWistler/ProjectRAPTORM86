@@ -70,20 +70,21 @@ impl RootView {
         snapshots: Receiver<DashboardSnapshot>,
         cx: &Context<Self>,
     ) -> Self {
-        // Drain the worker's snapshot channel on a timer and repaint. Repaints
-        // are event-driven, so the UI thread never polls the filesystem.
+        // Drain the worker's snapshot channel on a timer and repaint only when
+        // a snapshot actually arrived. Repaints are event-driven, so the UI thread
+        // never polls the filesystem.
         let this = cx.weak_entity();
         let task = cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(50))
+                .timer(Duration::from_millis(100))
                 .await;
             let live = this.update(cx, |view, cx| {
-                let mut changed = false;
+                let mut latest = None;
                 while let Ok(snap) = view.snapshots.try_recv() {
-                    view.snapshot = Rc::new(snap);
-                    changed = true;
+                    latest = Some(snap);
                 }
-                if changed {
+                if let Some(snap) = latest {
+                    view.snapshot = Rc::new(snap);
                     cx.notify();
                 }
                 true
@@ -147,15 +148,17 @@ impl RootView {
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        self.keystrokes = Some(cx.observe_keystrokes(
-            move |this: &mut RootView,
-                  event: &KeystrokeEvent,
-                  window: &mut Window,
-                  cx: &mut Context<Self>| {
-                let ks = event.keystroke.clone();
-                this.on_keystroke(ks, window, cx);
-            },
-        ));
+        if self.keystrokes.is_none() {
+            self.keystrokes = Some(cx.observe_keystrokes(
+                move |this: &mut RootView,
+                      event: &KeystrokeEvent,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+                    let ks = event.keystroke.clone();
+                    this.on_keystroke(ks, window, cx);
+                },
+            ));
+        }
 
         let snap = self.snapshot.clone();
         let mut root = div()
@@ -177,7 +180,7 @@ impl Render for RootView {
                 .flex_1()
                 .min_w(px(0.0))
                 .id("content-scroll")
-                .p_3()
+                .p_2()
                 .gap_2()
                 .overflow_scroll()
                 .child(self.banner(&snap))
@@ -192,110 +195,102 @@ impl Render for RootView {
 
 impl RootView {
     fn top_bar(&self, snap: &DashboardSnapshot, view: &WeakEntity<RootView>) -> gpui::Div {
-        let mut bar = div()
+        let mut header = div()
             .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
+            .flex_col()
+            .w_full()
             .bg(gpui::rgb(PANEL_BG))
             .border_b_1()
-            .border_color(gpui::rgb(CARD_BORDER))
-            .w_full()
+            .border_color(gpui::rgb(CARD_BORDER));
+
+        let mut row_a = div().flex().items_center().gap_2().px_3().py_1().w_full();
+        row_a = row_a
             .child(
                 div()
-                    .text_base()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("RL Agent — Native Dashboard"),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w(px(0.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("RL Agent"),
+                    )
+                    .child(label_muted("Native Dashboard"))
+                    .child(
+                        div()
+                            .max_w(px(420.0))
+                            .child(label_muted(self.runs_root.display().to_string())),
+                    ),
             )
-            .child(label_muted(self.runs_root.display().to_string()))
-            .child(cmd_button(
-                "panel",
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(cmd_selectable(
+                        "view_main",
+                        "Main".to_string(),
+                        snap.view == ViewMode::Main,
+                        UiCommand::SetView(ViewMode::Main),
+                        view,
+                    ))
+                    .child(cmd_selectable(
+                        "view_detail",
+                        "Detailed".to_string(),
+                        snap.view == ViewMode::Detail,
+                        UiCommand::SetView(ViewMode::Detail),
+                        view,
+                    ))
+                    .child(cmd_selectable(
+                        "view_all",
+                        "All metrics".to_string(),
+                        snap.view == ViewMode::AllCharts,
+                        UiCommand::SetView(ViewMode::AllCharts),
+                        view,
+                    )),
+            )
+            .child(div().w(px(1.0)).h(px(18.0)).bg(gpui::rgb(CARD_BORDER)))
+            .child(action_selectable(
+                "panel_toggle",
                 if self.left_open {
-                    "◀ hide controls"
+                    "Hide controls".to_string()
                 } else {
-                    "▶ controls"
-                }
-                .to_string(),
-                UiCommand::ToggleSummary,
+                    "Show controls".to_string()
+                },
+                self.left_open,
+                {
+                    let view = view.clone();
+                    move |cx: &mut App| {
+                        view.update(cx, |v, cx| {
+                            v.left_open = !v.left_open;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                },
                 view,
-            ));
+            ))
+            .child(self.status_chips(snap, view));
 
-        // The panel toggle is UI-local, so it needs the action variant.
-        bar = bar.child(action_selectable(
-            "panel_local",
-            if self.left_open {
-                "controls ✓"
-            } else {
-                "controls"
-            }
-            .to_string(),
-            self.left_open,
-            {
-                let view = view.clone();
-                move |cx: &mut App| {
-                    view.update(cx, |v, cx| {
-                        v.left_open = !v.left_open;
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            },
-            view,
-        ));
+        header = header.child(row_a);
 
-        // The selected metric is worker state; reading a UI-local copy here is how
-        // the label ends up disagreeing with the chart.
-        let metric_label = METRICS[snap.selected_metric.min(METRICS.len() - 1)]
-            .1
-            .to_string();
-        bar = bar.child(
-            div()
+        if snap.view == ViewMode::Detail {
+            let mut row_b = div()
                 .flex()
                 .items_center()
+                .flex_wrap()
                 .gap_1()
-                .child(label_muted("metric"))
-                .child(action_button(
-                    "metric_menu",
-                    format!("{metric_label} ▾"),
-                    {
-                        let view = view.clone();
-                        move |cx: &mut App| {
-                            view.update(cx, |v, cx| {
-                                v.metric_menu = !v.metric_menu;
-                                cx.notify();
-                            })
-                            .ok();
-                        }
-                    },
-                    view,
-                )),
-        );
-        bar = bar.child(cmd_selectable(
-            "view_main",
-            "Main Dashboard".to_string(),
-            snap.view == ViewMode::Main,
-            UiCommand::SetView(ViewMode::Main),
-            view,
-        ));
-        bar = bar.child(cmd_selectable(
-            "view_detail",
-            "Detailed Analysis".to_string(),
-            snap.view == ViewMode::Detail,
-            UiCommand::SetView(ViewMode::Detail),
-            view,
-        ));
-        bar = bar.child(cmd_selectable(
-            "view_all",
-            "All metrics".to_string(),
-            snap.view == ViewMode::AllCharts,
-            UiCommand::SetView(ViewMode::AllCharts),
-            view,
-        ));
-        if snap.view == ViewMode::Detail {
-            let mut row = div().flex().flex_wrap().gap_1();
+                .px_3()
+                .pt_1()
+                .pb_1()
+                .w_full()
+                .child(label_muted("Tab"));
+
             for tab in DetailTab::ALL {
-                row = row.child(cmd_selectable(
+                row_b = row_b.child(cmd_selectable(
                     &format!("tab_{tab:?}"),
                     tab.label().to_string(),
                     snap.detail_tab == tab,
@@ -303,10 +298,9 @@ impl RootView {
                     view,
                 ));
             }
-            bar = bar.child(row);
+            header = header.child(row_b);
         }
-        bar.child(div().flex_1())
-            .child(self.status_chips(snap, view))
+        header
     }
 
     fn status_chips(&self, snap: &DashboardSnapshot, view: &WeakEntity<RootView>) -> gpui::Div {
@@ -322,18 +316,19 @@ impl RootView {
             .count();
         div()
             .flex()
-            .gap_3()
+            .items_center()
+            .gap_2()
             .child(label_muted(format!(
-                "{visible}/{total} runs checked · {live} live · poll {ms}ms ago",
-                total = snap.runs.len(),
-                ms = snap.last_poll_ms_ago
+                "{visible}/{total} runs · {live} live · {}ms",
+                snap.last_poll_ms_ago,
+                total = snap.runs.len()
             )))
             .child(cmd_selectable(
                 "follow",
                 if snap.follow_live {
-                    "● following live".to_string()
+                    "Following live".to_string()
                 } else {
-                    "follow off".to_string()
+                    "Follow off".to_string()
                 },
                 snap.follow_live,
                 UiCommand::ToggleFollowLive,
@@ -384,8 +379,9 @@ impl RootView {
         div()
             .flex()
             .flex_col()
-            .w(px(340.0))
-            .min_w(px(230.0))
+            .w(px(300.0))
+            .min_w(px(240.0))
+            .max_w(px(340.0))
             .h_full()
             .bg(gpui::rgb(PANEL_BG))
             .border_r_1()
@@ -394,32 +390,44 @@ impl RootView {
             .p_2()
             .gap_2()
             .overflow_scroll()
-            .child(label_strong("rl_dash"))
-            .child(label_muted(format!("runs: {}", self.runs_root.display())))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label_strong("Control panel"))
+                    .child(label_muted(format!("runs: {}", self.runs_root.display()))),
+            )
             .child(self.run_actions(snap, view))
             .child(divider())
             .child(self.metric_picker(snap, view))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .child(label_muted("x-axis"))
-                    .child(div().flex().gap_1().children(XMode::ALL.iter().map(|mode| {
-                        cmd_selectable(
-                            &format!("xmode_{mode:?}"),
-                            mode.label().to_string(),
-                            snap.x_mode == *mode,
-                            UiCommand::SetXMode(*mode),
-                            view,
-                        )
-                    }))),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(XMode::ALL.iter().map(|mode| {
+                                cmd_selectable(
+                                    &format!("xmode_{mode:?}"),
+                                    mode.label().to_string(),
+                                    snap.x_mode == *mode,
+                                    UiCommand::SetXMode(*mode),
+                                    view,
+                                )
+                            })),
+                    ),
             )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1()
                     .child(label_muted(format!(
                         "smoothing: {}",
                         if snap.window == 0 {
@@ -431,6 +439,7 @@ impl RootView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_1()
                             .children([1u32, 5, 20, 50].iter().map(|w| {
                                 cmd_selectable(
@@ -440,15 +449,15 @@ impl RootView {
                                     UiCommand::SetWindow(*w),
                                     view,
                                 )
-                            })),
-                    )
-                    .child(cmd_selectable(
-                        "smooth_0",
-                        "off".to_string(),
-                        snap.window == 0,
-                        UiCommand::SetWindow(0),
-                        view,
-                    )),
+                            }))
+                            .child(cmd_selectable(
+                                "smooth_0",
+                                "off".to_string(),
+                                snap.window == 0,
+                                UiCommand::SetWindow(0),
+                                view,
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -966,9 +975,8 @@ fn manifest_note(snap: &DashboardSnapshot) -> Option<String> {
         })
         .or_else(|| snap.runs.first())?;
     Some(format!(
-        "{} · {}\nstatus    {}\nstarted   {}\nended     {}\nalgo      {}\nbackend   {}\ngit       {}",
+        "{}\nstatus    {}\nstarted   {}\nended     {}\nalgo      {}\nbackend   {}\ngit       {}",
         crate::friendly_run_short(&run.id),
-        "",
         run.status,
         run.started_utc.as_deref().unwrap_or("?"),
         run.ended_utc.as_deref().unwrap_or("—"),

@@ -13,7 +13,7 @@
   <a href="https://github.com/ColdWistler/ProjectRAPTORM86/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ColdWistler/ProjectRAPTORM86"></a>
   <a href="https://rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2021%20edition-orange?logo=rust"></a>
   <a href="https://godotengine.org"><img alt="Godot" src="https://img.shields.io/badge/Godot-4.7-blue?logo=godotengine"></a>
-  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.4.0"></a>
+  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.4.1"></a>
 </p>
 
 ---
@@ -419,6 +419,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| **v0.4.1** | 2026-12-20 | Dashboard UI stabilization: compact two-level header (detail tabs only in Detailed view), denser main dashboard layout, fixed miswired/duplicate panel controls, and minor UI cleanup |
 | **v0.4.0** | 2026-12-18 | First stable build of the new GPUI UI tech. Visual Explain dashboard: episode overview, ranked concept/driver/violation bars, drawn ontology decision tree (IG complete per action dim), clickable notable-decision timeline, and shared report/snapshot overview |
 | **v0.3.0** | 2026-12-07 | Decision tracing and explainability: per-iteration decision traces, obs sidecar (stream v3), Explain tab with IG/saliency heatmaps and counterfactuals, conformance guidelines, audit export |
 | **v0.2.0** | 2026-12-02 | Variable sweep (M-SWEEP Mini), engine-out thrust logic, 35-ch mission contract, 5 training algos, native dashboard, full validation suite |

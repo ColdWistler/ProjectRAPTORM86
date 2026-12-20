@@ -10,6 +10,24 @@ and `0.3.0` (2026-12-07) are the tagged builds of the workspace.
 
 ## [Unreleased]
 
+## 0.4.1 — 2026-12-20
+
+Stable dashboard/UI refresh for the GPUI `rl_dash` build.
+
+### Changed
+
+- **Compact dashboard shell** — top bar split into a slim global header and a contextual detail-tab row shown only in Detailed Analysis, removing the oversized/gappy header.
+- **Denser Main Dashboard** — tighter spacing scale, responsive trend cards, and cleaner command-center grouping to reduce dead space.
+- **Godot dashboard launcher rebuilds before launch** — the RL tab's "Open desktop dashboard" button now runs `cargo build -p rl_dash` first and replaces a stale running instance, so Godot always opens the newest build. The training-start auto-launch still uses the newest compiled binary without waiting on cargo.
+- **De-slopped Godot menus** — removed the uppercase accent eyebrows and decorative middle-dot/em-dash copy, unified corner radii onto a single 4/8/12 scale, toned down over-accented card and section headings, and rebuilt the About page header as plain documentation instead of a centered release banner.
+
+### Fixed
+
+- **Panel control wiring** — removed the mislabeled header button that sent `ToggleSummary`; panel visibility now uses a single local toggle and summary remains a run-summary control.
+- **UI cleanup** — removed duplicate top-bar metric/status controls, fixed duplicate KPI tile IDs, and cleaned manifest hover note formatting.
+- **3D flight trail projection** — the flight view projected with a nominal viewport instead of the real canvas, so the trail was mis-scaled/mis-centred and ran off screen (and disagreed with the ground grid). It now projects viewport-independently and maps to the actual bounds at paint time.
+- **Menu version stamps** — the nav bar and About page showed stale hardcoded versions (`v0.1` / `v0.2.0`); both now read a single `APP_VERSION` constant (`0.4.1`), and the About subtitle is a real project description rather than an old release note.
+
 ## 0.4.0 — 2026-12-18
 
 First stable build of the new UI tech: `rl_dash` ships on the GPUI stack (replacing the previous egui UI), with the visual Explain dashboard and supporting build/CI updates.

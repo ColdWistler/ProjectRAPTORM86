@@ -66,6 +66,9 @@ pub fn spawn_worker(
         // Set by FlightFit: the next flight snapshot carries a fit request to
         // the view, which owns the camera.
         let mut flight_fit = false;
+        // When the last snapshot went out, so an idle dashboard can heartbeat
+        // instead of rebuilding the view tree on every poll tick.
+        let mut last_publish = Instant::now();
 
         loop {
             let mut dirty = false;
@@ -177,11 +180,13 @@ pub fn spawn_worker(
 
             if state.last_poll.elapsed() >= Duration::from_millis(POLL_MS) {
                 let sample_dt = state.last_poll.elapsed().as_secs_f64();
+                let mut telemetry_changed = false;
                 for (id, run) in runs.iter_mut() {
                     let before = run.records.len();
                     run.poll();
                     if run.records.len() != before {
                         last_update.insert(id.clone(), Instant::now());
+                        telemetry_changed = true;
                     }
                 }
                 polls_since_rescan = polls_since_rescan.saturating_add(1);
@@ -199,7 +204,18 @@ pub fn spawn_worker(
                 poll_system(&mut sys, &mut disks, &mut networks);
                 sys_history.sample(&sys, &disks, &networks, &state, &mut last_net, sample_dt);
                 state.last_poll = Instant::now();
-                dirty = true;
+                // Only wake the UI when something the user can see actually
+                // changed: new telemetry, or a tab that draws live samples.
+                // A slow heartbeat keeps the "last poll" clock honest without
+                // rebuilding the whole view tree 5x/second while idle.
+                let live_tab = state.view == ViewMode::Detail
+                    && (state.detail_tab == crate::state::DetailTab::System
+                        || state.detail_tab == crate::state::DetailTab::Flight
+                        || state.detail_tab == crate::state::DetailTab::Explain);
+                let heartbeat = last_publish.elapsed() >= Duration::from_secs(2);
+                if telemetry_changed || live_tab || heartbeat {
+                    dirty = true;
+                }
             }
 
             if dirty {
@@ -223,6 +239,7 @@ pub fn spawn_worker(
                 if snap_tx.send(snap).is_err() {
                     return;
                 }
+                last_publish = Instant::now();
             }
 
             std::thread::sleep(Duration::from_millis(20));

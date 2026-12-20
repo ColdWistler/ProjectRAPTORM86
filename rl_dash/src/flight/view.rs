@@ -124,6 +124,28 @@ impl Projector {
         let y = dot(v, self.up) / depth * self.focal;
         Some(((self.size.0 * 0.5 + x, self.size.1 * 0.5 - y), depth))
     }
+
+    /// Project a display-space point into *viewport-independent* camera space:
+    /// the tangent-plane coordinates `(x, y)` that [`Self::project`] scales by
+    /// `focal` and offsets by the viewport centre.
+    ///
+    /// This lets a caller project once (e.g. per render over tens of thousands
+    /// of samples) and map to screen space later with the *real* viewport size,
+    /// instead of baking in a nominal size that does not match the canvas — the
+    /// mismatch that used to push trail lines off screen.
+    ///
+    /// Returns `None` for points at or behind the eye, which a caller must skip
+    /// rather than draw mirrored through the screen centre.
+    pub fn project_ndc(&self, point: [f32; 3]) -> Option<((f32, f32), f32)> {
+        let v = sub(point, self.eye);
+        let depth = dot(v, self.forward);
+        if depth <= 1.0 {
+            return None;
+        }
+        let x = dot(v, self.right) / depth;
+        let y = dot(v, self.up) / depth;
+        Some(((x, y), depth))
+    }
 }
 
 /// Display-space coordinates of a sample: `[east, altitude, north]`.
@@ -217,6 +239,28 @@ mod tests {
         let projector = camera.projector(size());
         assert!(projector.project([0.0, 0.0, 2_000.0]).is_none());
         assert!(projector.project([0.0, 0.0, 1_000.0]).is_none());
+    }
+
+    #[test]
+    fn ndc_projection_is_size_independent_and_matches_project() {
+        let camera = front_camera();
+        let point = [100.0, 100.0, 0.0];
+        // The tangent-plane coordinates must not depend on the viewport size.
+        let small = camera.projector((100.0, 80.0)).project_ndc(point).unwrap();
+        let large = camera
+            .projector((1_000.0, 800.0))
+            .project_ndc(point)
+            .unwrap();
+        assert!((small.0 .0 - large.0 .0).abs() < 1e-4, "{:?}", small.0);
+        assert!((small.0 .1 - large.0 .1).abs() < 1e-4, "{:?}", small.0);
+
+        // Scaling ndc by focal and offsetting by the centre reproduces project.
+        let projector = camera.projector(size());
+        let ((nx, ny), depth) = projector.project_ndc(point).unwrap();
+        let ((sx, sy), sdepth) = projector.project(point).unwrap();
+        assert!((sx - (500.0 + nx * projector.focal)).abs() < 0.5, "{sx}");
+        assert!((sy - (400.0 - ny * projector.focal)).abs() < 0.5, "{sy}");
+        assert!((depth - sdepth).abs() < 1e-4);
     }
 
     #[test]

@@ -54,6 +54,9 @@ pub struct ChartSpec {
     /// `false` for the command-center's compact cards: a legend there is a
     /// column of run names, and the Latest values card carries the mapping.
     pub legend: bool,
+    /// Axis ranges computed once per spec clone, so per-frame painting does not
+    /// walk every series point again on every scroll frame.
+    pub frame_cache: Option<ChartFrame>,
 }
 
 impl ChartSpec {
@@ -301,6 +304,11 @@ const MARGIN_RIGHT: f32 = 8.0;
 const MARGIN_TOP: f32 = 8.0;
 const MARGIN_BOTTOM: f32 = 20.0;
 
+/// Most points a chart path carries after decimation. A plot is a few hundred
+/// pixels wide, so this keeps every visible segment without paying for the
+/// worker's full 1.5 k-point series on every frame.
+const MAX_DRAW_POINTS: usize = 900;
+
 /// Draw a metric chart.
 ///
 /// `hover_pos` is the last mouse position in window space, already filtered to
@@ -320,7 +328,25 @@ pub fn metric_chart(
     details: String,
     note: Option<&str>,
 ) -> super::StatefulDiv {
-    let spec = spec.clone();
+    let mut spec = spec.clone();
+    if spec.frame_cache.is_none() {
+        // Bounds over the full series are cached once per render; painting then
+        // never re-walks the data on every scroll frame.
+        spec.frame_cache = Some(ChartFrame::new(
+            spec.x_bounds().unwrap_or((0.0, 1.0)),
+            spec.y_bounds().unwrap_or((0.0, 1.0)),
+        ));
+        // Decimate the draw copies once per render too: the path builders below
+        // then stay small enough for a 60 fps scroll frame.
+        for s in &mut spec.series {
+            s.pts = decimate(&s.pts, MAX_DRAW_POINTS).into_owned();
+        }
+        for b in &mut spec.bands {
+            b.mean = decimate(&b.mean, MAX_DRAW_POINTS).into_owned();
+            b.lower = decimate(&b.lower, MAX_DRAW_POINTS).into_owned();
+            b.upper = decimate(&b.upper, MAX_DRAW_POINTS).into_owned();
+        }
+    }
     let id = key.to_string();
     let hover_pos = hover_pos.filter(|_| hover_chart == Some(id.as_str()));
 
@@ -366,9 +392,17 @@ pub fn metric_chart(
                     let view = view.clone();
                     move |event: &gpui::MouseMoveEvent, _, cx| {
                         view.update(cx, |v, cx| {
-                            v.hover_chart = Some(id.clone());
-                            v.hover_pos = Some(event.position);
-                            cx.notify();
+                            let pos = event.position;
+                            let changed_chart = v.hover_chart.as_deref() != Some(id.as_str());
+                            let moved_enough = v.hover_pos.is_none_or(|p| {
+                                (f32::from(p.x) - f32::from(pos.x)).abs() >= 2.0
+                                    || (f32::from(p.y) - f32::from(pos.y)).abs() >= 2.0
+                            });
+                            if changed_chart || moved_enough {
+                                v.hover_chart = Some(id.clone());
+                                v.hover_pos = Some(pos);
+                                cx.notify();
+                            }
                         })
                         .ok();
                     }
@@ -430,6 +464,25 @@ pub fn metric_chart(
         )
 }
 
+fn decimate(pts: &[[f64; 2]], max_points: usize) -> std::borrow::Cow<'_, [[f64; 2]]> {
+    if pts.len() <= max_points || max_points < 3 {
+        return std::borrow::Cow::Borrowed(pts);
+    }
+    let step = (pts.len() as f64 / (max_points - 1) as f64).ceil() as usize;
+    let mut out = Vec::with_capacity(max_points + 1);
+    let mut i = 0usize;
+    while i < pts.len() {
+        out.push(pts[i]);
+        i += step.max(1);
+    }
+    if let Some(last) = pts.last().copied() {
+        if out.last().copied() != Some(last) {
+            out.push(last);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// The paint half of a chart: grid, guides, bands, series, dots, crosshair.
 fn draw_chart(
     spec: &ChartSpec,
@@ -447,10 +500,9 @@ fn draw_chart(
     };
     let w = f32::from(plot.size.width);
     let h = f32::from(plot.size.height);
-    let frame = ChartFrame::new(
-        spec.x_bounds().unwrap_or((0.0, 1.0)),
-        spec.y_bounds().unwrap_or((0.0, 1.0)),
-    );
+    let frame = spec
+        .frame_cache
+        .unwrap_or_else(|| ChartFrame::new((0.0, 1.0), (0.0, 1.0)));
 
     // Legend: one row per series, dropped once it stops being readable.
     if spec.legend && spec.series.len() + spec.bands.len() <= MAX_LEGEND_ITEMS {
@@ -555,11 +607,10 @@ fn draw_chart(
     }
 
     // vertical guides: evals then checkpoints (data on top)
-    let guides: &[(Vec<f64>, u32)] = &[
-        (spec.eval_guides.clone(), EVAL_MARKER),
-        (spec.ckpt_guides.clone(), CKPT_MARKER),
-    ];
-    for (xs, color) in guides {
+    for (xs, color) in [
+        (spec.eval_guides.as_slice(), EVAL_MARKER),
+        (spec.ckpt_guides.as_slice(), CKPT_MARKER),
+    ] {
         for x in xs {
             let px_x = plot.origin.x + px(frame.map_x(*x, w));
             if px_x < plot.origin.x || px_x > plot.origin.x + px(w) {
@@ -571,24 +622,27 @@ fn draw_chart(
                     origin: Point::new(px_x, plot.origin.y),
                     size: gpui::size(px(1.0), px(h)),
                 },
-                gpui::rgb(*color).into(),
+                gpui::rgb(color).into(),
                 0.0,
             );
         }
     }
+
+    // Safety net: specs built elsewhere may still carry long series.
+    let draw_budget = ((w as usize) * 2).clamp(200, MAX_DRAW_POINTS);
 
     // seed mean±std bands
     for band in &spec.bands {
         if band.lower.len() < 2 {
             continue;
         }
-        let mut upper: Vec<Point<Pixels>> = band
-            .upper
+        let upper_src = decimate(&band.upper, draw_budget);
+        let lower_src = decimate(&band.lower, draw_budget);
+        let mut upper: Vec<Point<Pixels>> = upper_src
             .iter()
             .map(|p| plot.origin + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h))))
             .collect();
-        let mut lower: Vec<Point<Pixels>> = band
-            .lower
+        let mut lower: Vec<Point<Pixels>> = lower_src
             .iter()
             .rev()
             .map(|p| plot.origin + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h))))
@@ -598,8 +652,8 @@ fn draw_chart(
         color.a = 0.22;
         paint_polygon(window, &upper, color);
 
-        let mean: Vec<Point<Pixels>> = band
-            .mean
+        let mean_src = decimate(&band.mean, draw_budget);
+        let mean: Vec<Point<Pixels>> = mean_src
             .iter()
             .map(|p| plot.origin + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h))))
             .collect();
@@ -608,8 +662,8 @@ fn draw_chart(
 
     // series lines
     for s in spec.visible_series() {
-        let pts: Vec<Point<Pixels>> = s
-            .pts
+        let src = decimate(&s.pts, draw_budget);
+        let pts: Vec<Point<Pixels>> = src
             .iter()
             .map(|p| plot.origin + Point::new(px(frame.map_x(p[0], w)), px(frame.map_y(p[1], h))))
             .collect();

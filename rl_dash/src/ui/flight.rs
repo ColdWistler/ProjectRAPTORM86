@@ -274,16 +274,18 @@ fn project_scene(flight: &FlightSnapshot, vs: &ViewState) -> FlightScene {
     if flight.error.is_some() {
         return scene;
     }
-    // A nominal viewport drives the projection; the canvas repaints with the
-    // real one, and `project` only needs the size for the screen centre.
-    let projector = vs.camera.projector((1_000.0, 600.0));
+    // Project into viewport-independent camera space (NDC): the scene stores
+    // tangent-plane coordinates, and `draw_scene` maps them to screen with the
+    // *real* canvas size at paint time. Baking in a nominal size here is what
+    // used to scale/centre the trail wrong and push lines off screen.
+    let projector = vs.camera.projector((1.0, 1.0));
     let (min_alt, max_alt) = altitude_range(&flight.samples);
 
     for path in &flight.samples {
         for pair in path.windows(2) {
             let (Some((a, _)), Some((b, _))) = (
-                project(&projector, &coords(&pair[0])),
-                project(&projector, &coords(&pair[1])),
+                project_ndc(&projector, &coords(&pair[0])),
+                project_ndc(&projector, &coords(&pair[1])),
             ) else {
                 continue;
             };
@@ -309,14 +311,14 @@ fn project_scene(flight: &FlightSnapshot, vs: &ViewState) -> FlightScene {
         ];
         let aircraft = [latest.east, latest.altitude, latest.north];
         if let (Some((home, _)), Some((pickup, _)), Some((aircraft, _))) = (
-            project(&projector, &home),
-            project(&projector, &pickup),
-            project(&projector, &aircraft),
+            project_ndc(&projector, &home),
+            project_ndc(&projector, &pickup),
+            project_ndc(&projector, &aircraft),
         ) {
             scene.markers = Some((home, pickup, aircraft));
         }
     }
-    if let Some((p, _)) = project(&projector, &[latest.east, latest.altitude, latest.north]) {
+    if let Some((p, _)) = project_ndc(&projector, &[latest.east, latest.altitude, latest.north]) {
         // NED yaw: 0 points north, positive toward east.
         let (sy, cy) = (latest.yaw.sin(), latest.yaw.cos());
         let nose = [
@@ -324,16 +326,24 @@ fn project_scene(flight: &FlightSnapshot, vs: &ViewState) -> FlightScene {
             latest.altitude,
             latest.north + cy * 80.0,
         ];
-        if let Some((q, _)) = project(&projector, &nose) {
+        if let Some((q, _)) = project_ndc(&projector, &nose) {
             scene.aircraft = Some((p, q));
         }
     }
     scene
 }
 
+/// Screen-space projection for a size-aware projector (the ground grid).
 fn project(projector: &view::Projector, p: &[f64; 3]) -> Option<([f32; 2], f32)> {
     projector
         .project([p[0] as f32, p[1] as f32, p[2] as f32])
+        .map(|((x, y), depth)| ([x, y], depth))
+}
+
+/// Viewport-independent (NDC) projection for the trail scene.
+fn project_ndc(projector: &view::Projector, p: &[f64; 3]) -> Option<([f32; 2], f32)> {
+    projector
+        .project_ndc([p[0] as f32, p[1] as f32, p[2] as f32])
         .map(|((x, y), depth)| ([x, y], depth))
 }
 
@@ -377,6 +387,12 @@ fn draw_scene(
     let origin = bounds.origin;
     let w = f32::from(bounds.size.width);
     let h = f32::from(bounds.size.height);
+    // Map viewport-independent NDC coords onto this canvas: the focal length and
+    // centre come from the *real* bounds, so the trail, markers and grid share
+    // one consistent projection and nothing lands off screen.
+    let focal = h * 0.5 / (vs.camera.fov_y * 0.5).tan();
+    let map =
+        |p: [f32; 2]| origin + Point::new(px(w * 0.5 + focal * p[0]), px(h * 0.5 - focal * p[1]));
 
     if let Some(error) = error {
         paint_text(
@@ -396,21 +412,14 @@ fn draw_scene(
 
     for (a, b, rgb) in &scene.trail {
         let color = gpui::rgb(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])).into();
-        paint_polyline(
-            window,
-            &[
-                origin + Point::new(px(a[0]), px(a[1])),
-                origin + Point::new(px(b[0]), px(b[1])),
-            ],
-            color,
-            1.6,
-        );
+        paint_polyline(window, &[map(*a), map(*b)], color, 1.6);
     }
     for end in &scene.episode_ends {
+        let at = map(*end);
         paint_rect(
             window,
             gpui::Bounds {
-                origin: origin + Point::new(px(end[0] - 2.5), px(end[1] - 2.5)),
+                origin: at + Point::new(px(-2.5), px(-2.5)),
                 size: gpui::size(px(5.0), px(5.0)),
             },
             gpui::rgb(0xff_5a_5a).into(),
@@ -418,19 +427,14 @@ fn draw_scene(
         );
     }
     if let Some((home, pickup, aircraft)) = scene.markers {
-        let a = origin + Point::new(px(aircraft[0]), px(aircraft[1]));
+        let a = map(aircraft);
         for (to, color) in [
             (home, gpui::rgb(0x46_78_5a)),
             (pickup, gpui::rgb(0x78_64_3c)),
         ] {
-            paint_polyline(
-                window,
-                &[a, origin + Point::new(px(to[0]), px(to[1]))],
-                color.into(),
-                1.0,
-            );
+            paint_polyline(window, &[a, map(to)], color.into(), 1.0);
         }
-        let home_at = origin + Point::new(px(home[0]), px(home[1]));
+        let home_at = map(home);
         paint_rect(
             window,
             gpui::Bounds {
@@ -449,7 +453,7 @@ fn draw_scene(
             gpui::rgb(0x5a_dc_78).into(),
         );
         // Pickup diamond.
-        let c = origin + Point::new(px(pickup[0]), px(pickup[1]));
+        let c = map(pickup);
         let diamond = [
             c + Point::new(px(0.0), px(-6.0)),
             c + Point::new(px(6.0), px(0.0)),
@@ -467,19 +471,12 @@ fn draw_scene(
         );
     }
     if let Some((p, nose)) = scene.aircraft {
-        paint_polyline(
-            window,
-            &[
-                origin + Point::new(px(p[0]), px(p[1])),
-                origin + Point::new(px(nose[0]), px(nose[1])),
-            ],
-            gpui::white(),
-            2.0,
-        );
+        let pc = map(p);
+        paint_polyline(window, &[pc, map(nose)], gpui::white(), 2.0);
         paint_rect(
             window,
             gpui::Bounds {
-                origin: origin + Point::new(px(p[0] - 3.5), px(p[1] - 3.5)),
+                origin: pc + Point::new(px(-3.5), px(-3.5)),
                 size: gpui::size(px(7.0), px(7.0)),
             },
             gpui::white(),
@@ -488,7 +485,7 @@ fn draw_scene(
         paint_rect(
             window,
             gpui::Bounds {
-                origin: origin + Point::new(px(p[0] - 6.5), px(p[1] - 6.5)),
+                origin: pc + Point::new(px(-6.5), px(-6.5)),
                 size: gpui::size(px(13.0), px(13.0)),
             },
             gpui::rgb(0xb4_dc_ff).into(),

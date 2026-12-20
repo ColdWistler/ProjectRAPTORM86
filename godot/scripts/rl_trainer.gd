@@ -9,11 +9,11 @@ extends Control
 ## register it in `algo::make_algorithm`.
 
 const ALGORITHMS := [
-	{ "name": "PPO — clipped surrogate", "id": "ppo" },
-	{ "name": "A2C — advantage actor-critic", "id": "a2c" },
-	{ "name": "SAC — soft actor-critic", "id": "sac" },
-	{ "name": "TD3 — twin delayed DDPG", "id": "td3" },
-	{ "name": "D3QN — dueling double DQN (continuous)", "id": "d3qn" },
+	{ "name": "PPO (clipped surrogate)", "id": "ppo" },
+	{ "name": "A2C (advantage actor-critic)", "id": "a2c" },
+	{ "name": "SAC (soft actor-critic)", "id": "sac" },
+	{ "name": "TD3 (twin delayed DDPG)", "id": "td3" },
+	{ "name": "D3QN (dueling double DQN, continuous)", "id": "d3qn" },
 ]
 
 ## Backends (display name -> `--backend` value).
@@ -160,6 +160,9 @@ var _dash_auto: CheckButton
 
 var _training_pid := 0
 var _dash_pid := 0
+## Guards the "Open desktop dashboard" button while it rebuilds + launches, so a
+## second click cannot stack a second blocking cargo build.
+var _dash_busy := false
 var _log_offset := 0
 
 # ── Live telemetry chart state ──────────────────────────────────────
@@ -604,9 +607,9 @@ func _run_process(args: Array, started_msg: String) -> void:
 	_training_pid = pid
 	_log_offset = 0
 	_set_buttons_running(true)
-	if _dash_auto.button_pressed and not _launch_dash():
-		started_msg += " — couldn't open the desktop dashboard (rl_dash not built?)"
-	_update_status("%s (pid %d) — algo %s, backend %s" % [started_msg, pid, _selected_algo_id(), _selected_backend_id()], OK_COLOR)
+	if _dash_auto.button_pressed and not _launch_dash(false):
+		started_msg += ": couldn't open the desktop dashboard (rl_dash not built?)"
+	_update_status("%s (pid %d): algo %s, backend %s" % [started_msg, pid, _selected_algo_id(), _selected_backend_id()], OK_COLOR)
 
 
 func _on_stop_pressed() -> void:
@@ -619,20 +622,42 @@ func _on_stop_pressed() -> void:
 
 
 func _on_dash_pressed() -> void:
-	_launch_dash()
+	if _dash_busy:
+		return
+	_dash_busy = true
+	# Show the rebuild status and yield one frame so it paints before the
+	# (blocking) cargo build takes over the main thread.
+	_update_status("Rebuilding rl_dash (cargo build -p rl_dash)…", TEXT_MID)
+	await get_tree().process_frame
+	_launch_dash(true)
+	_dash_busy = false
 
 
 ## Launch the native rl_dash desktop app pointed at the same telemetry root
 ## the training process writes to (`--runs` = the trainer's run dir, verbatim).
 ## rl_dash runs independently of Godot, so closing Godot leaves the dashboard up.
-func _launch_dash() -> bool:
+##
+## With `rebuild` set (the "Open desktop dashboard" button), rl_dash is rebuilt
+## from source first so Godot can never open a stale binary, and a running
+## instance is replaced so the fresh build is the one actually shown. The
+## auto-launch on training start passes `rebuild=false` to keep starting training
+## snappy: it still picks the newest compiled binary, it just does not wait for
+## cargo to finish.
+func _launch_dash(rebuild: bool = true) -> bool:
+	if rebuild and not _rebuild_dash():
+		return false
 	if _dash_pid != 0 and OS.is_process_running(_dash_pid):
-		_update_status("Desktop dashboard already running (pid %d)." % _dash_pid, TEXT_MID)
-		return true
+		if rebuild:
+			# Swap the stale instance for the freshly built one.
+			OS.kill(_dash_pid)
+			_dash_pid = 0
+		else:
+			_update_status("Desktop dashboard already running (pid %d)." % _dash_pid, TEXT_MID)
+			return true
 	var bin := _find_dash_binary()
 	if bin.is_empty():
 		_update_status(
-			"rl_dash binary not found. Build it from the repo root with:  cargo build -p rl_dash (or -r for release)",
+			"rl_dash binary not found and the rebuild did not produce one. From the repo root run:  cargo build -p rl_dash (or -r for release)",
 			ERR_COLOR)
 		return false
 	var args: PackedStringArray = ["--runs", ProjectSettings.globalize_path(RUNS_DIR)]
@@ -641,7 +666,29 @@ func _launch_dash() -> bool:
 		_update_status("Failed to launch rl_dash.", ERR_COLOR)
 		return false
 	_dash_pid = pid
-	_update_status("Desktop dashboard launched (pid %d) — rl_dash is live-following this runs dir." % pid, OK_COLOR)
+	_update_status("Desktop dashboard launched (pid %d). rl_dash is live-following this runs dir." % pid, OK_COLOR)
+	return true
+
+
+## Rebuild rl_dash from source (blocking `cargo build -p rl_dash`) so the
+## launcher always opens the newest binary. The caller shows a status and yields
+## a frame first, since this freezes the UI for the duration of the build.
+## Incremental builds are near-instant when nothing changed; the manifest path
+## is resolved through the same `res://../` globalize pattern as RUNS_DIR.
+func _rebuild_dash() -> bool:
+	var manifest := ProjectSettings.globalize_path("res://../Cargo.toml")
+	var cmd := "cargo build --manifest-path %s -p rl_dash" % _shell_quote(manifest)
+	var output: Array = []
+	# read_stderr=true: cargo writes progress and compiler errors to stderr.
+	var code := OS.execute("sh", ["-c", cmd], output, true)
+	if code != 0:
+		var text := "\n".join(output)
+		print("rl_dash rebuild failed (exit %d):\n%s" % [code, text])
+		var hint := "see the Godot console for the compiler error."
+		if "not found" in text or "No such file" in text:
+			hint = "is `cargo` on your PATH? (add ~/.cargo/bin or install Rust)"
+		_update_status("rl_dash rebuild failed (exit %d): %s" % [code, hint], ERR_COLOR)
+		return false
 	return true
 
 
@@ -988,7 +1035,7 @@ func _clear_log() -> void:
 func _update_binary_label() -> void:
 	var bin := _find_rl_binary()
 	if bin.is_empty():
-		_binary_label.text = "Binary not built — from the repo root run: cargo build -r -p rl_agent"
+		_binary_label.text = "Binary not built. From the repo root run: cargo build -r -p rl_agent"
 		_binary_label.add_theme_color_override("font_color", ERR_COLOR)
 	else:
 		_binary_label.text = bin
@@ -999,10 +1046,10 @@ func _update_binary_label() -> void:
 func _update_dash_button() -> void:
 	if _find_dash_binary().is_empty():
 		_dash_btn.disabled = true
-		_dash_btn.tooltip_text = "rl_dash not built — from the repo root run: cargo build -p rl_dash"
+		_dash_btn.tooltip_text = "rl_dash not built. From the repo root run: cargo build -p rl_dash"
 	else:
 		_dash_btn.disabled = false
-		_dash_btn.tooltip_text = "Open the native rl_dash desktop dashboard (live-follow + run comparison)."
+		_dash_btn.tooltip_text = "Rebuild and open the native rl_dash dashboard (always the newest build)."
 
 
 func _update_status(text: String, color: Color) -> void:

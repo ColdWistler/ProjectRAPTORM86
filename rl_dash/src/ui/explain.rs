@@ -20,161 +20,182 @@ pub fn explain_tab(
     root: &RootView,
 ) -> Div {
     let ex = &snap.explain;
-    let mut col = div().flex().flex_col().gap_3().w_full();
+    let mut col = div().flex().flex_col().gap_2().w_full();
 
     // ── header controls ───────────────────────────────────────────────
-    col = col.child(label_strong("Explain — decision rationale"));
-    let mut header = div().flex().flex_wrap().items_center().gap_2();
-    header = header.child(label_muted(format!(
-        "run: {}",
-        ex.active_run.clone().unwrap_or_else(|| "none".into())
-    )));
-    header = header
-        .child(label_muted("checkpoint dir"))
-        .child(text_field(
-            "checkpoint_dir",
-            &ex.checkpoint_dir,
-            "checkpoints",
-            root.edit == Some(EditField::CheckpointDir),
-            {
-                let view = view.clone();
-                move |cx: &mut App| {
-                    view.update(cx, |v, cx| {
-                        v.edit = Some(EditField::CheckpointDir);
-                        v.edit_buffer = v.snapshot.explain.checkpoint_dir.clone();
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            },
-            view,
-        ))
-        .child(label_muted("ontology"))
-        .child(text_field(
-            "ontology_path",
-            &ex.ontology_path,
-            "embedded",
-            root.edit == Some(EditField::OntologyPath),
-            {
-                let view = view.clone();
-                move |cx: &mut App| {
-                    view.update(cx, |v, cx| {
-                        v.edit = Some(EditField::OntologyPath);
-                        v.edit_buffer = v.snapshot.explain.ontology_path.clone();
-                        cx.notify();
-                    })
-                    .ok();
-                }
-            },
-            view,
-        ));
-
-    // iteration picker
-    if ex.trace_records.is_empty() {
-        header = header.child(label_muted("decision trace: none in this run"));
-    } else {
-        let chosen = ex
-            .selected_iteration
-            .or_else(|| ex.trace_records.last().map(|(i, _)| *i));
-        header = header.child(label_muted("trace")).children(
-            ex.trace_records
-                .iter()
-                .rev()
-                .take(24)
-                .map(|(idx, iteration)| {
-                    cmd_option(
-                        &format!("explain_iter_{idx}"),
-                        format!("iteration {iteration}"),
-                        chosen == Some(*idx),
-                        UiCommand::ExplainSelectIteration(Some(*idx)),
-                        view,
-                    )
-                }),
-        );
+    let mut title_row = div().flex().flex_wrap().items_center().gap_2();
+    title_row = title_row
+        .child(label_strong("Explain — decision rationale"))
+        .child(label_muted(format!(
+            "run: {}",
+            ex.active_run.clone().unwrap_or_else(|| "none".into())
+        )));
+    if let Some(bound) = &ex.ontology_bound {
+        title_row = title_row.child(label_muted(format!("ontology: {bound}")));
     }
-
-    // episode picker
-    if !ex.episodes.is_empty() {
-        header =
-            header
-                .child(label_muted("episode"))
-                .children(ex.episodes.iter().rev().take(40).map(|ep| {
-                    cmd_option(
-                        &format!("explain_ep_{}", ep.episode),
-                        format!("#{:06} ({} steps)", ep.episode, ep.steps),
-                        ex.selected_episode == Some(ep.episode),
-                        UiCommand::ExplainSelectEpisode(Some(ep.episode)),
-                        view,
-                    )
-                }));
+    if let Some(status) = &ex.status {
+        title_row = title_row.child(label_colored(status.clone(), GOOD));
     }
+    if let Some(reason) = &ex.blocked_reason {
+        title_row = title_row.child(label_muted(reason.clone()));
+    }
+    if let Some(err) = &ex.heatmap_error {
+        title_row = title_row.child(label_colored(err.clone(), BAD));
+    }
+    if let Some(err) = &ex.ontology_error {
+        title_row = title_row.child(label_colored(format!("Ontology: {err}"), WARN));
+    }
+    col = col.child(title_row);
 
-    // action dim + IG steps
-    let action_labels: Vec<String> = ex
-        .heatmap
-        .as_ref()
-        .map(|h| h.action_labels.clone())
-        .filter(|labels| !labels.is_empty())
-        .unwrap_or_else(|| (0..4).map(crate::explain::action_label).collect());
-    // One button per action dimension the policy actually has: offering a
-    // fourth row for a two-dim policy leaves an unselectable button.
-    header = header.child(label_muted("action dim")).children(
-        (0..action_labels.len())
-            .map(|d| {
-                cmd_option(
+    let controls = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .rounded_sm()
+        .bg(gpui::rgb(super::CARD_BG))
+        .border_1()
+        .border_color(gpui::rgb(CARD_BORDER))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(label_muted("checkpoint"))
+                .child(div().min_w(px(180.0)).max_w(px(320.0)).child(text_field(
+                    "checkpoint_dir",
+                    &ex.checkpoint_dir,
+                    "checkpoints",
+                    root.edit == Some(EditField::CheckpointDir),
+                    {
+                        let view = view.clone();
+                        move |cx: &mut App| {
+                            view.update(cx, |v, cx| {
+                                v.edit = Some(EditField::CheckpointDir);
+                                v.edit_buffer = v.snapshot.explain.checkpoint_dir.clone();
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    },
+                    view,
+                )))
+                .child(label_muted("ontology"))
+                .child(div().min_w(px(140.0)).max_w(px(260.0)).child(text_field(
+                    "ontology_path",
+                    &ex.ontology_path,
+                    "embedded",
+                    root.edit == Some(EditField::OntologyPath),
+                    {
+                        let view = view.clone();
+                        move |cx: &mut App| {
+                            view.update(cx, |v, cx| {
+                                v.edit = Some(EditField::OntologyPath);
+                                v.edit_buffer = v.snapshot.explain.ontology_path.clone();
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    },
+                    view,
+                )))
+                .child(cmd_button(
+                    "explain_compute",
+                    if ex.computing_heatmap {
+                        "Computing…".to_string()
+                    } else {
+                        "Compute heatmap".to_string()
+                    },
+                    UiCommand::ExplainComputeHeatmap,
+                    view,
+                ))
+                .child(cmd_button(
+                    "explain_export",
+                    "Export report".to_string(),
+                    UiCommand::ExplainExport,
+                    view,
+                )),
+        )
+        .child({
+            let mut row = div().flex().flex_wrap().items_center().gap_1();
+            row = row.child(label_muted("action"));
+            let action_labels: Vec<String> = ex
+                .heatmap
+                .as_ref()
+                .map(|h| h.action_labels.clone())
+                .filter(|labels| !labels.is_empty())
+                .unwrap_or_else(|| (0..4).map(crate::explain::action_label).collect());
+            for (d, action_label) in action_labels.iter().enumerate() {
+                row = row.child(cmd_option(
                     &format!("explain_dim_{d}"),
-                    action_labels[d].clone(),
+                    action_label.clone(),
                     ex.action_dim == d,
                     UiCommand::ExplainSetActionDim(d),
                     view,
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    header = header
-        .child(label_muted("IG steps"))
-        .children([10usize, 20, 40, 80].iter().map(|steps| {
-            cmd_option(
-                &format!("ig_{steps}"),
-                steps.to_string(),
-                ex.ig_steps == *steps,
-                UiCommand::ExplainSetIgSteps(*steps),
-                view,
-            )
-        }));
-    header = header
-        .child(cmd_button(
-            "explain_compute",
-            if ex.computing_heatmap {
-                "Computing…".to_string()
+                ));
+            }
+            row = row.child(label_muted("IG steps"));
+            for steps in [10usize, 20, 40, 80] {
+                row = row.child(cmd_option(
+                    &format!("ig_{steps}"),
+                    steps.to_string(),
+                    ex.ig_steps == steps,
+                    UiCommand::ExplainSetIgSteps(steps),
+                    view,
+                ));
+            }
+            row
+        })
+        .child({
+            let mut row = div().flex().flex_wrap().items_center().gap_1();
+            row = row.child(label_muted("trace"));
+            if ex.trace_records.is_empty() {
+                row = row.child(label_muted("none in this run"));
             } else {
-                "Compute Heatmap".to_string()
-            },
-            UiCommand::ExplainComputeHeatmap,
-            view,
-        ))
-        .child(cmd_button(
-            "explain_export",
-            "Export Report".to_string(),
-            UiCommand::ExplainExport,
-            view,
-        ));
-    if let Some(reason) = &ex.blocked_reason {
-        header = header.child(label_muted(reason.clone()));
-    }
-    if let Some(status) = &ex.status {
-        header = header.child(label_colored(status.clone(), GOOD));
-    }
-    if let Some(err) = &ex.heatmap_error {
-        header = header.child(label_colored(err.clone(), BAD));
-    }
-    if let Some(err) = &ex.ontology_error {
-        header = header.child(label_colored(format!("Ontology: {err}"), WARN));
-    }
-    if let Some(bound) = &ex.ontology_bound {
-        header = header.child(label_muted(format!("Ontology bound: {bound}")));
-    }
-    col = col.child(header);
+                let chosen = ex
+                    .selected_iteration
+                    .or_else(|| ex.trace_records.last().map(|(i, _)| *i));
+                for (idx, iteration) in ex.trace_records.iter().rev().take(12) {
+                    row = row.child(cmd_option(
+                        &format!("explain_iter_{idx}"),
+                        format!("it {iteration}"),
+                        chosen == Some(*idx),
+                        UiCommand::ExplainSelectIteration(Some(*idx)),
+                        view,
+                    ));
+                }
+                if ex.trace_records.len() > 12 {
+                    row = row.child(label_muted(format!(
+                        "+{} more",
+                        ex.trace_records.len() - 12
+                    )));
+                }
+            }
+            row
+        })
+        .child({
+            let mut row = div().flex().flex_wrap().items_center().gap_1();
+            row = row.child(label_muted("episode"));
+            if ex.episodes.is_empty() {
+                row = row.child(label_muted("none"));
+            } else {
+                for ep in ex.episodes.iter().rev().take(16) {
+                    row = row.child(cmd_option(
+                        &format!("explain_ep_{}", ep.episode),
+                        format!("#{}", ep.episode),
+                        ex.selected_episode == Some(ep.episode),
+                        UiCommand::ExplainSelectEpisode(Some(ep.episode)),
+                        view,
+                    ));
+                }
+                if ex.episodes.len() > 16 {
+                    row = row.child(label_muted(format!("+{} more", ex.episodes.len() - 16)));
+                }
+            }
+            row
+        });
+    col = col.child(controls);
 
     // ── episode overview ──────────────────────────────────────────────
     col = col.child(overview_card(ex));

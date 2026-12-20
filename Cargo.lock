@@ -3615,7 +3615,7 @@ dependencies = [
 
 [[package]]
 name = "flight_core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "nalgebra",
  "rand 0.8.8",
@@ -3627,7 +3627,7 @@ dependencies = [
 
 [[package]]
 name = "flight_gd"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "flight_core",
  "godot",
@@ -7758,7 +7758,7 @@ dependencies = [
 
 [[package]]
 name = "rl_agent"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "burn",
  "flight_core",
@@ -7771,7 +7771,7 @@ dependencies = [
 
 [[package]]
 name = "rl_dash"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "gpui",
  "rl_agent",
