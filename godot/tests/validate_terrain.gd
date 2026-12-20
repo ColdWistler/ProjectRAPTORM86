@@ -83,9 +83,9 @@ func _run() -> void:
 		if (d > 0.0) != gen.is_water(wx, wz):
 			_fail("water_depth/is_water disagree")
 			return
-		if d > 0.0 and not is_equal_approx(d, gen.water_level - gen.sample_height(wx, wz)):
-			_fail("water_depth != water_level - height")
-			return
+		# NOTE: the old "water_depth == water_level - height" assertion was removed
+		# in Task 4 — rivers carry water above sea level, so depth now comes from
+		# the hydrology grid, not from height. Consistency (above) still holds.
 	# Seed determinism across two generator instances.
 	var gen2 = TerrainGeneratorScript.new()
 	root.add_child(gen2)
@@ -216,6 +216,59 @@ func _run() -> void:
 	if gen._pipeline_build_count == calls_before:
 		_fail("seed change did not trigger a pipeline rebuild")
 		return
+
+	# --- Task 4: hydrology — ocean, lakes, rivers, consistency ---
+	if gen.get("_pipeline_water") == null:
+		_fail("hydrology not implemented (_pipeline_water missing)")
+		return
+	if gen._pipeline_water.is_empty():
+		_fail("water grid not built")
+		return
+	# Ocean: cells near the world edge are water.
+	var edge_water := 0
+	for i in 128:
+		var a := randf_range(-0.5, 0.5)
+		var ex = a * gen.world_size
+		var ez = (gen.world_size * 0.5 - 1.0) * (1.0 if randf() < 0.5 else -1.0)
+		if gen.is_water(ex, ez):
+			edge_water += 1
+	if edge_water == 0:
+		_fail("no ocean at the world edge")
+		return
+	# Lakes/rivers: inland water with meaningful depth.
+	var lake_cells := 0
+	for i in 2048:
+		var lx := randf_range(-gen.world_size * 0.4, gen.world_size * 0.4)
+		var lz := randf_range(-gen.world_size * 0.4, gen.world_size * 0.4)
+		if gen.is_water(lx, lz) and gen.water_depth(lx, lz) > 0.5:
+			lake_cells += 1
+	if lake_cells < 8:
+		_fail("no lakes/rivers inland (water network too small)")
+		return
+	# Consistency: is_water <=> water_depth > 0, depth >= 0.
+	for i in 2048:
+		var cx := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var cz := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var d2 = gen.water_depth(cx, cz)
+		if d2 < 0.0:
+			_fail("negative water depth")
+			return
+		if (d2 > 0.0) != gen.is_water(cx, cz):
+			_fail("water_depth/is_water disagree after hydrology")
+			return
+	# Determinism of the water grid.
+	var gen3 = TerrainGeneratorScript.new()
+	root.add_child(gen3)
+	gen3._ready()
+	gen3.noise_seed = gen.noise_seed
+	for i in 128:
+		var px := randf_range(-8000.0, 8000.0)
+		var pz := randf_range(-8000.0, 8000.0)
+		if not is_equal_approx(gen.water_depth(px, pz), gen3.water_depth(px, pz)):
+			gen3.free()
+			_fail("water grid is not seed-deterministic")
+			return
+	gen3.free()
 
 	gen.regenerate()
 	if gen.chunk_count() != 0:

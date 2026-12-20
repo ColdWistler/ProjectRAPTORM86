@@ -14,6 +14,7 @@ extends Node3D
 const NoiseScript := preload("res://scripts/terrain/noise.gd")
 const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
 const TerrainErosionScript := preload("res://scripts/terrain/erosion.gd")
+const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 
 # ---- World size -------------------------------------------------------
 @export_range(100.0, 2000.0, 10.0) var chunk_size := 500.0:
@@ -169,6 +170,7 @@ var _grid_heights := PackedFloat64Array()
 # so a burst of setting changes rebuilds once, not per setter.
 var _pipeline_base := PackedFloat32Array()
 var _pipeline_heights := PackedFloat32Array()
+var _pipeline_water := PackedFloat32Array()
 var _pipeline_built := false
 var _pipeline_dirty := true
 var _pipeline_build_count := 0
@@ -258,13 +260,22 @@ func sample_height_raw(x: float, z: float) -> float:
 		h = lerpf(seafloor, h, clampf(d_edge / edge_band, 0.0, 1.0))
 	return h
 
-## True when the surface at (x, z) is below the water table.
+## True when there is standing water (ocean, lake, or river) at (x, z).
 func is_water(x: float, z: float) -> bool:
-	return sample_height(x, z) < water_level
+	return water_depth(x, z) > 0.0
 
-## Standing-water depth (m) at (x, z); 0 on dry land.
+## Standing-water depth (m) at (x, z); 0 on dry land. Samples the hydrology
+## grid (so mountain rivers read as water even above sea level) and keeps the
+## runway apron dry.
 func water_depth(x: float, z: float) -> float:
-	return maxf(0.0, water_level - sample_height(x, z))
+	if not _pipeline_built:
+		_build_pipeline()
+	var raw := 0.0
+	if _pipeline_water.size() == pipeline_grid_res * pipeline_grid_res:
+		raw = _sample_grid(_pipeline_water, x, z)
+	else:
+		raw = maxf(0.0, water_level - sample_height_raw(x, z))
+	return lerpf(raw, 0.0, _flatten_amount(x, z))
 
 ## Build (or rebuild) the coarse global pipeline grid: sample the shore-remapped
 ## noise at grid centres (the pre-erosion `_pipeline_base`), then run seeded
@@ -291,7 +302,10 @@ func _build_pipeline() -> void:
 		"hydraulic_rate": 0.1,
 		"hydraulic_iters": 2,
 	}
-	_pipeline_heights = TerrainErosionScript.erode(_pipeline_base, res, spacing, params, rng)
+	var eroded := TerrainErosionScript.erode(_pipeline_base, res, spacing, params, rng)
+	var hydro := TerrainHydrologyScript.process(eroded, res, spacing, water_level, rng)
+	_pipeline_heights = hydro["heights"]
+	_pipeline_water = hydro["water_depth"]
 	_pipeline_built = true
 	_pipeline_dirty = false
 	_pipeline_build_count += 1
@@ -302,9 +316,14 @@ func _build_pipeline() -> void:
 func _sample_pipeline(x: float, z: float) -> float:
 	if not _pipeline_built:
 		_build_pipeline()
-	var res := pipeline_grid_res
-	if _pipeline_heights.size() != res * res:
+	if _pipeline_heights.size() != pipeline_grid_res * pipeline_grid_res:
 		return sample_height_raw(x, z)
+	return _sample_grid(_pipeline_heights, x, z)
+
+## Bilinear sample of a res×res pipeline grid at world (x, z), clamped to the
+## world bound. Shared by the height and water samplers.
+func _sample_grid(grid: PackedFloat32Array, x: float, z: float) -> float:
+	var res := pipeline_grid_res
 	var half := world_size * 0.5
 	var spacing := world_size / float(res - 1)
 	var fx := (x + half) / spacing
@@ -315,10 +334,10 @@ func _sample_pipeline(x: float, z: float) -> float:
 	var iz1 := mini(iz + 1, res - 1)
 	var tx := clampf(fx - float(ix), 0.0, 1.0)
 	var tz := clampf(fz - float(iz), 0.0, 1.0)
-	var h00: float = _pipeline_heights[iz * res + ix]
-	var h10: float = _pipeline_heights[iz * res + ix1]
-	var h01: float = _pipeline_heights[iz1 * res + ix]
-	var h11: float = _pipeline_heights[iz1 * res + ix1]
+	var h00: float = grid[iz * res + ix]
+	var h10: float = grid[iz * res + ix1]
+	var h01: float = grid[iz1 * res + ix]
+	var h11: float = grid[iz1 * res + ix1]
 	var top := lerpf(h00, h10, tx)
 	var bot := lerpf(h01, h11, tx)
 	return lerpf(top, bot, tz)
