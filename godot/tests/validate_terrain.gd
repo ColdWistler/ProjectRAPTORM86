@@ -346,6 +346,36 @@ func _run() -> void:
 				_fail("apron ring water deeper than its surface allows (x=%.0f z=%.0f depth=%.2f height=%.2f)" % [ax, az, ad, ah])
 				return
 
+	# Water/splat sync paths (review follow-up): changing water_level/world_size
+	# and ticking _process past the debounce must move/resize the water plane AND
+	# re-bind the splat shader's water_level uniform. Plan 3 will add the
+	# runtime knob; these paths must be covered before it builds on them.
+	var sync_ws = gen.world_size
+	var sync_wl = gen.water_level
+	gen.water_level = 2.0
+	gen.world_size = 20000.0
+	gen._process(0.5)
+	var water_node2: Node = gen.get_node_or_null("WaterSurface")
+	if water_node2 == null:
+		_fail("water surface missing after param change")
+		return
+	if not is_equal_approx(water_node2.position.y, 2.0):
+		_fail("water plane did not follow water_level change (y=%f)" % water_node2.position.y)
+		return
+	var water_mesh2 = water_node2.get_node_or_null("WaterMesh")
+	var pm2 = water_mesh2.mesh if water_mesh2 != null else null
+	if pm2 == null or not (pm2 is PlaneMesh) or not is_equal_approx(pm2.size.x, 20000.0 * 3.0):
+		_fail("water plane did not follow world_size change")
+		return
+	var splat2 = gen._material
+	if not (splat2 is ShaderMaterial) or not is_equal_approx(float(splat2.get_shader_parameter("water_level")), 2.0):
+		_fail("splat shader water_level uniform not re-synced")
+		return
+	# Restore; regenerate() below re-syncs the water plane + uniform via
+	# _rebuild_all -> _sync_water.
+	gen.world_size = sync_ws
+	gen.water_level = sync_wl
+
 	gen.regenerate()
 	if gen.chunk_count() != 0:
 		_fail("regenerate did not clear the world")

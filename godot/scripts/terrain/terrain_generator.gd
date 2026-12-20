@@ -221,6 +221,9 @@ func _make_splat_material() -> Material:
 		return fallback
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
+	# The atlas is intentionally pinned to the startup seed: its per-tile jitter
+	# is not world-dependent, so regenerating terrain keeps a stable look.
+	# Rebind here only if the atlas ever becomes world-keyed.
 	var atlas: Dictionary = TerrainTextureAtlasScript.make_atlas(noise_seed)
 	for key: String in ["grass", "rock", "sand", "snow", "dirt", "seabed"]:
 		mat.set_shader_parameter("tex_" + key, atlas[key])
@@ -476,6 +479,12 @@ func _sync_water() -> void:
 		return
 	_water_sync = Vector2(world_size, water_level)
 	_water.set_water_params(world_size, water_level)
+	# Keep the splat shader's seabed/sand boundary on the same water level:
+	# _make_splat_material binds water_level once at build time, so a runtime
+	# change must re-bind here or the terrain's water bands desync from the
+	# rendered water plane.
+	if _material is ShaderMaterial:
+		_material.set_shader_parameter("water_level", water_level)
 
 func _target_position() -> Vector3:
 	if target == null:
