@@ -52,17 +52,20 @@ static func process(
 		var o: int = outlet[c]
 		if o >= 0:
 			accumulation[o] += accumulation[c]
-	# 3. Water depth: ocean/lakes below the water table; rivers along
-	#    high-accumulation channels (a shallow surface, bigger where more flows).
+	# 3. Water depth. Ocean/lake depth is stored UNCLENCHED (water_level - height,
+	#    negative on dry land) so terrain_generator clamps only AFTER bilinear
+	#    sampling — that keeps shoreline interpolation surface-consistent and
+	#    eliminates "phantom water" over dry land (the clamped-grid artifact).
+	#    Rivers are high-accumulation channels and carry a thin positive depth even
+	#    above sea level. River density depends on the world's water balance;
+	#    absolute tuning is a visual concern deferred to Plan 2.
 	var water_depth := PackedFloat32Array()
 	water_depth.resize(n)
 	var river_threshold := maxf(float(n) * 0.0009, 4.0)
 	for i in n:
 		var h: float = heights[i]
-		var d := 0.0
-		if h < water_level:
-			d = water_level - h
-		elif accumulation[i] > river_threshold:
+		var d := water_level - h
+		if h >= water_level and accumulation[i] > river_threshold:
 			d = 0.6 + minf(accumulation[i] / river_threshold, 8.0) * 0.25
 		water_depth[i] = d
 	return {"heights": heights, "water_depth": water_depth}

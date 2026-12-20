@@ -212,7 +212,8 @@ func _run() -> void:
 	if gen._pipeline_build_count != calls_before:
 		_fail("pipeline rebuilt during sampling (not cached)")
 		return
-	gen.noise_seed = gen.noise_seed + 1   # forces a rebuild
+	gen.noise_seed = gen.noise_seed + 1   # schedules a rebuild (debounced to _process)
+	gen._process(0.5)                      # tick past the debounce window
 	if gen._pipeline_build_count == calls_before:
 		_fail("seed change did not trigger a pipeline rebuild")
 		return
@@ -269,6 +270,36 @@ func _run() -> void:
 			_fail("water grid is not seed-deterministic")
 			return
 	gen3.free()
+
+	# --- Fix-pass regression probes (whole-branch review findings) ---
+	# C1: a same-value noise_seed re-set must NOT trigger an immediate rebuild.
+	# The menu re-sets preview keys on every slider tick, so an eager build there
+	# froze the Terrain tab; rebuilds are debounced into _process now.
+	var c1_before = gen._pipeline_build_count
+	gen.noise_seed = gen.noise_seed
+	if gen._pipeline_build_count != c1_before:
+		_fail("same-value noise_seed set triggered an immediate rebuild (C1 menu freeze)")
+		return
+	# I3: water_level is clamped below apron_elevation, so the apron can never drown.
+	var saved_wl = gen.water_level
+	gen.water_level = 50.0
+	var i3_ok = gen.water_level < gen.apron_elevation
+	gen.water_level = saved_wl
+	if not i3_ok:
+		_fail("water_level not clamped below apron_elevation (I3 apron can drown)")
+		return
+	# I1: no "phantom" water — water_depth never greatly exceeds the surface-consistent
+	# depth max(0, water_level - sample_height). Rivers are thin (<= ~3 m), so a 3 m
+	# allowance catches the bilinear-clamp artifact (up to ~22 m) without false-flagging
+	# legitimate rivers.
+	for i in 2048:
+		var fx1 := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var fz1 := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var sh1 = gen.sample_height(fx1, fz1)
+		var allowance = maxf(0.0, gen.water_level - sh1) + 3.0
+		if gen.water_depth(fx1, fz1) > allowance:
+			_fail("phantom water: depth exceeds surface-consistent allowance (I1)")
+			return
 
 	gen.regenerate()
 	if gen.chunk_count() != 0:

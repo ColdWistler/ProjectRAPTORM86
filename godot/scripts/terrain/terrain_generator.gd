@@ -51,21 +51,30 @@ const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 	set(v):
 		world_size = maxf(v, 8000.0)
 		_schedule_rebuild()
-## Water-surface elevation (m above datum). Terrain below this is submerged.
-@export var water_level := 0.0:
-	set(v):
-		water_level = v
-		_schedule_rebuild()
 ## Dry elevation (m) the runway/airport apron flattens toward — kept above
 ## water_level so the airfield never spawns underwater.
 @export var apron_elevation := 5.0:
 	set(v):
-		apron_elevation = v
+		# Invariant: the apron stays above the water table (airfield never drowns).
+		apron_elevation = maxf(v, water_level + 1.0)
+		_schedule_rebuild()
+## Water-surface elevation (m above datum). Terrain below this is submerged.
+## Clamped below apron_elevation so the airfield can never drown.
+@export var water_level := 0.0:
+	set(v):
+		# Invariant: water stays below the apron (airfield never drowns).
+		water_level = minf(v, apron_elevation - 1.0)
 		_schedule_rebuild()
 ## Seafloor depth (m) below water_level at the world edge and in deep basins.
 @export_range(0.0, 1000.0, 10.0) var seafloor_depth := 200.0:
 	set(v):
 		seafloor_depth = maxf(v, 0.0)
+		_schedule_rebuild()
+## Shoreline threshold: noise at or below this (after the height exponent) is
+## submerged. Lower = more land, higher = more ocean. Tunable world-shape knob.
+@export_range(0.2, 0.8, 0.01) var shore_t := 0.45:
+	set(v):
+		shore_t = clampf(v, 0.2, 0.8)
 		_schedule_rebuild()
 ## Resolution of the coarse global grid the erosion/hydrology pipeline runs on.
 ## Built once per seed/param change and cached; sample_height bilinearly samples
@@ -85,9 +94,9 @@ const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 	set(v):
 		noise_seed = v
 		_recreate_noise()
-		# The seed defines world identity — rebuild the pipeline eagerly so a
-		# re-roll shows up immediately. Other noise params batch via _pipeline_dirty.
-		_build_pipeline()
+		# NOTE: no eager _build_pipeline() here. The menu re-sets preview keys on
+		# every slider tick, so an eager build froze the Terrain tab (~554 ms/tick).
+		# Rebuilds are debounced into _process instead (see _pipeline_idle).
 @export_range(10.0, 3000.0, 5.0) var noise_scale := 900.0:
 	set(v):
 		noise_scale = maxf(v, 10.0)
@@ -174,6 +183,10 @@ var _pipeline_water := PackedFloat32Array()
 var _pipeline_built := false
 var _pipeline_dirty := true
 var _pipeline_build_count := 0
+var _pipeline_idle := 0.0
+## Debounce window (s): the pipeline only rebuilds after param changes have
+## stopped for this long, so an interactive slider drag doesn't rebuild every frame.
+const PIPELINE_DEBOUNCE := 0.2
 
 func _ready() -> void:
 	if _material == null:
@@ -193,7 +206,9 @@ func _process(_delta: float) -> void:
 	if target == null:
 		return
 	if _pipeline_dirty:
-		_build_pipeline()
+		_pipeline_idle += _delta
+		if _pipeline_idle >= PIPELINE_DEBOUNCE:
+			_build_pipeline()
 	if _rebuild_pending:
 		_rebuild_pending = false
 		_rebuild_all()
@@ -246,8 +261,7 @@ func sample_height_raw(x: float, z: float) -> float:
 		t = pow(t, height_exponent)
 	t = clampf(t, 0.0, 1.0)
 	# Shore remap (monotonic in t): low noise -> seafloor, high noise -> peaks.
-	# shore_t aligns with the water colour bands so vertex colours roughly match.
-	var shore_t := 0.45
+	# shore_t (export) aligns with the water colour bands so vertex colours roughly match.
 	var h := water_level
 	if t <= shore_t:
 		h = lerpf(seafloor, water_level, t / shore_t)
@@ -272,7 +286,9 @@ func water_depth(x: float, z: float) -> float:
 		_build_pipeline()
 	var raw := 0.0
 	if _pipeline_water.size() == pipeline_grid_res * pipeline_grid_res:
-		raw = _sample_grid(_pipeline_water, x, z)
+		# The water grid stores UNCLENCHED depth (water_level - height, negative on
+		# dry land); clamp AFTER bilinear sampling so shorelines stay surface-consistent.
+		raw = maxf(0.0, _sample_grid(_pipeline_water, x, z))
 	else:
 		raw = maxf(0.0, water_level - sample_height_raw(x, z))
 	return lerpf(raw, 0.0, _flatten_amount(x, z))
@@ -308,6 +324,7 @@ func _build_pipeline() -> void:
 	_pipeline_water = hydro["water_depth"]
 	_pipeline_built = true
 	_pipeline_dirty = false
+	_pipeline_idle = 0.0
 	_pipeline_build_count += 1
 
 ## Bilinear sample of the eroded pipeline grid at world (x, z). Builds the grid
@@ -386,6 +403,7 @@ func _recreate_noise() -> void:
 func _schedule_rebuild() -> void:
 	_rebuild_pending = true
 	_pipeline_dirty = true
+	_pipeline_idle = 0.0
 
 func _rebuild_all() -> void:
 	for key: String in _chunks:
