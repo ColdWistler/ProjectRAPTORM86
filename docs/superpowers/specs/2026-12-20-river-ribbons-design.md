@@ -15,6 +15,20 @@ seed, in the retro pixelated look.
 world-shape/ocean tuning (I4 `shore_t`, ocean fraction) are explicitly out of this
 plan — deferred ("for now") to return after rivers are on screen and tuned against.
 
+**Amendment (2026-12-20, user decision): synthetic rivers.** Measurement against
+the default world falsified the trace-the-D8-grid premise: max above-water flow
+accumulation is 12 cells (longest chain ~300 m), and a `shore_t` sweep to 74% land
+still caps chains at ~900 m — the smooth, fragmented archipelago terrain cannot
+concentrate flow into trunk streams at any threshold. The user chose **synthetic
+rivers**: seeded procedural descent paths from highland sources to ocean/lakes with
+meander — deterministic, always downhill, visible in the approved world. This
+honors the spec's intent ("water surfaces running downhill toward lakes/ocean") and
+amends its letter ("along the carved flow-accumulation paths"). Unchanged: merged
+static strip-mesh representation, generator ownership (preview == flight), causeway
+damming, and all deferrals. River density is now tuned through source knobs
+(count / height threshold / spacing / meander), not `river_threshold` — the I2
+item is subsumed.
+
 ## Goals
 
 - Render river water surfaces along the D8 flow-accumulation paths, headwaters down
@@ -49,11 +63,11 @@ plan — deferred ("for now") to return after rivers are on screen and tuned aga
 
 ## Approaches
 
-**A. Merged static strip mesh (chosen).** Trace each river downhill along the D8
-outlet grid (deterministic: start from river-head cells, follow steepest descent,
-stop at standing water / border / sink / apron ring). Emit quads slightly above the
-terrain surface (`sample_height` + small lift), width = f(accumulation). Merge all
-reaches into one static `RiverRibbons` MeshInstance owned by TerrainGenerator (like
+**A. Merged static strip mesh (chosen).** Generate river paths synthetically (per
+the amendment above: seeded descent paths from highland sources with meander,
+stopping at ocean/lake/border/sink/apron ring). Emit quads slightly above the
+terrain surface (`heights` + `LIFT`), width growing downstream (f(progress)). Merge
+all rivers into one static `RiverRibbons` MeshInstance owned by TerrainGenerator (like
 `WaterSurface`), rebuilt with the pipeline. One draw call, trivial triangle count,
 no chunk-seam issues.
 
