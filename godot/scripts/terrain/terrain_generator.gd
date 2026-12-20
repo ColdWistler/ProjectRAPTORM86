@@ -320,7 +320,18 @@ func water_depth(x: float, z: float) -> float:
 		raw = maxf(0.0, _sample_grid(_pipeline_water, x, z))
 	else:
 		raw = maxf(0.0, water_level - sample_height_raw(x, z))
-	return lerpf(raw, 0.0, _flatten_amount(x, z))
+	var flat := _flatten_amount(x, z)
+	if flat <= 0.0:
+		return raw
+	# Apron zone: the apron LIFTS the ground toward apron_elevation, so deriving
+	# depth from the pre-apron grid (scaled by 1-flat) disagreed with the lifted
+	# surface by up to flat*apron_elevation — water "deeper than its ground".
+	# Match the rendered surface instead: depth = how far the lifted ground sits
+	# below water_level, capped by the grid depth so dry cells can't gain water.
+	# Rivers are pre-apron grid data; where the apron lifts ground above the
+	# water table the ground wins (the causeway dams them) — the apron stays dry.
+	var lifted := sample_height(x, z)
+	return maxf(0.0, minf(raw, water_level - lifted))
 
 ## Build (or rebuild) the coarse global pipeline grid: sample the shore-remapped
 ## noise at grid centres (the pre-erosion `_pipeline_base`), then run seeded

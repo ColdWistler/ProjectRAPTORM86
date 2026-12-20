@@ -10,6 +10,10 @@ func _init() -> void:
 	_run.call_deferred()
 
 func _run() -> void:
+	# Deterministic suite: fix the global RNG so every run samples the same
+	# random points. The stochastic probes below were flaky across runs (an
+	# unseeded RNG samples different points each launch).
+	seed(20261220)
 	var gen = TerrainGeneratorScript.new()
 	root.add_child(gen)
 	gen._ready()
@@ -324,6 +328,23 @@ func _run() -> void:
 		if gen.water_depth(fx1, fz1) > allowance:
 			_fail("phantom water: depth exceeds surface-consistent allowance (I1)")
 			return
+
+	# Apron-ring regression (found during Plan 2 Task 3): inside the apron blend
+	# zone the water queries must match the LIFTED surface. The old fade scaled
+	# the pre-apron grid depth by (1-flat) without matching the height lift, so
+	# the ring reported water up to flat*apron_elevation deeper than its ground.
+	var a_res := 48
+	for iz in a_res:
+		for ix in a_res:
+			var ax = (float(ix) / float(a_res - 1) - 0.5) * 4400.0
+			var az = (float(iz) / float(a_res - 1) - 0.5) * 2400.0
+			if gen._flatten_amount(ax, az) <= 0.0:
+				continue
+			var ah = gen.sample_height(ax, az)
+			var ad = gen.water_depth(ax, az)
+			if ad > maxf(0.0, gen.water_level - ah) + 0.05:
+				_fail("apron ring water deeper than its surface allows (x=%.0f z=%.0f depth=%.2f height=%.2f)" % [ax, az, ad, ah])
+				return
 
 	gen.regenerate()
 	if gen.chunk_count() != 0:
