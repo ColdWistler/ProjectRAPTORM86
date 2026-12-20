@@ -20,7 +20,7 @@
 - **Bounded cost.** Path generation is O(sources × max_length) inside the existing debounced pipeline; must not stall chunk streaming.
 - **Causeway damming.** No river cell — and therefore no ribbon quad — inside the apron ring (`_flatten_amount > 0`).
 - **No Rust changes.** Godot/GDScript/shaders only; the physics seam is untouched.
-- **Headless verification pattern.** Tests are `extends SceneTree` scripts run with `godot --headless --path godot --script res://tests/<name>.gd`; guard every new member with a `get(...) == null → _fail` check (a runtime member error aborts before `quit()` and the headless run hangs until timeout); reach new `class_name` scripts via `load()`/`preload` (headless runs don't register them); avoid `:=` on dynamically-typed or generic-Array values; **Godot 4 has no `PackedBoolArray`** (use generic `Array`); `load()` on a parse-erroring script returns a broken non-null object, so guards must also cover "file exists but lacks the API" (run RED against the file absent).
+- **Headless verification pattern.** Tests are `extends SceneTree` scripts run with `godot --headless --path godot --script res://tests/<name>.gd`; guard every new member with a `get(...) == null → _fail` check (a runtime member error aborts before `quit()` and the headless run hangs until timeout); reach new `class_name` scripts via `load()`/`preload` (headless runs don't register them); avoid `:=` on dynamically-typed or generic-Array values; **Godot 4 has no `PackedBoolArray`** (use generic `Array`); `load()` on a parse-erroring script returns a broken non-null object, so guards must also cover "file exists but lacks the API" (run RED against the file absent — `Script.has_method()` does see static funcs, verified); **`ArrayMesh` normal roundtrip perturbs exact up-normals by -2^-16** (engine behaviour — compare normals with a small tolerance, never `==`); `add_surface_from_arrays` takes an **Array** indexed by `Mesh.ARRAY_*`, not a Dictionary; `RandomNumberGenerator` has **no `shuffle`** in Godot 4 (`Array.shuffle()` is unseeded — hand-roll a seeded Fisher-Yates).
 
 ## Review Focus
 
@@ -89,8 +89,8 @@ Failure modes the spec implies that headless tests can't fully catch — each is
 
 - [ ] **Step 1: Write the failing test** — extend `validate_rivers.gd`: generate real-world paths (as in Task 1), then:
   - `build_ribbon_mesh(paths, heights, res, world_size)` → mesh non-null; from `surface_get_arrays(0)`: `verts > 0`, `verts % 4 == 0`, `idx.size() == verts / 4 * 6`, UV array present, u strictly increases along the first path's quads.
-  - **Ring assertion:** no vertex with `abs(x) < 1800.0 and abs(z) < 600.0` (the apron ring interior where `flatten > 0`).
-  - `MIN_REACH` filter: synthetic paths `[[0], [0,1], [0,1,2,3]]` (tiny res) → only the 4-cell path produces geometry (`verts == 8`).
+  - **Ring assertion:** no vertex with `abs(x) < 1793.0 and abs(z) < 593.0` (the apron ring interior, shrunk by `MAX_WIDTH/2` for the lateral half-width offsets of quad endpoints from allowed cell centres; ledger ruling).
+  - `MIN_REACH` filter: synthetic paths `[[0], [0,1], [0,1,2,3]]` (tiny res) → only the 4-cell path produces geometry (`verts == 12`: 3 segments × 4 verts — the original brief's `8` was an arithmetic slip; ledger ruling).
   - Width bounds: `width_at` outputs across real path lengths stay within `[MIN_WIDTH, MAX_WIDTH]` (direct asserts, not via mesh).
   - Determinism: two builds → identical vertex/index arrays.
   - Time guard: `generate_rivers` + `build_ribbon_mesh` on the real world complete in < 5000 ms (generous O(n²)-canary; print the measured ms).

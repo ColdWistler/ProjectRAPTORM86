@@ -125,3 +125,69 @@ static func cell_center(ix: int, iz: int, res: int, world_size: float) -> Vector
 	return Vector2(
 		(float(ix) / float(res - 1) - 0.5) * world_size,
 		(float(iz) / float(res - 1) - 0.5) * world_size)
+
+## Build the merged ribbon strip mesh (Plan 3 Task 2). One
+## PRIMITIVE_TRIANGLES surface, quads in path order; paths shorter than
+## MIN_REACH are skipped (speckle filtering — generate_rivers returns all
+## paths). Per segment: a quad from one cell centre to the next, edges offset
+## ±width/2 along the XZ perpendicular, y = heights[cell] + LIFT per endpoint,
+## width = width_at(progress). UVs: u = cumulative arc length (metres) along
+## the path, v = 0/1 across. Deterministic: identical inputs give
+## byte-identical arrays.
+static func build_ribbon_mesh(paths: Array, heights: PackedFloat32Array, res: int, world_size: float) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var idxs := PackedInt32Array()
+	var up := Vector3.UP
+	for p in paths:
+		var path: PackedInt32Array = p
+		var path_len := path.size()
+		if path_len < MIN_REACH:
+			continue # speckle
+		var arc := 0.0
+		for i in range(path_len - 1):
+			var c0: Vector2 = cell_center(int(path[i] % res), int(path[i] / float(res)), res, world_size)
+			var c1: Vector2 = cell_center(int(path[i + 1] % res), int(path[i + 1] / float(res)), res, world_size)
+			var dir := c1 - c0
+			var seg_len := dir.length()
+			if seg_len <= 0.0:
+				continue # degenerate segment (distinct cells => unreachable)
+			dir /= seg_len
+			var perp := Vector2(-dir.y, dir.x)
+			var w0 := width_at(float(i) / float(path_len - 1))
+			var w1 := width_at(float(i + 1) / float(path_len - 1))
+			var y0: float = heights[path[i]] + LIFT
+			var y1: float = heights[path[i + 1]] + LIFT
+			var base := verts.size()
+			# Winding: CCW seen from +Y for the [near-, near+, far+, far-] layout.
+			verts.append(Vector3(c0.x - perp.x * w0 * 0.5, y0, c0.y - perp.y * w0 * 0.5))
+			verts.append(Vector3(c0.x + perp.x * w0 * 0.5, y0, c0.y + perp.y * w0 * 0.5))
+			verts.append(Vector3(c1.x + perp.x * w1 * 0.5, y1, c1.y + perp.y * w1 * 0.5))
+			verts.append(Vector3(c1.x - perp.x * w1 * 0.5, y1, c1.y - perp.y * w1 * 0.5))
+			norms.append(up)
+			norms.append(up)
+			norms.append(up)
+			norms.append(up)
+			uvs.append(Vector2(arc, 0.0))
+			uvs.append(Vector2(arc, 1.0))
+			uvs.append(Vector2(arc + seg_len, 1.0))
+			uvs.append(Vector2(arc + seg_len, 0.0))
+			idxs.append(base)
+			idxs.append(base + 1)
+			idxs.append(base + 2)
+			idxs.append(base)
+			idxs.append(base + 2)
+			idxs.append(base + 3)
+			arc += seg_len
+	var mesh := ArrayMesh.new()
+	if not verts.is_empty():
+		# add_surface_from_arrays takes an Array indexed by Mesh.ARRAY_* (not a Dictionary).
+		var arrays: Array = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = verts
+		arrays[Mesh.ARRAY_NORMAL] = norms
+		arrays[Mesh.ARRAY_TEX_UV] = uvs
+		arrays[Mesh.ARRAY_INDEX] = idxs
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh

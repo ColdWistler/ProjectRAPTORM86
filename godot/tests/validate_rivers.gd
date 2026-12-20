@@ -140,6 +140,84 @@ func _run() -> void:
 	print("REAL ok: paths=", real_paths.size(), " longest=", longest, " h_min=", gh_min)
 	print("CONE ok: paths=", paths.size(), " blocked-ring paths=", blocked_paths.size())
 
+	# --- Section 5: mesh builder (Task 2) ------------------------------------
+	if not ribbons_script.has_method("build_ribbon_mesh"):
+		_fail("build_ribbon_mesh not implemented (Task 2)")
+		return
+	var build_t0 := Time.get_ticks_msec()
+	var mesh_paths: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, ring_real)
+	var mesh: ArrayMesh = ribbons_script.build_ribbon_mesh(mesh_paths, gh, gres, gws)
+	var build_ms := Time.get_ticks_msec() - build_t0
+	if mesh == null or mesh.get_surface_count() != 1:
+		_fail("build_ribbon_mesh did not return a single-surface mesh")
+		return
+	var arrays := mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	var idxs: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	if verts.is_empty() or verts.size() % 4 != 0 or idxs.size() != verts.size() / 4 * 6:
+		_fail("mesh arrays inconsistent (verts=%d idx=%d) — if verts==0 no path reached MIN_REACH (tuning signal)" % [verts.size(), idxs.size()])
+		return
+	if uvs.size() != verts.size() or norms.size() != verts.size():
+		_fail("normals/UVs missing or wrong size")
+		return
+	for i in verts.size():
+		# Tolerant, not exact: Godot 4.8's ArrayMesh roundtrip perturbs stored
+		# up-normals by exactly -2^-16 in z (engine behaviour, scale-independent
+		# — verified with a minimal mesh; ledger ruling). 1e-3 still catches any
+		# genuinely wrong/flipped normal (off by O(1)).
+		if norms[i].distance_to(Vector3.UP) > 0.001:
+			_fail("normal %d does not face up: %s" % [i, str(norms[i])])
+			return
+	# u strictly increases along every quad (arc length at the far end > near).
+	for b in verts.size() / 4:
+		if uvs[4 * b + 2].x <= uvs[4 * b].x:
+			_fail("quad %d: u does not increase along the path" % b)
+			return
+	# Ring assertion: no vertex inside the apron-ring box shrunk by MAX_WIDTH/2
+	# (quad endpoints are cell centres offset laterally by up to half the width;
+	# allowed centres are |x| >= 1800, |z| >= 600 — ledger ruling).
+	for v in verts:
+		if absf(v.x) < 1793.0 and absf(v.z) < 593.0:
+			_fail("ribbon vertex inside the apron ring: %s" % str(v))
+			return
+	# Determinism: two builds are identical.
+	var mesh2: ArrayMesh = ribbons_script.build_ribbon_mesh(mesh_paths, gh, gres, gws)
+	var arrays2 := mesh2.surface_get_arrays(0)
+	if arrays2[Mesh.ARRAY_VERTEX] != verts or arrays2[Mesh.ARRAY_INDEX] != idxs:
+		_fail("mesh build is not deterministic")
+		return
+	# MIN_REACH filter: 1- and 2-cell paths produce nothing; the 4-cell path
+	# produces 3 quads = 12 verts (the brief's "8" was an arithmetic slip).
+	var tiny_h := PackedFloat32Array()
+	tiny_h.resize(16)
+	for i in 16:
+		tiny_h[i] = 100.0 - float(i)
+	var tiny_paths: Array = [
+		PackedInt32Array([0]),
+		PackedInt32Array([0, 1]),
+		PackedInt32Array([0, 1, 2, 3]),
+	]
+	var tiny_mesh: ArrayMesh = ribbons_script.build_ribbon_mesh(tiny_paths, tiny_h, 4, 1600.0)
+	var tiny_verts: PackedVector3Array = tiny_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
+	if tiny_verts.size() != 12:
+		_fail("MIN_REACH filter wrong: verts=%d (expected 12)" % tiny_verts.size())
+		return
+	# Width bounds across real path lengths (MIN_WIDTH..MAX_WIDTH contract).
+	for p in real_paths:
+		var path: PackedInt32Array = p
+		var plen := path.size()
+		for i in plen:
+			var w = ribbons_script.width_at(float(i) / float(maxi(plen - 1, 1))) # untyped: dynamic script call
+			if w < 2.0 or w > 14.0:
+				_fail("width out of bounds: %f" % w)
+				return
+	if build_ms >= 5000:
+		_fail("generate+build took %d ms (5 s canary)" % build_ms)
+		return
+	print("MESH ok: verts=", verts.size(), " idx=", idxs.size(), " build_ms=", build_ms)
+
 	_pass()
 
 ## Strict descent + never-in-water + valid start, for every path.
