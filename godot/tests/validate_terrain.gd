@@ -190,6 +190,33 @@ func _run() -> void:
 		_fail("physics grid did not re-centre after crossing threshold")
 		return
 
+	# --- Task 3: erosion pipeline + caching probes ---
+	if gen.get("_pipeline_heights") == null or gen.get("pipeline_grid_res") == null:
+		_fail("erosion pipeline not implemented (_pipeline_heights/pipeline_grid_res missing)")
+		return
+	if gen._pipeline_heights.is_empty():
+		_fail("pipeline grid not built")
+		return
+	if gen._pipeline_heights.size() != gen.pipeline_grid_res * gen.pipeline_grid_res:
+		_fail("pipeline grid size wrong")
+		return
+	if gen._pipeline_base.is_empty():
+		_fail("pre-erosion base grid not cached")
+		return
+	if _mean_abs_slope(gen._pipeline_heights, gen.pipeline_grid_res) >= _mean_abs_slope(gen._pipeline_base, gen.pipeline_grid_res):
+		_fail("erosion did not reduce mean slope")
+		return
+	var calls_before = gen._pipeline_build_count
+	for i in 256:
+		gen.sample_height(randf_range(-5000.0, 5000.0), randf_range(-5000.0, 5000.0))
+	if gen._pipeline_build_count != calls_before:
+		_fail("pipeline rebuilt during sampling (not cached)")
+		return
+	gen.noise_seed = gen.noise_seed + 1   # forces a rebuild
+	if gen._pipeline_build_count == calls_before:
+		_fail("seed change did not trigger a pipeline rebuild")
+		return
+
 	gen.regenerate()
 	if gen.chunk_count() != 0:
 		_fail("regenerate did not clear the world")
@@ -207,3 +234,15 @@ func _fail(message: String) -> void:
 func _pass() -> void:
 	print("terrain validation PASSED")
 	quit(0)
+
+func _mean_abs_slope(grid: PackedFloat32Array, res: int) -> float:
+	var total := 0.0
+	var n := 0
+	for iz in range(1, res - 1):
+		for ix in range(1, res - 1):
+			var c := iz * res + ix
+			var dx := grid[c + 1] - grid[c - 1]
+			var dz := grid[c + res] - grid[c - res]
+			total += sqrt(dx * dx + dz * dz)
+			n += 1
+	return total / float(maxi(n, 1))

@@ -13,6 +13,7 @@ extends Node3D
 
 const NoiseScript := preload("res://scripts/terrain/noise.gd")
 const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
+const TerrainErosionScript := preload("res://scripts/terrain/erosion.gd")
 
 # ---- World size -------------------------------------------------------
 @export_range(100.0, 2000.0, 10.0) var chunk_size := 500.0:
@@ -65,6 +66,13 @@ const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
 	set(v):
 		seafloor_depth = maxf(v, 0.0)
 		_schedule_rebuild()
+## Resolution of the coarse global grid the erosion/hydrology pipeline runs on.
+## Built once per seed/param change and cached; sample_height bilinearly samples
+## it. Lower = faster builds and coarser terrain (fine detail is a later pass).
+@export_range(64, 1024, 64) var pipeline_grid_res := 256:
+	set(v):
+		pipeline_grid_res = clampi(v, 64, 1024)
+		_schedule_rebuild()
 
 @export var regions: Array = []:
 	set(v):
@@ -76,6 +84,9 @@ const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
 	set(v):
 		noise_seed = v
 		_recreate_noise()
+		# The seed defines world identity — rebuild the pipeline eagerly so a
+		# re-roll shows up immediately. Other noise params batch via _pipeline_dirty.
+		_build_pipeline()
 @export_range(10.0, 3000.0, 5.0) var noise_scale := 900.0:
 	set(v):
 		noise_scale = maxf(v, 10.0)
@@ -152,6 +163,16 @@ var _grid_n := 0
 var _grid_fill := -1
 var _grid_heights := PackedFloat64Array()
 
+# Erosion/hydrology pipeline: a coarse global grid (noise -> erosion -> water),
+# built once per seed/param change and cached. `sample_height` bilinearly
+# samples `_pipeline_heights`; `_pipeline_dirty` batches rebuilds into _process
+# so a burst of setting changes rebuilds once, not per setter.
+var _pipeline_base := PackedFloat32Array()
+var _pipeline_heights := PackedFloat32Array()
+var _pipeline_built := false
+var _pipeline_dirty := true
+var _pipeline_build_count := 0
+
 func _ready() -> void:
 	if _material == null:
 		_material = StandardMaterial3D.new()
@@ -169,6 +190,8 @@ func _process(_delta: float) -> void:
 		return
 	if target == null:
 		return
+	if _pipeline_dirty:
+		_build_pipeline()
 	if _rebuild_pending:
 		_rebuild_pending = false
 		_rebuild_all()
@@ -202,7 +225,7 @@ func pending_count() -> int:
 ## Surface altitude (m) above the reference datum at world (x, z). The runway
 ## apron flattens toward `apron_elevation` (dry, above water_level).
 func sample_height(x: float, z: float) -> float:
-	var y := sample_height_raw(x, z)
+	var y := _sample_pipeline(x, z)
 	var flat := _flatten_amount(x, z)
 	return lerpf(y, apron_elevation, flat)
 
@@ -242,6 +265,63 @@ func is_water(x: float, z: float) -> bool:
 ## Standing-water depth (m) at (x, z); 0 on dry land.
 func water_depth(x: float, z: float) -> float:
 	return maxf(0.0, water_level - sample_height(x, z))
+
+## Build (or rebuild) the coarse global pipeline grid: sample the shore-remapped
+## noise at grid centres (the pre-erosion `_pipeline_base`), then run seeded
+## thermal + hydraulic erosion into `_pipeline_heights`. Cached; rebuilt only
+## when `_pipeline_dirty` (batched into _process) or eagerly on a seed change.
+func _build_pipeline() -> void:
+	if _noise == null:
+		return  # nothing to sample yet; _ready/_recreate_noise will follow
+	var res := pipeline_grid_res
+	var spacing := world_size / float(res - 1)
+	_pipeline_base.resize(res * res)
+	for iz in res:
+		var z := (float(iz) / float(res - 1) - 0.5) * world_size
+		var row := iz * res
+		for ix in res:
+			var x := (float(ix) / float(res - 1) - 0.5) * world_size
+			_pipeline_base[row + ix] = sample_height_raw(x, z)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = noise_seed
+	var params := {
+		"talus": spacing * 0.5,
+		"thermal_rate": 0.3,
+		"thermal_iters": 3,
+		"hydraulic_rate": 0.1,
+		"hydraulic_iters": 2,
+	}
+	_pipeline_heights = TerrainErosionScript.erode(_pipeline_base, res, spacing, params, rng)
+	_pipeline_built = true
+	_pipeline_dirty = false
+	_pipeline_build_count += 1
+
+## Bilinear sample of the eroded pipeline grid at world (x, z). Builds the grid
+## on first use so callers never see an empty pipeline; falls back to the raw
+## noise height if the grid size doesn't match the current resolution.
+func _sample_pipeline(x: float, z: float) -> float:
+	if not _pipeline_built:
+		_build_pipeline()
+	var res := pipeline_grid_res
+	if _pipeline_heights.size() != res * res:
+		return sample_height_raw(x, z)
+	var half := world_size * 0.5
+	var spacing := world_size / float(res - 1)
+	var fx := (x + half) / spacing
+	var fz := (z + half) / spacing
+	var ix := clampi(int(floorf(fx)), 0, res - 1)
+	var iz := clampi(int(floorf(fz)), 0, res - 1)
+	var ix1 := mini(ix + 1, res - 1)
+	var iz1 := mini(iz + 1, res - 1)
+	var tx := clampf(fx - float(ix), 0.0, 1.0)
+	var tz := clampf(fz - float(iz), 0.0, 1.0)
+	var h00: float = _pipeline_heights[iz * res + ix]
+	var h10: float = _pipeline_heights[iz * res + ix1]
+	var h01: float = _pipeline_heights[iz1 * res + ix]
+	var h11: float = _pipeline_heights[iz1 * res + ix1]
+	var top := lerpf(h00, h10, tx)
+	var bot := lerpf(h01, h11, tx)
+	return lerpf(top, bot, tz)
 
 ## Height-region colour for a world position (matches E04's `colourMap`).
 func sample_colour(x: float, z: float) -> Color:
@@ -286,6 +366,7 @@ func _recreate_noise() -> void:
 
 func _schedule_rebuild() -> void:
 	_rebuild_pending = true
+	_pipeline_dirty = true
 
 func _rebuild_all() -> void:
 	for key: String in _chunks:
