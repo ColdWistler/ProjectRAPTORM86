@@ -1,6 +1,7 @@
 extends SceneTree
 
 const TerrainGeneratorScript := preload("res://scripts/terrain/terrain_generator.gd")
+const NoiseScript := preload("res://scripts/terrain/noise.gd")
 
 var _grid_calls := 0
 var _grid_len := 0
@@ -101,6 +102,40 @@ func _run() -> void:
 			_fail("terrain is not seed-deterministic")
 			return
 	gen2.free()
+
+	# --- Task 2: ridged / domain-warped noise probes ---
+	if gen.get("ridge_weight") == null:
+		_fail("ridged/warp noise params not implemented (ridge_weight missing)")
+		return
+	# Ridge weight changes the field at the SAME point and stays in [0,1].
+	gen.ridge_weight = 0.0
+	gen.warp_strength = 0.0
+	gen._recreate_noise()
+	var smooth_h: float = gen._noise.get_height(123.0, 456.0)
+	gen.ridge_weight = 1.0
+	gen._recreate_noise()
+	var ridged_h: float = gen._noise.get_height(123.0, 456.0)
+	if is_equal_approx(smooth_h, ridged_h):
+		_fail("ridge_weight had no effect on the noise field")
+		return
+	if ridged_h < 0.0 or ridged_h > 1.0:
+		_fail("ridged noise out of [0,1]")
+		return
+	# Domain warp changes the field at the SAME point (ridge held fixed).
+	gen.warp_strength = 1.0
+	gen._recreate_noise()
+	var warped_h: float = gen._noise.get_height(123.0, 456.0)
+	if is_equal_approx(ridged_h, warped_h):
+		_fail("warp_strength had no effect on the noise field")
+		return
+	# Determinism: defaults restored, same seed+params => same value across instances.
+	gen.ridge_weight = 0.0
+	gen.warp_strength = 0.0
+	gen._recreate_noise()
+	var noise2 = NoiseScript.new(1337, 900.0, 5, 0.4, 2.0)
+	if not is_equal_approx(gen._noise.get_height(10.0, 20.0), noise2.get_height(10.0, 20.0)):
+		_fail("noise is not seed-deterministic")
+		return
 
 	var near: MeshInstance3D = gen.get_node_or_null("Chunk_0_0/Mesh")
 	if near == null or near.mesh == null or near.mesh.get_surface_count() == 0:

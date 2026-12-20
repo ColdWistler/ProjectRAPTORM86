@@ -98,6 +98,21 @@ const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
 		if _noise != null:
 			_noise.offset = v
 		_schedule_rebuild()
+## 0 = smooth FBM hills; 1 = ridged-multifractal mountain ranges.
+@export_range(0.0, 1.0, 0.05) var ridge_weight := 0.0:
+	set(v):
+		ridge_weight = clampf(v, 0.0, 1.0)
+		_recreate_noise()
+## Spatial scale (m) of the low-frequency domain-warp field.
+@export_range(10.0, 3000.0, 5.0) var warp_scale := 900.0:
+	set(v):
+		warp_scale = maxf(v, 10.0)
+		_recreate_noise()
+## 0 = no domain warp; 1 = full-strength coordinate warp.
+@export_range(0.0, 1.0, 0.05) var warp_strength := 0.0:
+	set(v):
+		warp_strength = clampf(v, 0.0, 1.0)
+		_recreate_noise()
 
 # ---- Airfield apron (keeps the spawn/runway area flat) ----------------
 @export var runway_zone := Vector2(1800.0, 600.0):
@@ -264,6 +279,9 @@ func _default_regions() -> Array:
 func _recreate_noise() -> void:
 	_noise = NoiseScript.new(noise_seed, noise_scale, octaves, persistence, lacunarity)
 	_noise.offset = noise_offset
+	_noise.ridge_weight = ridge_weight
+	_noise.warp_scale = warp_scale
+	_noise.warp_strength = warp_strength
 	_schedule_rebuild()
 
 func _schedule_rebuild() -> void:
