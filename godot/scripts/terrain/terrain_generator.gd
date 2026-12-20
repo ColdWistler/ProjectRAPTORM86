@@ -41,6 +41,31 @@ const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
 	set(v):
 		height_exponent = maxf(v, 0.1)
 		_schedule_rebuild()
+
+# ---- Finite world & water table ---------------------------------------
+## Side length (m) of the square, origin-centred world. Beyond ±world_size/2 the
+## ground is seafloor, so the world is bounded and ringed by ocean.
+@export_range(8000.0, 120000.0, 1000.0) var world_size := 40000.0:
+	set(v):
+		world_size = maxf(v, 8000.0)
+		_schedule_rebuild()
+## Water-surface elevation (m above datum). Terrain below this is submerged.
+@export var water_level := 0.0:
+	set(v):
+		water_level = v
+		_schedule_rebuild()
+## Dry elevation (m) the runway/airport apron flattens toward — kept above
+## water_level so the airfield never spawns underwater.
+@export var apron_elevation := 5.0:
+	set(v):
+		apron_elevation = v
+		_schedule_rebuild()
+## Seafloor depth (m) below water_level at the world edge and in deep basins.
+@export_range(0.0, 1000.0, 10.0) var seafloor_depth := 200.0:
+	set(v):
+		seafloor_depth = maxf(v, 0.0)
+		_schedule_rebuild()
+
 @export var regions: Array = []:
 	set(v):
 		regions = v if not v.is_empty() else _default_regions()
@@ -159,20 +184,49 @@ func pending_count() -> int:
 #  Sampling (single source of truth shared by chunks and the physics grid) #
 # ----------------------------------------------------------------------- #
 
-## Surface altitude (m) above the reference datum at world (x, z).
+## Surface altitude (m) above the reference datum at world (x, z). The runway
+## apron flattens toward `apron_elevation` (dry, above water_level).
 func sample_height(x: float, z: float) -> float:
 	var y := sample_height_raw(x, z)
 	var flat := _flatten_amount(x, z)
-	return lerpf(y, 0.0, flat)
+	return lerpf(y, apron_elevation, flat)
 
-## Altitude before the runway apron is carved out.
+## Altitude before the runway apron is carved out. Finite world: seafloor beyond
+## ±world_size/2; noise remapped so basins/coastlines fall below water_level and
+## peaks reach height_multiplier; eased into the ocean over a coastal band near
+## the bound so the sea connects smoothly to the edge (no cliff at the boundary).
 func sample_height_raw(x: float, z: float) -> float:
-	if _noise == null:
-		return 0.0
+	var half := world_size * 0.5
+	var seafloor := water_level - seafloor_depth
+	# Beyond the world bound (or with no noise yet): seafloor.
+	if absf(x) > half or absf(z) > half or _noise == null:
+		return seafloor
 	var t: float = _noise.get_height(x, z)
 	if absf(height_exponent - 1.0) > 0.001:
 		t = pow(t, height_exponent)
-	return t * height_multiplier
+	t = clampf(t, 0.0, 1.0)
+	# Shore remap (monotonic in t): low noise -> seafloor, high noise -> peaks.
+	# shore_t aligns with the water colour bands so vertex colours roughly match.
+	var shore_t := 0.45
+	var h := water_level
+	if t <= shore_t:
+		h = lerpf(seafloor, water_level, t / shore_t)
+	else:
+		h = water_level + height_multiplier * ((t - shore_t) / (1.0 - shore_t))
+	# Coastal falloff: ease toward seafloor over a band approaching the bound.
+	var d_edge := half - maxf(absf(x), absf(z))
+	var edge_band := world_size * 0.08
+	if d_edge < edge_band:
+		h = lerpf(seafloor, h, clampf(d_edge / edge_band, 0.0, 1.0))
+	return h
+
+## True when the surface at (x, z) is below the water table.
+func is_water(x: float, z: float) -> bool:
+	return sample_height(x, z) < water_level
+
+## Standing-water depth (m) at (x, z); 0 on dry land.
+func water_depth(x: float, z: float) -> float:
+	return maxf(0.0, water_level - sample_height(x, z))
 
 ## Height-region colour for a world position (matches E04's `colourMap`).
 func sample_colour(x: float, z: float) -> Color:

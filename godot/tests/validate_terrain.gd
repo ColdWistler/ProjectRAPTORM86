@@ -42,9 +42,65 @@ func _run() -> void:
 	if max_h <= 0.0 or min_h >= gen.height_multiplier:
 		_fail("height field flat or out of range")
 		return
-	if not is_equal_approx(gen.sample_height(0.0, 0.0), 0.0):
-		_fail("runway apron not flattened at origin")
+	# Clean-red guard: fail fast (no engine hang) if the Task 1 contract is absent.
+	if gen.get("world_size") == null or not gen.has_method("is_water"):
+		_fail("finite-world/water contract not implemented (world_size/is_water missing)")
 		return
+	# Finite world: the edge is seafloor (below water level), not a wall or void.
+	if gen.sample_height(gen.world_size * 0.75, gen.world_size * 0.75) >= gen.water_level:
+		_fail("world edge is not seafloor (finite world bound missing)")
+		return
+	# Apron stays flat AND dry, above water level.
+	if gen.apron_elevation <= gen.water_level:
+		_fail("apron_elevation must be above water_level")
+		return
+	if not is_equal_approx(gen.sample_height(0.0, 0.0), gen.apron_elevation):
+		_fail("runway apron not flattened to apron_elevation")
+		return
+	if gen.is_water(0.0, 0.0):
+		_fail("runway apron is underwater")
+		return
+	# Sub-water terrain exists somewhere in-bounds (ocean/lakes/coast).
+	var saw_water := false
+	for i in 1024:
+		var hx := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var hz := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		if gen.is_water(hx, hz):
+			saw_water = true
+			break
+	if not saw_water:
+		_fail("no water anywhere in-bounds (sub-water height mapping missing)")
+		return
+	# water_depth / is_water consistency + depth definition.
+	for i in 512:
+		var wx := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var wz := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var d = gen.water_depth(wx, wz)
+		if d < 0.0:
+			_fail("negative water depth")
+			return
+		if (d > 0.0) != gen.is_water(wx, wz):
+			_fail("water_depth/is_water disagree")
+			return
+		if d > 0.0 and not is_equal_approx(d, gen.water_level - gen.sample_height(wx, wz)):
+			_fail("water_depth != water_level - height")
+			return
+	# Seed determinism across two generator instances.
+	var gen2 = TerrainGeneratorScript.new()
+	root.add_child(gen2)
+	gen2._ready()
+	gen2.noise_seed = gen.noise_seed
+	gen2.world_size = gen.world_size
+	gen2.water_level = gen.water_level
+	gen2.apron_elevation = gen.apron_elevation
+	for i in 128:
+		var px := randf_range(-8000.0, 8000.0)
+		var pz := randf_range(-8000.0, 8000.0)
+		if not is_equal_approx(gen.sample_height(px, pz), gen2.sample_height(px, pz)):
+			gen2.free()
+			_fail("terrain is not seed-deterministic")
+			return
+	gen2.free()
 
 	var near: MeshInstance3D = gen.get_node_or_null("Chunk_0_0/Mesh")
 	if near == null or near.mesh == null or near.mesh.get_surface_count() == 0:
