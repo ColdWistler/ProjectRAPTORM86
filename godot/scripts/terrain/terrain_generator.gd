@@ -15,6 +15,8 @@ const NoiseScript := preload("res://scripts/terrain/noise.gd")
 const ChunkScript := preload("res://scripts/terrain/terrain_chunk.gd")
 const TerrainErosionScript := preload("res://scripts/terrain/erosion.gd")
 const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
+const TerrainTextureAtlasScript := preload("res://scripts/terrain/texture_atlas.gd")
+const SPLAT_SHADER_PATH := "res://shaders/terrain_splat.gdshader"
 
 # ---- World size -------------------------------------------------------
 @export_range(100.0, 2000.0, 10.0) var chunk_size := 500.0:
@@ -162,7 +164,7 @@ var physics_grid_callback: Callable
 var target: Node3D = null
 
 var _noise = null
-var _material: StandardMaterial3D = null
+var _material: Material = null
 var _chunks := {}
 var _queued := {}
 var _pending: Array = []
@@ -190,13 +192,29 @@ const PIPELINE_DEBOUNCE := 0.2
 
 func _ready() -> void:
 	if _material == null:
-		_material = StandardMaterial3D.new()
-		_material.vertex_color_use_as_albedo = true
-		_material.roughness = 1.0
+		_material = _make_splat_material()
 	if regions.is_empty():
 		regions = _default_regions()
 	if _noise == null:
 		_recreate_noise()
+
+## Build the terrain splat ShaderMaterial (Plan 2): the pixel-tile atlas bound
+## as nearest-filtered samplers. Falls back to the legacy vertex-colour material
+## if the shader can't load, so terrain is never invisible.
+func _make_splat_material() -> Material:
+	var shader: Shader = load(SPLAT_SHADER_PATH)
+	if shader == null:
+		var fallback := StandardMaterial3D.new()
+		fallback.vertex_color_use_as_albedo = true
+		fallback.roughness = 1.0
+		return fallback
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	var atlas: Dictionary = TerrainTextureAtlasScript.make_atlas(noise_seed)
+	for key: String in ["grass", "rock", "sand", "snow", "dirt", "seabed"]:
+		mat.set_shader_parameter("tex_" + key, atlas[key])
+	mat.set_shader_parameter("water_level", water_level)
+	return mat
 
 func _process(_delta: float) -> void:
 	if Engine.is_editor_hint():

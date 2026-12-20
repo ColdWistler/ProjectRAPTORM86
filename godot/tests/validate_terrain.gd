@@ -21,6 +21,20 @@ func _run() -> void:
 	drone.position = Vector3(0.0, 50.0, 0.0)
 	gen.set_target_node(drone)
 
+	# Task 2: the terrain uses the splat ShaderMaterial (not the vertex-colour
+	# StandardMaterial3D), with the six atlas tiles bound as ImageTextures.
+	if not (gen._material is ShaderMaterial):
+		_fail("terrain material is not a splat ShaderMaterial (Task 2)")
+		return
+	var splat_mat: ShaderMaterial = gen._material
+	if splat_mat.shader == null:
+		_fail("splat ShaderMaterial has no shader")
+		return
+	for uname: String in ["tex_grass", "tex_rock", "tex_sand", "tex_snow", "tex_dirt", "tex_seabed"]:
+		if not (splat_mat.get_shader_parameter(uname) is ImageTexture):
+			_fail("splat shader uniform %s is not an ImageTexture" % uname)
+			return
+
 	gen._update_world()
 	var guard := 0
 	while gen.pending_count() > 0 and guard < 5000:
