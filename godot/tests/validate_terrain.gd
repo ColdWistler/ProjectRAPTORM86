@@ -440,33 +440,10 @@ func _run() -> void:
 		return
 	# Continent coherence: 8-connected components of land cells; the largest
 	# must dominate (an archipelago of fragments fails this).
-	var seen2 := {}
+	var areas2 := _land_component_areas(gh2, wl2, res2)
 	var best := 0
-	for start in gh2.size():
-		if seen2.has(start) or gh2[start] < wl2:
-			continue
-		var stack := [start]
-		var area := 0
-		while not stack.is_empty():
-			var c: int = stack.pop_back()
-			if seen2.has(c) or gh2[c] < wl2:
-				continue
-			seen2[c] = true
-			area += 1
-			var cix := int(c % res2)
-			var ciz := int(c / float(res2))
-			for dz in range(-1, 2):
-				for dx in range(-1, 2):
-					if dx == 0 and dz == 0:
-						continue
-					var nx := cix + dx
-					var nz := ciz + dz
-					if nx < 0 or nz < 0 or nx >= res2 or nz >= res2:
-						continue
-					var nb := nz * res2 + nx
-					if not seen2.has(nb) and gh2[nb] >= wl2:
-						stack.append(nb)
-		best = maxi(best, area)
+	for a in areas2:
+		best = maxi(best, a)
 	var best_frac := 0.0
 	if land_cells > 0:
 		best_frac = float(best) / float(land_cells)
@@ -478,6 +455,53 @@ func _run() -> void:
 	if best_frac < 0.5:
 		_fail("continent incoherent: largest component is %.2f of land < 0.50 (scatter?)" % best_frac)
 		return
+
+	# --- World-contract probes (world-shape Task 3) ---
+	# Land fraction band.
+	var land_frac := float(land_cells) / float(gh2.size())
+	if land_frac < 0.20 or land_frac > 0.65:
+		_fail("land fraction %.3f outside [0.20, 0.65]" % land_frac)
+		return
+	# Ranges: peaks reach the upper half of height_multiplier.
+	var h_max := -1e9
+	for i in gh2.size():
+		h_max = maxf(h_max, gh2[i])
+	if h_max < wl2 + 0.5 * gen.height_multiplier:
+		_fail("ranges too low: max h=%.1f < %.1f" % [h_max, wl2 + 0.5 * gen.height_multiplier])
+		return
+	# Islands: >= 2 land components of 2-800 cells (interior-ocean islands).
+	var islands := 0
+	for a in areas2:
+		if a >= 2 and a <= 800:
+			islands += 1
+	if islands < 2:
+		_fail("islands: only %d components of 2-800 cells (expected >= 2)" % islands)
+		return
+	# Deep ocean: >= 2% of ocean cells.
+	var ocean_cells := gh2.size() - land_cells
+	if ocean_cells > 0 and float(deep_cells) / float(maxi(ocean_cells, 1)) < 0.02:
+		_fail("deep ocean: %.3f of ocean cells are deep (expected >= 0.02)" % (float(deep_cells) / float(maxi(ocean_cells, 1))))
+		return
+	# Determinism: two fresh generators, same explicit seed -> identical heights.
+	var gen_b = TerrainGeneratorScript.new()
+	root.add_child(gen_b)
+	gen_b._ready()
+	gen_b.noise_seed = 777
+	gen_b._build_pipeline()
+	var gen_c = TerrainGeneratorScript.new()
+	root.add_child(gen_c)
+	gen_c._ready()
+	gen_c.noise_seed = 777
+	gen_c._build_pipeline()
+	for i in 128:
+		var fx := float((i * 1997) % 30001) - 15000.0
+		var fz := float((i * 7919) % 30001) - 15000.0
+		if gen_b.sample_height(fx, fz) != gen_c.sample_height(fx, fz):
+			_fail("shape layers are not seed-deterministic at (%.0f, %.0f)" % [fx, fz])
+			return
+	gen_b.free()
+	gen_c.free()
+	print("CONTRACT ok: land=%.3f max_h=%.1f islands=%d deep_frac=%.3f" % [land_frac, h_max, islands, float(deep_cells) / float(maxi(ocean_cells, 1))])
 
 	gen.regenerate()
 	if gen.chunk_count() != 0:
@@ -508,3 +532,35 @@ func _mean_abs_slope(grid: PackedFloat32Array, res: int) -> float:
 			total += sqrt(dx * dx + dz * dz)
 			n += 1
 	return total / float(maxi(n, 1))
+
+## All 8-connected land-component areas on a height grid (world-shape Task 3;
+## shared by the continent-coherence and island probes).
+func _land_component_areas(gh: PackedFloat32Array, wl: float, res: int) -> Array:
+	var seen := {}
+	var areas := []
+	for start in gh.size():
+		if seen.has(start) or gh[start] < wl:
+			continue
+		var stack := [start]
+		var area := 0
+		while not stack.is_empty():
+			var c: int = stack.pop_back()
+			if seen.has(c) or gh[c] < wl:
+				continue
+			seen[c] = true
+			area += 1
+			var cix := int(c % res)
+			var ciz := int(c / float(res))
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dz == 0:
+						continue
+					var nx := cix + dx
+					var nz := ciz + dz
+					if nx < 0 or nz < 0 or nx >= res or nz >= res:
+						continue
+					var nb := nz * res + nx
+					if not seen.has(nb) and gh[nb] >= wl:
+						stack.append(nb)
+		areas.append(area)
+	return areas
