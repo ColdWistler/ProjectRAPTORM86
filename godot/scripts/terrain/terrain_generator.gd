@@ -18,11 +18,17 @@ const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 const TerrainTextureAtlasScript := preload("res://scripts/terrain/texture_atlas.gd")
 const WaterSurfaceScript := preload("res://scripts/terrain/water_surface.gd")
 const RiverRibbonsScript := preload("res://scripts/terrain/river_ribbons.gd")
+const WorldShapeScript := preload("res://scripts/terrain/world_shape.gd")
 const SPLAT_SHADER_PATH := "res://shaders/terrain_splat.gdshader"
 const RIVER_SHADER_PATH := "res://shaders/river_pixel.gdshader"
 ## River source-altitude knob (Plan 3 Task 4 tuning): sources need
 ## heights >= water_level + frac * height_multiplier.
 const RIVER_SOURCE_HEIGHT_FRAC := 0.30
+## Continentalness distribution matching (world-shape Task 2): a 2-octave FBM
+## concentrates around 0.5 (measured [0.30, 0.72] on the default world) — far
+## too narrow to drive the [0,1] gate. Expand around the midpoint so the
+## shelf/deep bands and the land fraction land in their design ranges.
+const CONT_GAIN := 2.5
 
 # ---- World size -------------------------------------------------------
 @export_range(100.0, 2000.0, 10.0) var chunk_size := 500.0:
@@ -58,7 +64,9 @@ const RIVER_SOURCE_HEIGHT_FRAC := 0.30
 @export_range(8000.0, 120000.0, 1000.0) var world_size := 40000.0:
 	set(v):
 		world_size = maxf(v, 8000.0)
-		_schedule_rebuild()
+		# The continentalness layer's scale is world-relative — rebuild the
+		# shape noise instances (which also schedules the grid rebuild).
+		_recreate_noise()
 ## Dry elevation (m) the runway/airport apron flattens toward — kept above
 ## water_level so the airfield never spawns underwater.
 @export var apron_elevation := 5.0:
@@ -78,11 +86,62 @@ const RIVER_SOURCE_HEIGHT_FRAC := 0.30
 	set(v):
 		seafloor_depth = maxf(v, 0.0)
 		_schedule_rebuild()
-## Shoreline threshold: noise at or below this (after the height exponent) is
-## submerged. Lower = more land, higher = more ocean. Tunable world-shape knob.
-@export_range(0.2, 0.8, 0.01) var shore_t := 0.45:
+# ---- World shape: Tectonic-style stack (design 2026-12-21) --------------
+## Continentalness gate: shifts the land/ocean threshold (higher = more land;
+## Tectonic "Ocean Offset" semantics — lower = more ocean).
+@export var ocean_offset := -0.10:
 	set(v):
-		shore_t = clampf(v, 0.2, 0.8)
+		ocean_offset = v
+		_schedule_rebuild()
+## Lower = larger continents and oceans between them (Tectonic "Continents
+## Scale" semantics).
+@export_range(0.1, 4.0, 0.05) var continents_scale := 1.0:
+	set(v):
+		continents_scale = maxf(v, 0.05)
+		_recreate_noise()
+## Coastal-shelf blend width in continentalness units.
+@export_range(0.05, 1.0, 0.01) var coastal_easing := 0.25:
+	set(v):
+		coastal_easing = clampf(v, 0.01, 2.0)
+		_schedule_rebuild()
+## Deep-ocean band: past this continentalness (beyond the shelf blend), the
+## seafloor grades from seafloor_depth toward deep_ocean_depth.
+@export_range(0.05, 0.45, 0.01) var deep_ocean_threshold := 0.20:
+	set(v):
+		deep_ocean_threshold = clampf(v, 0.01, 0.6)
+		_schedule_rebuild()
+@export_range(0.0, 1000.0, 10.0) var deep_ocean_depth := 400.0:
+	set(v):
+		deep_ocean_depth = maxf(v, 0.0)
+		_schedule_rebuild()
+## Island layer (ocean regions only). Lower scale = larger islands (Tectonic
+## "Islands" semantics); multiplier/offset shift their frequency.
+@export var islands_enabled := true:
+	set(v):
+		islands_enabled = v
+		_schedule_rebuild()
+@export_range(0.1, 4.0, 0.05) var islands_scale := 1.0:
+	set(v):
+		islands_scale = maxf(v, 0.05)
+		_recreate_noise()
+@export_range(0.0, 3.0, 0.05) var islands_multiplier := 1.0:
+	set(v):
+		islands_multiplier = clampf(v, 0.0, 5.0)
+		_schedule_rebuild()
+@export_range(0.0, 1.0, 0.01) var islands_offset := 0.55:
+	set(v):
+		islands_offset = clampf(v, -1.0, 2.0)
+		_schedule_rebuild()
+## Mountain ranges: ridged noise modulated by continentality. Lower scale =
+## thicker ranges (Tectonic "Erosion Scale" semantics); boost = metres added
+## at full continentality.
+@export_range(0.1, 4.0, 0.05) var range_scale := 1.0:
+	set(v):
+		range_scale = maxf(v, 0.05)
+		_recreate_noise()
+@export_range(0.0, 1000.0, 10.0) var range_boost := 250.0:
+	set(v):
+		range_boost = maxf(v, 0.0)
 		_schedule_rebuild()
 ## Resolution of the coarse global grid the erosion/hydrology pipeline runs on.
 ## Built once per seed/param change and cached; sample_height bilinearly samples
@@ -170,6 +229,14 @@ var physics_grid_callback: Callable
 var target: Node3D = null
 
 var _noise = null
+## Tectonic-style shape layers (world-shape plan): continentalness, islands,
+## ranges — seeded from noise_seed + fixed offsets; built in _recreate_noise.
+var _cont_noise = null
+var _island_noise = null
+var _range_noise = null
+## Cached knobs Dictionary for WorldShape.compose_raw (rebuilt at pipeline
+## build and noise recreation; layer values ride as arguments, not ctx).
+var _shape_ctx := {}
 var _material: Material = null
 var _chunks := {}
 var _queued := {}
@@ -290,33 +357,25 @@ func sample_height(x: float, z: float) -> float:
 	var flat := _flatten_amount(x, z)
 	return lerpf(y, apron_elevation, flat)
 
-## Altitude before the runway apron is carved out. Finite world: seafloor beyond
-## ±world_size/2; noise remapped so basins/coastlines fall below water_level and
-## peaks reach height_multiplier; eased into the ocean over a coastal band near
-## the bound so the sea connects smoothly to the edge (no cliff at the boundary).
+## Altitude before the runway apron is carved out — composed by WorldShape
+## (Tectonic-style stack: continentalness gate, depth-graded ocean, detail
+## land, continent-modulated ranges, ocean-only islands). The finite-world
+## boundary invariant lives in the composition: beyond the bound the edge
+## falloff returns seafloor, so the sea still connects smoothly to the edge.
 func sample_height_raw(x: float, z: float) -> float:
-	var half := world_size * 0.5
-	var seafloor := water_level - seafloor_depth
-	# Beyond the world bound (or with no noise yet): seafloor.
-	if absf(x) > half or absf(z) > half or _noise == null:
-		return seafloor
-	var t: float = _noise.get_height(x, z)
-	if absf(height_exponent - 1.0) > 0.001:
-		t = pow(t, height_exponent)
-	t = clampf(t, 0.0, 1.0)
-	# Shore remap (monotonic in t): low noise -> seafloor, high noise -> peaks.
-	# shore_t (export) aligns with the water colour bands so vertex colours roughly match.
-	var h := water_level
-	if t <= shore_t:
-		h = lerpf(seafloor, water_level, t / shore_t)
-	else:
-		h = water_level + height_multiplier * ((t - shore_t) / (1.0 - shore_t))
-	# Coastal falloff: ease toward seafloor over a band approaching the bound.
-	var d_edge := half - maxf(absf(x), absf(z))
-	var edge_band := world_size * 0.08
-	if d_edge < edge_band:
-		h = lerpf(seafloor, h, clampf(d_edge / edge_band, 0.0, 1.0))
-	return h
+	if _noise == null or _cont_noise == null or _island_noise == null or _range_noise == null:
+		return water_level - seafloor_depth
+	if _shape_ctx.is_empty():
+		_update_shape_ctx()
+	return WorldShapeScript.compose_raw(x, z, _shape_ctx,
+			_noise.get_height(x, z), _cont_gain(_cont_noise.get_height(x, z)),
+			_island_noise.get_height(x, z), _range_noise.get_height(x, z))
+
+## Distribution matching for the continentalness layer (see CONT_GAIN): the
+## composition's gate/bands assume ~[0,1]-spanning values; the raw 2-octave
+## FBM does not provide them.
+func _cont_gain(raw: float) -> float:
+	return clampf(0.5 + (raw - 0.5) * CONT_GAIN, 0.0, 1.0)
 
 ## True when there is standing water (ocean, lake, or river) at (x, z).
 func is_water(x: float, z: float) -> bool:
@@ -355,6 +414,7 @@ func water_depth(x: float, z: float) -> float:
 func _build_pipeline() -> void:
 	if _noise == null:
 		return  # nothing to sample yet; _ready/_recreate_noise will follow
+	_update_shape_ctx()  # knobs current for this grid build (composition reads them)
 	var res := pipeline_grid_res
 	var spacing := world_size / float(res - 1)
 	_pipeline_base.resize(res * res)
@@ -454,7 +514,37 @@ func _recreate_noise() -> void:
 	_noise.ridge_weight = ridge_weight
 	_noise.warp_scale = warp_scale
 	_noise.warp_strength = warp_strength
+	# Tectonic-style shape layers (world-shape plan): fixed seed offsets keep
+	# the layers independent but deterministic. Continentalness is smooth (2
+	# octaves, no ridge/warp); islands are mid-frequency; ranges are heavily
+	# ridged. Scale knobs divide the feature size (lower knob = larger
+	# features, Tectonic semantics).
+	_cont_noise = NoiseScript.new(noise_seed + 101, world_size * 0.75 / maxf(continents_scale, 0.05), 2, 0.5, 2.0)
+	_island_noise = NoiseScript.new(noise_seed + 202, 2000.0 / maxf(islands_scale, 0.05), 3, 0.5, 2.0)
+	_range_noise = NoiseScript.new(noise_seed + 303, 6000.0 / maxf(range_scale, 0.05), 4, 0.5, 2.0)
+	_range_noise.ridge_weight = 1.0
+	_update_shape_ctx()
 	_schedule_rebuild()
+
+## Rebuild the cached WorldShape knobs Dictionary. Called at pipeline build
+## and noise recreation, so every composition sees current knobs; layer
+## noise values ride compose_raw's arguments, not the ctx.
+func _update_shape_ctx() -> void:
+	_shape_ctx = {
+		"world_size": world_size,
+		"water_level": water_level,
+		"height_multiplier": height_multiplier,
+		"seafloor_depth": seafloor_depth,
+		"height_exponent": height_exponent,
+		"deep_ocean_depth": deep_ocean_depth,
+		"deep_ocean_threshold": deep_ocean_threshold,
+		"ocean_offset": ocean_offset,
+		"coastal_easing": coastal_easing,
+		"range_boost": range_boost,
+		"islands_enabled": islands_enabled,
+		"islands_offset": islands_offset,
+		"islands_multiplier": islands_multiplier,
+	}
 
 func _schedule_rebuild() -> void:
 	_rebuild_pending = true

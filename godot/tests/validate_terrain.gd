@@ -51,10 +51,18 @@ func _run() -> void:
 
 	gen._update_world()
 	var guard := 0
+	var ring_t0 := Time.get_ticks_msec()
 	while gen.pending_count() > 0 and guard < 5000:
 		gen._drain_pending()
 		gen._update_world()
 		guard += 1
+	# Streaming canary (world-shape Task 2): the extra shape-noise layers must
+	# not stall the chunk ring build.
+	var ring_ms := Time.get_ticks_msec() - ring_t0
+	print("RING_MS=", ring_ms)
+	if ring_ms >= 5000:
+		_fail("chunk-ring build took %d ms (streaming canary >= 5000)" % ring_ms)
+		return
 	var want: int = (gen.view_chunks * 2 + 1) * (gen.view_chunks * 2 + 1)
 	print("WORLD chunks=", gen.chunk_count(), " pending=", gen.pending_count(), " want=", want)
 	if gen.chunk_count() != want:
@@ -410,6 +418,65 @@ func _run() -> void:
 	var ridx2 = ribbons2.mesh.surface_get_arrays(0)[Mesh.ARRAY_INDEX]
 	if ridx2 == null or ridx2.size() < 3:
 		_fail("RiverRibbons mesh empty after regenerate")
+		return
+
+	# --- Tectonic-style shape probes (world-shape Task 2) ---
+	if gen.get("_cont_noise") == null:
+		_fail("shape-noise instances missing (Task 2)")
+		return
+	var gh2: PackedFloat32Array = gen._pipeline_heights
+	var wl2: float = gen.water_level
+	var res2: int = gen.pipeline_grid_res
+	var deep_lim: float = wl2 - gen.deep_ocean_depth + 1.0
+	var deep_cells := 0
+	var land_cells := 0
+	for i in gh2.size():
+		if gh2[i] <= deep_lim:
+			deep_cells += 1
+		if gh2[i] >= wl2:
+			land_cells += 1
+	if deep_cells < 64:
+		_fail("no deep ocean: %d cells <= %.1f (expected >= 64)" % [deep_cells, deep_lim])
+		return
+	# Continent coherence: 8-connected components of land cells; the largest
+	# must dominate (an archipelago of fragments fails this).
+	var seen2 := {}
+	var best := 0
+	for start in gh2.size():
+		if seen2.has(start) or gh2[start] < wl2:
+			continue
+		var stack := [start]
+		var area := 0
+		while not stack.is_empty():
+			var c: int = stack.pop_back()
+			if seen2.has(c) or gh2[c] < wl2:
+				continue
+			seen2[c] = true
+			area += 1
+			var cix := int(c % res2)
+			var ciz := int(c / float(res2))
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dz == 0:
+						continue
+					var nx := cix + dx
+					var nz := ciz + dz
+					if nx < 0 or nz < 0 or nx >= res2 or nz >= res2:
+						continue
+					var nb := nz * res2 + nx
+					if not seen2.has(nb) and gh2[nb] >= wl2:
+						stack.append(nb)
+		best = maxi(best, area)
+	var best_frac := 0.0
+	if land_cells > 0:
+		best_frac = float(best) / float(land_cells)
+	print("SHAPE ok: deep_cells=", deep_cells, " land_cells=", land_cells,
+		" largest_component=", best, " frac=%.2f" % best_frac)
+	if best < 2000:
+		_fail("continent incoherent: largest land component %d < 2000 (scatter?)" % best)
+		return
+	if best_frac < 0.5:
+		_fail("continent incoherent: largest component is %.2f of land < 0.50 (scatter?)" % best_frac)
 		return
 
 	gen.regenerate()
