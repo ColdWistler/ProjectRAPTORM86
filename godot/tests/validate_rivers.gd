@@ -7,7 +7,10 @@ extends SceneTree
 ##   - valid terminations (border / standing water / confluence / blocked)
 ##   - >= 1 reach reaches standing water or the border (the plan's point)
 ##   - determinism: same grids => identical reaches
-##   - width_for contract + mesh builder on the new signature + retirement pin
+##   - width_for contract + retirement pin
+##   - mesh: Chaikin x2 structure (16n-16 verts per n-cell reach), every
+##     vertex rides bilinear(filled)+LIFT at its own xz, width monotone
+##     downstream, meander deviation bounded (Task-4 ruling #5)
 
 const TerrainGeneratorScript := preload("res://scripts/terrain/terrain_generator.gd")
 const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
@@ -135,7 +138,7 @@ func _run() -> void:
 			_fail("width_for out of bounds: %f" % w)
 			return
 
-	# --- Section 4: mesh (new signature) ---
+	# --- Section 4: mesh (smoothing + meander contract, Task-4 ruling #5) ---
 	if not ribbons_script.has_method("build_ribbon_mesh"):
 		_fail("build_ribbon_mesh missing")
 		return
@@ -155,24 +158,81 @@ func _run() -> void:
 	if uvs.size() != verts.size():
 		_fail("UV array missing")
 		return
-	# y == filled[cell] + LIFT at the first reach's first quad endpoints.
-	var first_reach: PackedInt32Array = reaches[0]
-	while first_reach.size() < 2:
-		reaches.remove_at(0)
-		if reaches.is_empty():
-			_fail("no reach with >= 2 cells for the mesh y-check")
-			return
-		first_reach = reaches[0]
-	var y_expect0: float = filled[first_reach[0]] + 0.3
-	var y_expect1: float = filled[first_reach[1]] + 0.3
-	if absf(verts[0].y - y_expect0) > 1e-3 or absf(verts[2].y - y_expect1) > 1e-3:
-		_fail("ribbon y != filled+LIFT (got %.3f/%.3f want %.3f/%.3f)" % [verts[0].y, verts[2].y, y_expect0, y_expect1])
+	# Structure: an n-cell reach (n >= MIN_REACH) -> Chaikin x2 (endpoints kept,
+	# 2 points per segment: n -> 2n -> 4n points) -> 4n-1 quads -> 16n-4 verts,
+	# blocks contiguous in reach order.
+	var expect_verts := 0
+	for p in reaches:
+		var n: int = p.size()
+		if n >= 3:
+			expect_verts += 16 * n - 4
+	if verts.size() != expect_verts:
+		_fail("vertex count %d != expected %d (Chaikin x2 structure)" % [verts.size(), expect_verts])
 		return
-	# u strictly increases along every quad.
+	# Every vertex rides the filled surface at its OWN xz: y == bilinear(filled)
+	# + LIFT (independent re-implementation below — the meander may leave the
+	# cell chain, so chain-interpolated y is not the contract).
+	for v in verts:
+		var fy := _bilinear_filled(filled, v.x, v.z, gres, gws) + 0.3
+		if absf(v.y - fy) > 2e-3:
+			_fail("ribbon vertex off the fill surface: %s (y=%.3f want %.3f)" % [str(v), v.y, fy])
+			return
+	# u strictly increases along every quad; |v| bounded by MAX_WIDTH/2.
 	for b in verts.size() / 4:
 		if uvs[4 * b + 2].x <= uvs[4 * b].x:
 			_fail("quad %d: u does not increase along the path" % b)
 			return
+		for k in 4:
+			if absf(uvs[4 * b + k].y) > 7.0 + 1e-4:
+				_fail("quad %d: |v| exceeds MAX_WIDTH/2" % b)
+				return
+	# Width non-decreasing downstream within each reach block (accumulation is
+	# monotone along D8 chains; Chaikin lerps preserve it). Each reach block is
+	# 4n-1 quads; quad r's 4 verts/UVs sit at vi + 4r .. vi + 4r + 3.
+	var vi := 0
+	for p in reaches:
+		var n: int = p.size()
+		if n < 3:
+			continue
+		var prev_max_w := -1.0
+		for r in 4 * n - 1:
+			var max_w := 0.0
+			for k in 4:
+				max_w = maxf(max_w, absf(uvs[vi + 4 * r + k].y))
+			if prev_max_w >= 0.0 and max_w < prev_max_w - 1e-4:
+				_fail("ribbon narrows downstream at reach ring %d" % r)
+				return
+			prev_max_w = max_w
+		vi += (4 * n - 1) * 4
+	# Meander active + bounded on the longest reach: its vertices deviate from
+	# the ORIGINAL cell-centre polyline by > 2 m (the wiggle exists — not a
+	# no-op) and by <= half a cell + the amplitude cap + 1 m (Chaikin hull +
+	# meander). Ends taper to zero, so termini stay pinned to the chain.
+	var mesh_longest: PackedInt32Array = PackedInt32Array()
+	var mesh_block := 0
+	vi = 0
+	for p in reaches:
+		var n: int = p.size()
+		if n >= 3:
+			if n > mesh_longest.size():
+				mesh_longest = p
+				mesh_block = vi
+			vi += 16 * n - 4
+	var chain: Array = []
+	for c in mesh_longest:
+		chain.append(ribbons_script.cell_center(int(c % gres), int(c / float(gres)), gres, gws))
+	var cell := gws / float(gres - 1)
+	var max_dev := 0.0
+	for k in 16 * mesh_longest.size() - 4:
+		var v: Vector3 = verts[mesh_block + k]
+		var pv := Vector2(v.x, v.z)
+		var d := INF
+		for s in range(chain.size() - 1):
+			d = minf(d, _dist_to_segment(pv, chain[s], chain[s + 1]))
+		max_dev = maxf(max_dev, d)
+	if max_dev <= 2.0 or max_dev > 0.5 * cell + 16.5:
+		_fail("longest-reach meander deviation %f m out of (2.0, %.1f]" % [max_dev, 0.5 * cell + 16.5])
+		return
 	# Ring box (lateral-margin ruling): no vertex inside.
 	for v in verts:
 		if absf(v.x) < 1793.0 and absf(v.z) < 593.0:
@@ -184,8 +244,9 @@ func _run() -> void:
 	if arrays2[Mesh.ARRAY_VERTEX] != verts or arrays2[Mesh.ARRAY_INDEX] != idxs:
 		_fail("mesh build is not deterministic")
 		return
-	# MIN_REACH filter: 1- and 2-cell paths produce nothing; the 4-cell path
-	# produces 3 quads = 12 verts.
+	# MIN_REACH filter + structure on a literal: 1- and 2-cell paths produce
+	# nothing; the 4-cell path -> Chaikin x2 -> 16 points -> 15 quads -> 60
+	# verts, and the flat fill pins every vertex y at 100.0 + LIFT.
 	var tiny_filled := PackedFloat32Array()
 	tiny_filled.resize(16)
 	var tiny_accum := PackedFloat64Array()
@@ -200,13 +261,17 @@ func _run() -> void:
 	]
 	var tiny_mesh = ribbons_script.build_ribbon_mesh(tiny_paths, tiny_filled, tiny_accum, 4.0, 4, 1600.0)
 	var tiny_verts: PackedVector3Array = tiny_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
-	if tiny_verts.size() != 12:
-		_fail("MIN_REACH filter wrong: verts=%d (expected 12)" % tiny_verts.size())
+	if tiny_verts.size() != 60:
+		_fail("MIN_REACH/smoothing structure wrong: verts=%d (expected 60 = 16*4-4)" % tiny_verts.size())
 		return
+	for v in tiny_verts:
+		if absf(v.y - 100.3) > 2e-3:
+			_fail("tiny ribbon y wrong: %.3f (want 100.3)" % v.y)
+			return
 	if mesh_ms >= 5000:
 		_fail("trace+mesh took %d ms (canary >= 5000)" % mesh_ms)
 		return
-	print("MESH ok: verts=", verts.size(), " idx=", idxs.size(), " mesh_ms=", mesh_ms)
+	print("MESH ok: verts=", verts.size(), " idx=", idxs.size(), " mesh_ms=", mesh_ms, " meander_dev=", max_dev)
 
 	# --- Section 5: retirement pin (the walker is GONE) ---
 	if ribbons_script.has_method("generate_rivers"):
@@ -296,6 +361,37 @@ func _confluence_count(reaches: Array, outlet: PackedInt32Array) -> int:
 		if o >= 0 and claim_reach.has(o) and claim_reach[o] != ri:
 			count += 1
 	return count
+
+## Independent bilinear sample of the filled grid (test-side re-implementation
+## — deliberately NOT the script's helper, so the y-contract check is not
+## circular).
+func _bilinear_filled(filled: PackedFloat32Array, x: float, z: float, res: int, ws: float) -> float:
+	var gx := clampf((x / ws + 0.5) * float(res - 1), 0.0, float(res - 1))
+	var gz := clampf((z / ws + 0.5) * float(res - 1), 0.0, float(res - 1))
+	var ix := int(floor(gx))
+	var iz := int(floor(gz))
+	var fx := gx - float(ix)
+	var fz := gz - float(iz)
+	if ix >= res - 1:
+		ix = res - 2
+		fx = 1.0
+	if iz >= res - 1:
+		iz = res - 2
+		fz = 1.0
+	var h00: float = filled[iz * res + ix]
+	var h10: float = filled[iz * res + ix + 1]
+	var h01: float = filled[(iz + 1) * res + ix]
+	var h11: float = filled[(iz + 1) * res + ix + 1]
+	return lerpf(lerpf(h00, h10, fx), lerpf(h01, h11, fx), fz)
+
+## Point-to-segment distance in 2D (meander-deviation bound).
+func _dist_to_segment(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var l2 := ab.length_squared()
+	if l2 <= 0.0:
+		return p.distance_to(a)
+	var t := clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
 
 func _fail(message: String) -> void:
 	print("FAIL: ", message)

@@ -6,11 +6,17 @@ extends RefCounted
 ##
 ## History: Plan 3 shipped a synthetic meander walker — the archipelago
 ## terrain couldn't concentrate flow, so real drainage was untraceable. The
-## filling plan retired it: Planchon-Darboux fill + the ancestral-channel
-## trace surface make genuine drainage networks traceable. Rivers now follow
-## the D8 outlets from head cells (river cells with zero river inflow),
-## claim-on-first-touch. Causeway damming: `is_blocked` excludes apron-ring
-## cells from the river mask; reaches end at the ring.
+## filling plan retired it: Planchon-Darboux fill + spill-ramp routing make
+## genuine drainage networks traceable. Rivers now follow the D8 outlets from
+## head cells (river cells with zero river inflow), claim-on-first-touch.
+## Causeway damming: `is_blocked` excludes apron-ring cells from the river
+## mask; reaches end at the ring.
+##
+## The raw cell chains read as straight strips (D8 grid staircase + the
+## spill-ramp's straight basin chords; Task-4 visual ruling #5), so the mesh
+## builder smooths them (Chaikin corner-cutting) and adds a deterministic
+## meander before striping. The CELL CHAINS are never modified — they stay
+## the Plan-5 carving contract.
 
 ## Shortest renderable reach in cells (speckle filter — applied by the mesh
 ## builder, NOT by the tracer: the coverage invariant requires every reach to
@@ -21,6 +27,18 @@ const LIFT := 0.3
 ## Ribbon width bounds in metres (width_for tuning knobs).
 const MIN_WIDTH := 2.0
 const MAX_WIDTH := 14.0
+## Meander + smoothing constants (Task-4 visual ruling #5). The mesh builder
+## Chaikin-smooths each chain (kills the D8 grid staircase) then displaces
+## points laterally by a tapered multi-sine (natural sinuosity). Amplitude
+## scales with local width (brooks and trunks both wiggle); the ends taper to
+## zero so head cells and ring-adjacent termini stay pinned to the chain.
+const SMOOTH_PASSES := 2
+## Sinuosity wavelength in metres (~3.8 grid cells at the default 256/40 km).
+const MEANDER_WAVELEN := 600.0
+## Amplitude = MEANDER_AMP_FRAC × local width, clamped to [MIN, MAX] metres.
+const MEANDER_AMP_FRAC := 1.1
+const MEANDER_AMP_MIN := 5.0
+const MEANDER_AMP_MAX := 28.0
 
 ## Trace all river reaches. Returns an Array of PackedInt32Array (cell-index
 ## chains), ordered by head-cell index. No length filtering.
@@ -77,13 +95,99 @@ static func cell_center(ix: int, iz: int, res: int, world_size: float) -> Vector
 		(float(ix) / float(res - 1) - 0.5) * world_size,
 		(float(iz) / float(res - 1) - 0.5) * world_size)
 
+## Bilinear sample of the filled surface at world XZ (clamped to the grid).
+## The meander may wander off the cell chain, so ribbon vertices re-sample
+## their own position instead of riding the chain's interpolated level.
+static func sample_filled(filled: PackedFloat32Array, x: float, z: float, res: int, world_size: float) -> float:
+	var gx := clampf((x / world_size + 0.5) * float(res - 1), 0.0, float(res - 1))
+	var gz := clampf((z / world_size + 0.5) * float(res - 1), 0.0, float(res - 1))
+	var ix := int(floor(gx))
+	var iz := int(floor(gz))
+	var fx := gx - float(ix)
+	var fz := gz - float(iz)
+	if ix >= res - 1:
+		ix = res - 2
+		fx = 1.0
+	if iz >= res - 1:
+		iz = res - 2
+		fz = 1.0
+	var h00: float = filled[iz * res + ix]
+	var h10: float = filled[iz * res + ix + 1]
+	var h01: float = filled[(iz + 1) * res + ix]
+	var h11: float = filled[(iz + 1) * res + ix + 1]
+	return lerpf(lerpf(h00, h10, fx), lerpf(h01, h11, fx), fz)
+
+## Chaikin corner-cutting on an open polyline, endpoints preserved (2 points
+## per segment). Points carry their width in .z (x/z are world coordinates);
+## n points -> 2n.
+static func _chaikin(pts: Array) -> Array:
+	var out := []
+	out.append(pts[0])
+	for i in range(pts.size() - 1):
+		var a: Vector3 = pts[i]
+		var b: Vector3 = pts[i + 1]
+		out.append(a.lerp(b, 0.25))
+		out.append(a.lerp(b, 0.75))
+	out.append(pts[pts.size() - 1])
+	return out
+
+## Deterministic meander: lateral multi-sine offset along the polyline's
+## arc length, tapered by sin(pi * s/L) so both ends stay pinned. The phase
+## decorrelates per reach (golden angle on the reach index — no RNG); the
+## second, shorter sine at 30% amplitude breaks the pure-sine metronome look.
+static func _meander(pts: Array, reach_index: int) -> Array:
+	var m := pts.size()
+	if m < 3:
+		return pts # nothing to wiggle (unreachable: MIN_REACH => >= 9 points)
+	var arc := PackedFloat64Array()
+	arc.resize(m)
+	for i in range(1, m):
+		var p0: Vector3 = pts[i]
+		var p1: Vector3 = pts[i - 1]
+		arc[i] = arc[i - 1] + Vector2(p0.x, p0.y).distance_to(Vector2(p1.x, p1.y))
+	var total := arc[m - 1]
+	if total <= 0.0:
+		return pts
+	var phase0 := float(reach_index) * 2.399963 # golden angle: decorrelated reaches
+	var out := []
+	for i in m:
+		var p: Vector3 = pts[i]
+		# Tangent: central difference, one-sided at the ends.
+		var a: Vector3
+		var b: Vector3
+		if i == 0:
+			a = p
+			b = pts[1]
+		elif i == m - 1:
+			a = pts[m - 2]
+			b = p
+		else:
+			a = pts[i - 1]
+			b = pts[i + 1]
+		var t := Vector2(b.x - a.x, b.y - a.y)
+		var tl := t.length()
+		if tl <= 0.0:
+			out.append(p)
+			continue
+		t /= tl
+		var nrm := Vector2(-t.y, t.x)
+		var s := arc[i]
+		var env := sin(PI * s / total)
+		var amp := clampf(MEANDER_AMP_FRAC * p.z, MEANDER_AMP_MIN, MEANDER_AMP_MAX)
+		var off := env * amp * (0.7 * sin(TAU * s / MEANDER_WAVELEN + phase0)
+			+ 0.3 * sin(TAU * s / (0.41 * MEANDER_WAVELEN) + 3.1 * phase0))
+		out.append(Vector3(p.x + nrm.x * off, p.y + nrm.y * off, p.z))
+	return out
+
 ## Build the merged ribbon strip mesh. One PRIMITIVE_TRIANGLES surface, quads
 ## in reach order; skips reaches shorter than MIN_REACH (speckle filtering —
-## trace_rivers returns all reaches). Per segment: a quad from one cell centre
-## to the next, edges offset ±width/2 along the XZ perpendicular,
-## y = filled[cell] + LIFT per endpoint (the ribbon rides the water surface
-## across filled basins), width = width_for(accum[cell], threshold) per
-## endpoint. UVs: u = cumulative arc length (metres) along the reach,
+## trace_rivers returns all reaches). Per reach: cell centres -> Chaikin
+## smoothing (x2, kills the D8 grid staircase) -> deterministic meander ->
+## quads along the smoothed polyline, edges offset ±width/2 along the local
+## perpendicular, y = sample_filled(vertex XZ) + LIFT per vertex (the ribbon
+## rides the fill surface wherever the meander wanders), width carried per
+## vertex (log-scaled accumulation, lerped through smoothing). UVs:
+## u = cumulative arc length (metres) along the meandered path,
 ## v = signed metres across (-w/2 .. +w/2). Deterministic: identical inputs
 ## give byte-identical arrays.
 static func build_ribbon_mesh(paths: Array, filled: PackedFloat32Array, accum: PackedFloat64Array, threshold: float, res: int, world_size: float) -> ArrayMesh:
@@ -92,31 +196,49 @@ static func build_ribbon_mesh(paths: Array, filled: PackedFloat32Array, accum: P
 	var uvs := PackedVector2Array()
 	var idxs := PackedInt32Array()
 	var up := Vector3.UP
-	for p in paths:
-		var path: PackedInt32Array = p
-		var path_len := path.size()
-		if path_len < MIN_REACH:
+	for ri in paths.size():
+		var path: PackedInt32Array = paths[ri]
+		var n := path.size()
+		if n < MIN_REACH:
 			continue # speckle
+		# 1. Cell chain -> world polyline; points are Vector3(world_x, world_z, width).
+		var pts: Array = []
+		for c in path:
+			var cc: Vector2 = cell_center(int(c % res), int(c / float(res)), res, world_size)
+			pts.append(Vector3(cc.x, cc.y, width_for(accum[c], threshold)))
+		# 2. Chaikin smoothing + 3. deterministic meander.
+		for _pass in SMOOTH_PASSES:
+			pts = _chaikin(pts)
+		pts = _meander(pts, ri)
+		# 4. Strip the smoothed, meandered polyline.
+		var m := pts.size()
 		var arc := 0.0
-		for i in range(path_len - 1):
-			var c0: Vector2 = cell_center(int(path[i] % res), int(path[i] / float(res)), res, world_size)
-			var c1: Vector2 = cell_center(int(path[i + 1] % res), int(path[i + 1] / float(res)), res, world_size)
+		for i in range(m - 1):
+			var p0: Vector3 = pts[i]
+			var p1: Vector3 = pts[i + 1]
+			var c0 := Vector2(p0.x, p0.y)
+			var c1 := Vector2(p1.x, p1.y)
 			var dir := c1 - c0
 			var seg_len := dir.length()
 			if seg_len <= 0.0:
-				continue # degenerate segment (distinct cells => unreachable)
+				continue # degenerate segment (unreachable: distinct cells, sub-cell meander)
 			dir /= seg_len
 			var perp := Vector2(-dir.y, dir.x)
-			var w0 := width_for(accum[path[i]], threshold)
-			var w1 := width_for(accum[path[i + 1]], threshold)
-			var y0: float = filled[path[i]] + LIFT
-			var y1: float = filled[path[i + 1]] + LIFT
-			var base := verts.size()
+			var w0 := p0.z
+			var w1 := p1.z
 			# Winding: CCW seen from +Y for the [near-, near+, far+, far-] layout.
-			verts.append(Vector3(c0.x - perp.x * w0 * 0.5, y0, c0.y - perp.y * w0 * 0.5))
-			verts.append(Vector3(c0.x + perp.x * w0 * 0.5, y0, c0.y + perp.y * w0 * 0.5))
-			verts.append(Vector3(c1.x + perp.x * w1 * 0.5, y1, c1.y + perp.y * w1 * 0.5))
-			verts.append(Vector3(c1.x - perp.x * w1 * 0.5, y1, c1.y - perp.y * w1 * 0.5))
+			# Each vertex rides the fill surface AT ITS OWN xz (the ribbon edges
+			# sit up to MAX_WIDTH/2 off the centreline — on slopes, centreline
+			# sampling would float or sink the edges).
+			var vn := Vector2(c0.x - perp.x * w0 * 0.5, c0.y - perp.y * w0 * 0.5)
+			var vp := Vector2(c0.x + perp.x * w0 * 0.5, c0.y + perp.y * w0 * 0.5)
+			var fq := Vector2(c1.x + perp.x * w1 * 0.5, c1.y + perp.y * w1 * 0.5)
+			var ft := Vector2(c1.x - perp.x * w1 * 0.5, c1.y - perp.y * w1 * 0.5)
+			var base := verts.size()
+			verts.append(Vector3(vn.x, sample_filled(filled, vn.x, vn.y, res, world_size) + LIFT, vn.y))
+			verts.append(Vector3(vp.x, sample_filled(filled, vp.x, vp.y, res, world_size) + LIFT, vp.y))
+			verts.append(Vector3(fq.x, sample_filled(filled, fq.x, fq.y, res, world_size) + LIFT, fq.y))
+			verts.append(Vector3(ft.x, sample_filled(filled, ft.x, ft.y, res, world_size) + LIFT, ft.y))
 			norms.append(up)
 			norms.append(up)
 			norms.append(up)
