@@ -110,16 +110,25 @@ linked, or ported; the MIT-clean constraint is untouched).
   cells, not just ocean cells — enclosed basins must fill to their spill
   levels too), binary heap over parallel packed arrays, each cell finalized
   once, O(n log n). Output `filled[i] ≥ heights[i]`.
-- **ε-perturbed filled surface for routing.** Filled basins are flat plateaus
-  at spill level; plain steepest descent stalls on them. Add a deterministic
-  micro-slope: `trace_surface[i] = filled[i] + ε·jitter(i)` with ε ≈ 1e-3 m
-  (far below real cell gradients, above float32 resolution at terrain
-  heights) and `jitter` from the seeded RNG or an index hash. Plain D8 then
-  works everywhere: no plateau special-casing, no cycle risk, deterministic.
-  Valid steps keep the water floor: `trace_surface[n] < trace_surface[cur]
-  and trace_surface[n] >= water_level` (rivers terminate at shore/border/sink-
-  free… after full PD there are no interior sinks; termination = shore/border/
-  blocked/apron).
+- **ε-perturbed filled surface for routing (AMENDED during Task-1 execution —
+  ledgered ruling).** Filled basins are flat plateaus at spill level; plain
+  steepest descent stalls on them. The original pure-jitter design
+  (`filled + ε·jitter(i)`) was found flawed before implementation: on a k-cell
+  plateau each interior cell is a spurious trace local min with probability
+  ~2⁻⁸ (all 8 neighbour jitters higher) — a 400-cell basin floor sprouts ~1–2
+  phantom sinks and trunk rivers die mid-basin. Amended routing surface:
+  `trace[i] = filled[i] + HEIGHT_WEIGHT·heights[i] + EPS·eps_jitter(i)` with
+  EPS = 1e-3 m and HEIGHT_WEIGHT = 1e-4, jitter from a deterministic index
+  hash. On plateaus (Δfilled = 0) the ancestral-height term orders routing
+  along the original eroded channels — ancestral valleys run through basins to
+  their spill, so rivers cross them; jitter breaks exact-height ties; on real
+  slopes Δfilled ≫ both terms, so terrain routing is unchanged. Acyclicity is
+  untouched (following strict descent in any field cannot cycle). Remaining
+  local minima are ancestral pond floors (original depressions): sparse, and
+  standing water (`filled > heights`) — valid lake terminations per the spec's
+  "toward lakes/ocean". Valid steps keep the water floor:
+  `trace[n] < trace[cur] and trace[n] >= water_level` (termination = shore /
+  border / ancestral pond / blocked-apron).
 - **Hydrology runs on the trace surface**: D8 outlets + accumulation on
   `trace_surface`; river cells = `filled[i] >= water_level and
   accumulation[i] > river_threshold(i2)`; the river depth formula is unchanged
