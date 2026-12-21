@@ -614,7 +614,7 @@ func _run() -> void:
 		return
 	_pass()
 
-func _on_grid(_north0: float, _east0: float, _spacing: float, _nx: int, _nz: int, heights: PackedFloat64Array) -> void:
+func _on_grid(_north0: float, _east0: float, _spacing: float, _nx: int, _nz: int, heights: PackedFloat64Array, _depths: PackedFloat64Array) -> void:
 	_grid_calls += 1
 	_grid_len = heights.size()
 

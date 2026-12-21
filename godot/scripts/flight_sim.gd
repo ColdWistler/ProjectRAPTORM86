@@ -74,6 +74,13 @@ const _TerrainSettingKeys := [
 ## effect and orographic wind follow the generated mountains.
 @export var procedural_terrain := true
 
+## Physical water: the integrator floors the aircraft on the water surface
+## (ocean/lakes/rivers) — the physical half of crash-on-contact (physical-water
+## plan). Feature-flagged per the spec so it can be disabled if it ever
+## destabilizes the integrator. The water grid rides the procedural world's
+## physics push; the imported-GLB path has no water.
+@export var water_collision_enabled := true
+
 ## Trim (altitude m, airspeed m/s) each mode re-trims to on load/reset. ENGINE
 ## MODE is the fast long-range jet: it starts at high-altitude fast cruise so
 ## it behaves like a real turbine aircraft rather than a drone.
@@ -295,8 +302,8 @@ func _regenerate_procedural_terrain() -> void:
 		_save_terrain_settings()
 		print("procedural terrain: regenerated")
 
-## Sink for the generator's coarse height grid; also (re)enables the physics
-## terrain once a grid has actually arrived.
+## Sink for the generator's coarse height + water-depth grids; also
+## (re)enables the physics terrain + water floor once a grid has arrived.
 func _push_physics_terrain(
 	north0: float,
 	east0: float,
@@ -304,11 +311,15 @@ func _push_physics_terrain(
 	nx: int,
 	nz: int,
 	heights: PackedFloat64Array,
+	depths: PackedFloat64Array,
 ) -> void:
 	if _physics == null:
 		return
 	_physics.configure_terrain(north0, east0, spacing, nx, nz, heights)
 	_physics.set_terrain_enabled(true)
+	# Physical water: the depth grid rides the same push (physical-water Task 3).
+	_physics.configure_water(north0, east0, spacing, nx, nz, depths)
+	_physics.set_water_enabled(water_collision_enabled)
 
 ## Sample the imported terrain mesh into a uniform height grid and hand it to
 ## the Rust physics so the mountains are the real ground (collision + ground

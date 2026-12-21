@@ -244,6 +244,11 @@ var _grid_has_center := false
 var _grid_n := 0
 var _grid_fill := -1
 var _grid_heights := PackedFloat64Array()
+## Parallel water-depth grid (physical-water Task 3), filled cell-for-cell with
+## water_depth() beside _grid_heights and pushed to Rust through the same
+## callback — apron-dry, river/basin-wet, so the integrator can floor the
+## aircraft on the water surface.
+var _grid_water := PackedFloat64Array()
 
 # Erosion/hydrology pipeline: a coarse global grid (noise -> erosion -> water),
 # built once per seed/param change and cached. `sample_height` bilinearly
@@ -806,6 +811,8 @@ func _update_physics_grid() -> void:
 		_grid_n = int(physics_half_extent * 2.0 / physics_spacing) + 1
 		_grid_heights = PackedFloat64Array()
 		_grid_heights.resize(_grid_n * _grid_n)
+		_grid_water = PackedFloat64Array()
+		_grid_water.resize(_grid_n * _grid_n)
 		_grid_fill = 0
 		return
 
@@ -815,9 +822,12 @@ func _update_physics_grid() -> void:
 	while _grid_fill < _grid_n * _grid_n and budget > 0:
 		var x := _grid_fill % _grid_n
 		var z := _grid_fill / _grid_n
-		_grid_heights[z * _grid_n + x] = sample_height(north0 + x * physics_spacing, east0 + z * physics_spacing)
+		var wx := north0 + x * physics_spacing
+		var wz := east0 + z * physics_spacing
+		_grid_heights[z * _grid_n + x] = sample_height(wx, wz)
+		_grid_water[z * _grid_n + x] = water_depth(wx, wz)
 		_grid_fill += 1
 		budget -= 1
 	if _grid_fill >= _grid_n * _grid_n:
-		physics_grid_callback.call(north0, east0, physics_spacing, _grid_n, _grid_n, _grid_heights)
+		physics_grid_callback.call(north0, east0, physics_spacing, _grid_n, _grid_n, _grid_heights, _grid_water)
 		_grid_fill = -1

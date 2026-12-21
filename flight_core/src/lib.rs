@@ -61,6 +61,7 @@ pub use nalgebra;
 pub use simulator::Simulator;
 pub use state::AircraftState;
 pub use terrain::{Terrain, TerrainGrid, TerrainHill};
+pub use water::WaterGrid;
 pub use weather::{
     CurriculumPhase, ObservationNormalizer, PrecipitationType, TerminationReason, TurbulenceLevel,
     WeatherConfig, WeatherCurriculum, WeatherObservation, WeatherPreset, WeatherSeverity,
