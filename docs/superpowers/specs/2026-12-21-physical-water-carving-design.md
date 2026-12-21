@@ -148,7 +148,10 @@ cost for a visual refinement.
    water surface as a hard floor (the aircraft can no longer sink below it over
    water: the spec's "invisible seafloor" fix) — and the `WaterImpact`
    *termination* rides with §7, where the mission plumbing lands anyway. The
-   variant is added here so §7 only wires detection.
+   `WaterImpact` variant itself is added in §7 too — adding an unused enum
+   variant now would ripple through every exhaustive `MissionTermination`
+   match with no detection to consume it, so §7 lands variant + detection
+   together (review Important #3 correction).
 8. **Water model placement**: Rust holds a `WaterBody` (depth grid + geometry)
    beside `Terrain` in the simulator; the contact check runs in the step where
    the ground clamp lives; the mission maps contact → `WaterImpact`. (Exact

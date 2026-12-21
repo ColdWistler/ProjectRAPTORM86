@@ -293,6 +293,10 @@ func _teardown_procedural_terrain() -> void:
 	if glb:
 		glb.visible = true
 	_physics.set_terrain_enabled(false)
+	# GLB mode has no water: disable the floor so a stale procedural depth grid
+	# can't pin the aircraft at a phantom surface over the imported terrain
+	# (physical-water review Important #1).
+	_physics.set_water_enabled(false)
 	_sample_terrain_grid.call_deferred()
 
 ## The generator re-rolls the world seed and rebuilds chunks around the plane.
@@ -399,6 +403,9 @@ func _sample_terrain_grid() -> void:
 
 	_physics.configure_terrain(minx, minz, spacing, nx, nz, heights)
 	_physics.set_terrain_enabled(true)
+	# The imported-GLB path has no water grid: keep the water floor disabled
+	# (defensive — covers startup in GLB mode and any non-procedural entry).
+	_physics.set_water_enabled(false)
 	print("terrain grid configured: ", nx, "x", nz, " @ ", spacing, " m (", minx, "..", maxx, " , ", minz, "..", maxz, " , y ", miny, "..", maxy, " m)")
 
 ## Depth-first collect every `MeshInstance3D` under `n` into `out`.

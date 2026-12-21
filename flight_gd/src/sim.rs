@@ -370,7 +370,7 @@ impl FlightSimNode {
     ) {
         let nx = nx.max(2) as usize;
         let nz = nz.max(2) as usize;
-        if depths.len() < nx * nz {
+        if !grid_has_enough(depths.len(), nx, nz) {
             godot_error!(
                 "configure_water: got {} depths, need {} ({}x{})",
                 depths.len(),
@@ -874,4 +874,32 @@ pub(crate) fn origin_and_basis(state: &AircraftState) -> Transform3D {
 
     let origin = world(NVec3::new(state.pos_x, state.pos_y, state.pos_z));
     Transform3D::from_cols(fwd, up, right, origin)
+}
+
+/// True when a packed grid array carries at least `nx * nz` samples — the
+/// dimension guard for [`FlightSimNode::configure_water`] (physical-water
+/// Task 3). A free function so the guard is unit-testable headlessly (the
+/// `#[func]` itself needs the Godot runtime to construct).
+fn grid_has_enough(len: usize, nx: usize, nz: usize) -> bool {
+    len >= nx * nz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_has_enough_dimension_guard() {
+        // configure_water rejects a too-short packed grid (physical-water Task
+        // 3). The guard is a free function so it is unit-testable headlessly —
+        // the #[func] itself needs the Godot runtime to construct.
+        assert!(grid_has_enough(9, 3, 3), "exact fit (9 == 3*3) is enough");
+        assert!(
+            grid_has_enough(10, 3, 3),
+            "oversize is enough (extras ignored)"
+        );
+        assert!(!grid_has_enough(5, 3, 3), "too-short (5 < 9) is rejected");
+        assert!(!grid_has_enough(0, 2, 2), "empty is rejected");
+        assert!(grid_has_enough(4, 2, 2), "2x2 minimum exact fit");
+    }
 }
