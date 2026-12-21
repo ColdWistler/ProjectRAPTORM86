@@ -173,3 +173,28 @@ linked, or ported; the MIT-clean constraint is untouched).
 - Known visual/data gap to close or accept there: ribbons are ~14 m wide while
   `is_water` covers the whole filled basin — Plan 5 should either widen
   rendering over deep fills or accept the mismatch explicitly.
+
+## World-shape tuning carry-forward notes (from the world-shape final review, 2026-12-21)
+
+The filling plan's tuning session inherits these (distilled from the world-shape
+ledger before that workspace was deleted):
+
+- **Range strength couples to `ocean_offset`**: the continentality ramp
+  `(cont − 0.5)/0.5` caps at ~0.80 at defaults, so `range_boost` never reaches full
+  strength; raising the land ratio also strengthens ranges (by design — Tectonic
+  ranges require continentality). Don't treat them as independent levers.
+- **Continent count**: the delivered world is ONE dominant continent (94% of land)
+  plus an island fringe; the design target said "2–4 continents". `continents_scale`
+  is the lever if count matters; the probes are count-neutral by design.
+- **World-size extremes**: at the export max (120 km) the continentalness features
+  (~90 km) degenerate toward one blob — tune at the default 40 km world.
+- **Knob persistence**: the 11 shape knobs are not in `flight_sim.gd`'s
+  `_TerrainSettingKeys` (tuning doesn't survive relaunch) — add them during this
+  plan's visual-checkpoint work. `flight_sim.gd` is stash-safe; `main_menu.gd` is
+  NOT (the user's stash is pending — never edit it).
+- **Ranges re-smoke**: the user asked for sharper ranges (`RANGE_SHARP = 2.0`,
+  committed) but has not re-checked them in-game; this plan's visual checkpoint
+  should re-smoke ranges and rivers together.
+- **River state at handoff**: the synthetic walker yields 73/80 kept paths, median
+  ~5 cells (~800 m), longest 16 — sink-capped, as measured; this plan retires the
+  walker (retirement table above).
