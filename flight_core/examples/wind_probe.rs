@@ -40,6 +40,7 @@ fn main() {
                 Some(&wind_vec),
                 1.0 / 60.0,
                 None,
+                None,
             );
         }
         let st = &sim.state;
@@ -65,7 +66,18 @@ fn main() {
         let vt = sim.state.airspeed();
         let w = wind_env.total_wind(&sim.state, vt, 1.0 / 60.0);
         spare = spare.max(w.norm());
-        sim.step_6dof(elev, 0.0, 0.0, thr, 0.0, 0.0, Some(&w), 1.0 / 60.0, None);
+        sim.step_6dof(
+            elev,
+            0.0,
+            0.0,
+            thr,
+            0.0,
+            0.0,
+            Some(&w),
+            1.0 / 60.0,
+            None,
+            None,
+        );
     }
     println!(
         "turbulent 30s: max_wind={spare:.2} m/s  alt={:.1} m  TAS={:.2} m/s",

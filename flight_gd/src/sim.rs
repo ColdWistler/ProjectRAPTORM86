@@ -279,6 +279,7 @@ impl FlightSimNode {
                     Some(&wind_earth),
                     dt,
                     terrain,
+                    None,
                 );
                 return;
             }
@@ -294,6 +295,7 @@ impl FlightSimNode {
             Some(&wind_earth),
             dt,
             terrain,
+            None,
         );
     }
 

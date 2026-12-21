@@ -238,6 +238,7 @@ impl Environment {
             wind_vec.as_ref(),
             self.config.dt,
             None,
+            None,
         );
 
         self.step_count += 1;

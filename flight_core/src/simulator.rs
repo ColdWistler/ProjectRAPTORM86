@@ -5,6 +5,7 @@ use crate::config::{load_config, AircraftConfig};
 use crate::integrator::step;
 use crate::state::AircraftState;
 use crate::terrain::Terrain;
+use crate::water::WaterGrid;
 
 /// A high-level convenience wrapper bundling the aircraft configuration
 /// with its current dynamic state and providing the primary integration
@@ -65,6 +66,7 @@ impl Simulator {
         wind_earth: Option<&nalgebra::Vector3<f64>>,
         dt: f64,
         terrain: Option<&Terrain>,
+        water: Option<&WaterGrid>,
     ) -> [f64; 12] {
         let controls = ControlInputs {
             elevator,
@@ -81,6 +83,7 @@ impl Simulator {
             wind_earth,
             dt,
             terrain,
+            water,
         );
         self.state.to_observation_array()
     }

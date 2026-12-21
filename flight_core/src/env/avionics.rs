@@ -196,6 +196,7 @@ impl AvionicsEnvironment {
             Some(&wind_vec),
             self.config.dt,
             None,
+            None,
         );
 
         // 5. Bookkeeping, observation, reward, termination.

@@ -30,6 +30,7 @@ pub mod simulator;
 pub mod skyhook;
 pub mod state;
 pub mod terrain;
+pub mod water;
 pub mod weather;
 pub mod wind;
 

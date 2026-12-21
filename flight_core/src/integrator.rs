@@ -21,6 +21,7 @@ use crate::config::AircraftConfig;
 use crate::shape::compute_shape_wind;
 use crate::state::AircraftState;
 use crate::terrain::Terrain;
+use crate::water::WaterGrid;
 
 // ---------------------------------------------------------------------------
 // Integrator tuning constants
@@ -194,6 +195,10 @@ fn derivatives(
 /// `terrain` (optional) enables terrain ground collision, ground-effect force
 /// augmentation and orographic (terrain-induced) vertical wind. With `None`
 /// the aircraft flies over a flat infinite plane at the reference datum.
+/// `water` (optional) is a depth grid: where it reports depth > 0 the water
+/// surface (`terrain_height + depth`) becomes the collision floor, so the
+/// aircraft can no longer sink below it over ocean/lakes/rivers (physical water
+/// — the "invisible seafloor" fix). Water affects only the clamp, not aero.
 pub fn step(
     state: &mut AircraftState,
     config: &AircraftConfig,
@@ -201,6 +206,7 @@ pub fn step(
     wind_earth: Option<&Vector3<f64>>,
     dt: f64,
     terrain: Option<&Terrain>,
+    water: Option<&WaterGrid>,
 ) -> Vector3<f64> {
     let s0 = DynState::from(&*state);
     let half = dt * 0.5;
@@ -246,10 +252,22 @@ pub fn step(
     // ground follows the elevation surface `h(pos_x, pos_y)`, i.e. the aircraft
     // rests on pos_z = -h. In both cases clamp the position to the surface and
     // kill the descent so the aircraft "lands" rather than passing through.
-    let ground_z_ned = match terrain {
-        Some(t) => -t.height(state.pos_x, state.pos_y),
+    let terrain_h = match terrain {
+        Some(t) => t.height(state.pos_x, state.pos_y),
         None => 0.0,
     };
+    // Physical water: where the water grid reports depth, the water surface
+    // (terrain + depth) is the floor — the aircraft can no longer sink below it.
+    // Water only lifts the floor; depth <= 0 is inert, and terrain=None (flat
+    // datum) still samples water.
+    let mut ground_h = terrain_h;
+    if let Some(w) = water {
+        let d = w.depth(state.pos_x, state.pos_y);
+        if d > 0.0 {
+            ground_h += d;
+        }
+    }
+    let ground_z_ned = -ground_h;
     if state.pos_z > ground_z_ned {
         state.pos_z = ground_z_ned;
         // Project out the downward component of the earth-frame velocity by
@@ -342,7 +360,7 @@ mod tests {
             wing_sweep: 0.0,
         };
 
-        let specific_force = step(&mut state, &config, controls, None, 0.01, None);
+        let specific_force = step(&mut state, &config, controls, None, 0.01, None, None);
         // Body +Z points down, so a positive normal load is upward specific
         // force, i.e. the negative body-Z component.
         let load = -specific_force.z / G;
