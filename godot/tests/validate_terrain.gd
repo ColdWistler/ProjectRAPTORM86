@@ -57,11 +57,13 @@ func _run() -> void:
 		gen._update_world()
 		guard += 1
 	# Streaming canary (world-shape Task 2): the extra shape-noise layers must
-	# not stall the chunk ring build.
+	# not stall the chunk ring build. Tightened 5000 -> 2500 once measured
+	# (ledgered, plan-left-to-builder): measured RING_MS=1110, so 2500 still
+	# catches a 2x regression without flaking on loaded machines.
 	var ring_ms := Time.get_ticks_msec() - ring_t0
 	print("RING_MS=", ring_ms)
-	if ring_ms >= 5000:
-		_fail("chunk-ring build took %d ms (streaming canary >= 5000)" % ring_ms)
+	if ring_ms >= 2500:
+		_fail("chunk-ring build took %d ms (streaming canary >= 2500)" % ring_ms)
 		return
 	var want: int = (gen.view_chunks * 2 + 1) * (gen.view_chunks * 2 + 1)
 	print("WORLD chunks=", gen.chunk_count(), " pending=", gen.pending_count(), " want=", want)
@@ -502,6 +504,35 @@ func _run() -> void:
 	gen_b.free()
 	gen_c.free()
 	print("CONTRACT ok: land=%.3f max_h=%.1f islands=%d deep_frac=%.3f" % [land_frac, h_max, islands, float(deep_cells) / float(maxi(ocean_cells, 1))])
+
+	# --- Knob-wiring pins (world-shape review, Important#1) ---
+	# Parity: every ctx key matches its export. 12 of 13 module defaults equal
+	# the export defaults, so a dropped/mistyped ctx key is otherwise a SILENT
+	# no-op — band probes can't see it, and the filling-plan tuning session
+	# would tune a dead knob. (Ctx is fresh here: the ribbon probe's
+	# regenerate+tick rebuilt the pipeline, which refreshes ctx.)
+	for k in ["world_size", "water_level", "height_multiplier", "seafloor_depth", "height_exponent",
+			"deep_ocean_depth", "deep_ocean_threshold", "ocean_offset", "coastal_easing",
+			"range_boost", "islands_enabled", "islands_offset", "islands_multiplier"]:
+		if not gen._shape_ctx.has(k) or gen._shape_ctx[k] != gen.get(k):
+			_fail("shape ctx key '%s' missing or mismatched (knob wiring drift)" % k)
+			return
+	# Behavioral: ocean_offset monotonicity — raising it must increase land
+	# (the smoothstep gate guarantees it; a compose that ignores the knob fails).
+	var land_default := land_cells
+	gen.ocean_offset = 0.40
+	gen._build_pipeline()
+	var gh3: PackedFloat32Array = gen._pipeline_heights
+	var land_shifted := 0
+	for i in gh3.size():
+		if gh3[i] >= gen.water_level:
+			land_shifted += 1
+	if land_shifted <= land_default:
+		_fail("ocean_offset knob is a no-op: land %d (offset +0.40) <= %d (default)" % [land_shifted, land_default])
+		return
+	gen.ocean_offset = -0.10
+	gen._build_pipeline()
+	print("WIRING ok: land_default=%d land_offset+0.40=%d" % [land_default, land_shifted])
 
 	gen.regenerate()
 	if gen.chunk_count() != 0:
