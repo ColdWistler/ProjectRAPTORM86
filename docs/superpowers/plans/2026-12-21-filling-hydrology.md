@@ -191,3 +191,28 @@ ledgered); fill_ms 991.
 - Heap constant-factor choices inside `fill` (rise-push discipline is specified; micro-optimisations are not).
 - Width-curve constants beyond the starting points; I2 tuning values.
 - Task decomposition adjustments if a step proves too large mid-flight (ledger any ruling).
+
+## Close-out (final review, 2026-12-21)
+
+Verdict: **Ready to merge — Yes** (independent reviewer: zero Critical, zero
+Important, 7 Minor ledgered-deferred, 9 declined-to-judge ruled). The full
+ruling ledger (Rulings #1–#5 with the census evidence that forced each, all
+canary measurements, close-out Minor rulings) lived in the local SDD workspace
+and is closed with it; the durable rulings are the design-doc addenda and the
+Task-3 execution addendum above. Two findings outlive this plan:
+
+1. **Do not "simplify" the route tie-normalisation** (`hydrology.gd`
+   `INDEX_TIE * i/n`): at res=1024 the uniqueness margin over the float64 ULP
+   is ~1.05× (tie spacing 9.54e-13 vs ULP 9.09e-13) — provably sufficient,
+   but a float64 tie would revive the 2-cycle/undercount bug class Ruling #4
+   eliminated. If res=1024 ever ships, bump `INDEX_TIE` to 1e-5 first.
+2. **Plan-5 revisit bundle**: meander amplitude vs res-1024 ring margin
+   (amp is res-independent; cell shrinks 157→39 m), the ribbon-width (≤14 m)
+   vs basin-wide `is_water` gap, and carving reuse of the meander function —
+   one visual pass should settle all three together.
+
+I2 baseline (default seed, threshold 0.0009): 1188 river cells (1.8% of the
+256² grid), 103 reaches (longest 49 cells ≈ 7.7 km, median 8), ~186 km of
+channel, 78/103 reaches terminating at ocean/lake/border. Healthy — no tuning
+applied; `river_threshold` fraction, meander constants, and the width curve
+remain the one-line tuning knobs.
