@@ -140,6 +140,15 @@ cost for a visual refinement.
    finds every exhaustive match to update. It is not an observation channel;
    contract unchanged. Mapping: water contact terminates the mission the same
    way GroundImpact does (no respawn/damage).
+   **Staging (builder call, recorded):** the *termination signal* needs the
+   water grid inside the mission layer, which today samples no terrain at all
+   (GroundImpact uses a fixed `config.ground_altitude`). The mission env gets
+   real terrain/water with the §7 airport-mission work (committed origin grid).
+   So this plan delivers the **physical hazard** — the integrator treats the
+   water surface as a hard floor (the aircraft can no longer sink below it over
+   water: the spec's "invisible seafloor" fix) — and the `WaterImpact`
+   *termination* rides with §7, where the mission plumbing lands anyway. The
+   variant is added here so §7 only wires detection.
 8. **Water model placement**: Rust holds a `WaterBody` (depth grid + geometry)
    beside `Terrain` in the simulator; the contact check runs in the step where
    the ground clamp lives; the mission maps contact → `WaterImpact`. (Exact
