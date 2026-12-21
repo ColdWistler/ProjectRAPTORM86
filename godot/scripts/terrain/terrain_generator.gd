@@ -251,6 +251,12 @@ var _grid_heights := PackedFloat64Array()
 # so a burst of setting changes rebuilds once, not per setter.
 var _pipeline_base := PackedFloat32Array()
 var _pipeline_heights := PackedFloat32Array()
+## Pre-carve eroded grid — the pipeline base hydrology routes on and carving
+## refines (physical-water Task 1). `_pipeline_heights` starts as this grid and
+## is then carved in-place by _rebuild_ribbons; the D8 outlets/accumulation and
+## the routing-surface invariants stay tied to THIS grid (the surface the tracer
+## actually used), while rendering + physics sample the carved `_pipeline_heights`.
+var _pipeline_eroded := PackedFloat32Array()
 var _pipeline_water := PackedFloat32Array()
 ## Filling-hydrology grids (Task 2): the filled surface (drain-set-seeded
 ## priority flood), the D8 outlets + accumulation on the trace surface, and
@@ -442,6 +448,7 @@ func _build_pipeline() -> void:
 	var filled := TerrainHydrologyScript.fill(eroded, water_level, res)
 	var hydro := TerrainHydrologyScript.process(eroded, filled, res, spacing, water_level, rng)
 	_pipeline_heights = hydro["heights"]
+	_pipeline_eroded = eroded # pre-carve base; _rebuild_ribbons carves _pipeline_heights away from it
 	_pipeline_water = hydro["water_depth"]
 	_pipeline_filled = filled
 	_pipeline_outlet = hydro["outlet"]
@@ -610,13 +617,20 @@ func _cell_blocked(cell: int) -> bool:
 ## filled-grid D8 network and build the merged strip mesh, swap them into the
 ## generator-owned RiverRibbons node. Called at the end of every pipeline build
 ## (debounced like everything else). Ribbons are generator-owned so the Terrain
-## preview and the flight world get identical rivers by construction;
-## _river_paths (cell-index chains) is the Plan 5 carving/crash input.
+## preview and the flight world get identical rivers by construction. After
+## tracing it carves the river bed along the reaches and recomputes the water
+## grid from the carved heights (physical-water Task 1); _river_paths (the
+## cell-index chains) is the Plan 5 crash input.
 func _rebuild_ribbons() -> void:
 	if _pipeline_heights.size() != pipeline_grid_res * pipeline_grid_res:
 		return # grid not ready (same fallback pattern as water_depth)
 	var reaches := RiverRibbonsScript.trace_rivers(_pipeline_filled, water_level, _pipeline_outlet, _pipeline_accum, _ribbon_threshold, Callable(self, "_cell_blocked"))
 	_river_paths = reaches
+	# Carve the river bed along the traced reaches, then recompute the water grid
+	# from the carved heights (physical-water Task 1). The ribbon mesh still rides
+	# `filled` (carving does not touch it) — the ribbons now sit IN the channels.
+	_pipeline_heights = TerrainHydrologyScript.carve_channels(_pipeline_heights, _pipeline_filled, reaches, pipeline_grid_res, Callable(self, "_cell_blocked"))
+	_pipeline_water = TerrainHydrologyScript.water_depth_grid(_pipeline_filled, _pipeline_heights, _pipeline_accum, _ribbon_threshold, water_level)
 	var rib_mesh := RiverRibbonsScript.build_ribbon_mesh(reaches, _pipeline_filled, _pipeline_accum, _ribbon_threshold, pipeline_grid_res, world_size)
 	if _ribbons == null or not is_instance_valid(_ribbons):
 		_ribbons = MeshInstance3D.new()

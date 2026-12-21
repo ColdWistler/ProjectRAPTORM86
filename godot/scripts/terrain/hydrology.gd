@@ -74,13 +74,7 @@ static func process(
 	#    so the generator's clamp-after-sampling yields sharp edges. Filled
 	#    basins (filled > heights) store honest standing water (fill - height).
 	var river_thr := river_threshold(n)
-	var water_depth := PackedFloat32Array()
-	water_depth.resize(n)
-	for i in n:
-		var d := filled[i] - heights[i] if filled[i] > heights[i] else water_level - heights[i]
-		if filled[i] >= water_level and accumulation[i] > river_thr:
-			d = maxf(d, 0.6 + minf(accumulation[i] / river_thr, 8.0) * 0.25)
-		water_depth[i] = d
+	var water_depth := water_depth_grid(filled, heights, accumulation, river_thr, water_level)
 	return {
 		"heights": heights,
 		"water_depth": water_depth,
@@ -93,6 +87,67 @@ static func process(
 ## density tuning knob (filling plan Task 4).
 static func river_threshold(n: int) -> float:
 	return maxf(float(n) * 0.0009, 4.0)
+
+# --------------------------------------------------------------------------
+# Standing water + river-bed carving (physical-water plan, Task 1)
+# --------------------------------------------------------------------------
+
+## Standing-water depth grid — EXTRACTED verbatim from process() so the
+## post-carve recompute and process() share one formula. `filled[i] - heights[i]`
+## where flooded (honest standing water for Plan 5's crash check); else
+## `water_level - heights[i]` (the Plan-1 negative dry proxy that keeps
+## shoreline bilinear mixing clamping sharp). The river override keeps thin
+## above-sea-level channels positive.
+static func water_depth_grid(filled: PackedFloat32Array, heights: PackedFloat32Array, accumulation: PackedFloat64Array, threshold: float, water_level: float) -> PackedFloat32Array:
+	var n := heights.size()
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in n:
+		var d := filled[i] - heights[i] if filled[i] > heights[i] else water_level - heights[i]
+		if filled[i] >= water_level and accumulation[i] > threshold:
+			d = maxf(d, 0.6 + minf(accumulation[i] / threshold, 8.0) * 0.25)
+		out[i] = d
+	return out
+
+## River-bed carving (physical-water Task 1): incise a shallow channel along
+## each traced reach so the rendered ribbon (which rides `filled`) sits in a
+## real valley instead of a strip on a slope. Per reach cell `c`: bed =
+## `filled[c] - CHANNEL_DEPTH`; over the (2·CHANNEL_WIDTH_CELLS+1)² box, at
+## Euclidean cell distance `dist` the weight `w = 0.5·(1+cos(PI·dist/
+## (CHANNEL_WIDTH_CELLS+1)))` (1.0 at the centre, 0.5 at the orthogonal edge),
+## `target = lerp(original, bed, w)`, and `out[cell] = min(out[cell], target)`
+## accumulating over ALL reaches (deepest cut wins; the min never RAISES ground
+## — a basin whose bed sits above the terrain is left at or below its original
+## height). Cells with `is_blocked(cell)` (the apron ring) are skipped — the
+## causeway dams the river. Returns NEW heights (input unchanged); deterministic
+## index math, no RNG.
+const CHANNEL_DEPTH := 3.0
+const CHANNEL_WIDTH_CELLS := 1
+static func carve_channels(heights: PackedFloat32Array, filled: PackedFloat32Array, reaches: Array, res: int, is_blocked: Callable) -> PackedFloat32Array:
+	var out := heights.duplicate()
+	var w := CHANNEL_WIDTH_CELLS
+	for r in reaches:
+		var reach: PackedInt32Array = r
+		for c in reach:
+			var cix := int(c % res)
+			var ciz := int(c / float(res))
+			var bed := filled[c] - CHANNEL_DEPTH
+			for dz in range(-w, w + 1):
+				for dx in range(-w, w + 1):
+					var nx := cix + dx
+					var nz := ciz + dz
+					if nx < 0 or nz < 0 or nx >= res or nz >= res:
+						continue
+					var cell := nz * res + nx
+					if is_blocked.call(cell):
+						continue
+					var dist := sqrt(float(dx * dx + dz * dz))
+					if dist > float(w) + 0.5:
+						continue
+					var fall := 0.5 * (1.0 + cos(PI * dist / float(w + 1)))
+					var target := lerpf(float(heights[cell]), bed, fall)
+					out[cell] = minf(out[cell], target)
+	return out
 
 ## Index of the steepest-descent D8 neighbour, or -1 for a sink (local minimum,
 ## or a border cell where water leaves the world). Sinks pool into lakes/ocean.

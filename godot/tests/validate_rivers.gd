@@ -77,7 +77,8 @@ func _run() -> void:
 		_fail("generator grids missing (filling plumbing)")
 		return
 	var filled = gen._pipeline_filled
-	var heights = gen._pipeline_heights
+	var eroded = gen._pipeline_eroded # pre-carve: the surface the tracer routed on
+	var gen_carved = gen._pipeline_heights # post-carve: the rendered/physics surface
 	var outlet: PackedInt32Array = gen._pipeline_outlet
 	var accum: PackedFloat64Array = gen._pipeline_accum
 	var thr: float = gen._ribbon_threshold
@@ -93,7 +94,7 @@ func _run() -> void:
 	if reaches.is_empty():
 		_fail("real world produced no river reaches")
 		return
-	if not _check_invariants(reaches, filled, heights, outlet, accum, thr, wl, ring, gres, "real"):
+	if not _check_invariants(reaches, filled, eroded, outlet, accum, thr, wl, ring, gres, "real"):
 		return
 	# The point of the plan: >= 1 reach terminates at standing water or the
 	# border (not on dry land).
@@ -103,7 +104,7 @@ func _run() -> void:
 		var o: int = outlet[reach[reach.size() - 1]]
 		if o < 0:
 			reached_water = true # border / trace-local-min (ancestral pond)
-		elif filled[o] < wl or filled[o] > heights[o]:
+		elif filled[o] < wl or filled[o] > eroded[o]:
 			reached_water = true # standing water (ocean/lake/pond)
 	if not reached_water:
 		_fail("no reach terminates at standing water or the border (rivers die inland?)")
@@ -273,7 +274,99 @@ func _run() -> void:
 		return
 	print("MESH ok: verts=", verts.size(), " idx=", idxs.size(), " mesh_ms=", mesh_ms, " meander_dev=", max_dev)
 
-	# --- Section 5: retirement pin (the walker is GONE) ---
+	# --- Section 5: river-bed carving (physical-water Task 1) ---
+	# Runtime load + dynamic dispatch: the new statics are not parse-resolvable on
+	# the preloaded const until they exist (the filling-plan RED-safe pattern).
+	var hydro_script = load("res://scripts/terrain/hydrology.gd")
+	if hydro_script == null or not hydro_script.has_method("carve_channels"):
+		_fail("TerrainHydrology.carve_channels not implemented (physical-water Task 1)")
+		return
+	if not hydro_script.has_method("water_depth_grid"):
+		_fail("TerrainHydrology.water_depth_grid not implemented (physical-water Task 1)")
+		return
+	# Synthetic controlled grid (the generator carves in-place, so the test owns the
+	# pre-carve heights here — see the ledgered ruling). 8x8, flat height 100, no
+	# water table (wl = -1000), accum above threshold everywhere. A 3-cell vertical
+	# reach down column ix=4 (cells 20, 28, 36); cell 36 is a basin (filled 105 >
+	# heights 100, so its bed 102 is ABOVE the terrain — carving must NOT raise it);
+	# cell 29 (ix=5, iz=3) is blocked (ring) and orthogonal-adjacent to reach cell 28.
+	var rc := 8
+	var s_heights := PackedFloat32Array()
+	s_heights.resize(rc * rc)
+	var s_filled := PackedFloat32Array()
+	s_filled.resize(rc * rc)
+	var s_accum := PackedFloat64Array()
+	s_accum.resize(rc * rc)
+	for i in rc * rc:
+		s_heights[i] = 100.0
+		s_filled[i] = 100.0
+		s_accum[i] = 1000.0
+	s_filled[36] = 105.0 # basin at a reach cell: bed 102 > terrain 100
+	var s_reaches: Array = [PackedInt32Array([20, 28, 36])]
+	var s_thr := 10.0
+	var s_wl := -1000.0
+	var s_blocked := func(cell: int) -> bool:
+		return cell == 29
+	var s_carved = hydro_script.carve_channels(s_heights, s_filled, s_reaches, rc, s_blocked)
+	# (a) reach-centre cell 28 carved down to filled - CHANNEL_DEPTH = 97.
+	if absf(s_carved[28] - 97.0) > 0.5:
+		_fail("synthetic: reach bed not carved to ~97: %f" % s_carved[28])
+		return
+	# (a2) carving NEVER RAISES any cell (min-combine safety). Cell 36 is the trip
+	# wire: its own bed (filled 105 - 3 = 102) sits ABOVE its terrain (100), so an
+	# assignment/max implementation would raise it; min-combine leaves it at or
+	# below 100 (it is actually lowered to ~98.5 by neighbour cell 28's channel).
+	for i in rc * rc:
+		if s_carved[i] > s_heights[i] + 1e-4:
+			_fail("synthetic: carving raised cell %d (%f > %f)" % [i, s_carved[i], s_heights[i]])
+			return
+	# (b) blocked (ring) cell 29 untouched despite being adjacent to the reach.
+	if s_carved[29] != 100.0:
+		_fail("synthetic: blocked cell carved (29: %f)" % s_carved[29])
+		return
+	# (c) a distant corner cell untouched (surgical carving).
+	if s_carved[0] != 100.0:
+		_fail("synthetic: distant cell carved (0: %f)" % s_carved[0])
+		return
+	# (d) determinism: two carves bit-identical.
+	var s_carved2 = hydro_script.carve_channels(s_heights, s_filled, s_reaches, rc, s_blocked)
+	if s_carved2 != s_carved:
+		_fail("synthetic: carving is not deterministic")
+		return
+	# (e) the recomputed water grid keeps the carved reach wet.
+	var s_water = hydro_script.water_depth_grid(s_filled, s_carved, s_accum, s_thr, s_wl)
+	if s_water[28] <= 0.0 or s_water[36] <= 0.0:
+		_fail("synthetic: carved reach cell dry (28=%f 36=%f)" % [s_water[28], s_water[36]])
+		return
+	# Real world: the generator's wiring actually carved river beds (guards against
+	# the carve being dropped from _rebuild_ribbons), carving is deterministic on
+	# the real grids, and every river cell stays wet after carve-and-recompute.
+	# Input is the ERODED grid (the real carving input — see the ledgered ruling).
+	var gen_dropped := 0
+	for r in reaches:
+		for c in r:
+			if gen_carved[c] < eroded[c] - 0.5:
+				gen_dropped += 1
+	if gen_dropped < 1:
+		_fail("generator carved no river bed (wiring dropped?)")
+		return
+	var rw_carved = hydro_script.carve_channels(eroded, filled, reaches, gres, ring)
+	var rw_carved2 = hydro_script.carve_channels(eroded, filled, reaches, gres, ring)
+	if rw_carved != rw_carved2:
+		_fail("real: carving is not deterministic")
+		return
+	var rw_water = hydro_script.water_depth_grid(filled, rw_carved, accum, thr, wl)
+	var rw_dry := 0
+	for r in reaches:
+		for c in r:
+			if rw_water[c] <= 0.0:
+				rw_dry += 1
+	if rw_dry > 0:
+		_fail("real: post-carve water grid dried %d river cells" % rw_dry)
+		return
+	print("CARVE ok: synthetic bed=97/never-raised/ring-skip/distant/determinism/wet; real gen_carved=%d dry=%d" % [gen_dropped, rw_dry])
+
+	# --- Section 6: retirement pin (the walker is GONE) ---
 	if ribbons_script.has_method("generate_rivers"):
 		_fail("synthetic walker generate_rivers still present — retirement pin (Task 3)")
 		return

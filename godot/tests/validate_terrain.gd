@@ -448,7 +448,13 @@ func _run() -> void:
 	if gen.get("_cont_noise") == null:
 		_fail("shape-noise instances missing (Task 2)")
 		return
-	var gh2: PackedFloat32Array = gen._pipeline_heights
+	# The world-shape base is the ERODED grid (pre-carve): the CONTRACT + fill-leak
+	# pins below measure world shape and the invisible-plumbing invariant, both
+	# properties of the eroded base. Carving (_pipeline_heights) is a separate
+	# surface refinement (physical-water Task 1) covered by the rivers suite —
+	# measuring it here would conflate the two and misattribute carve shifts to
+	# fill leaks.
+	var gh2: PackedFloat32Array = gen._pipeline_eroded
 	var wl2: float = gen.water_level
 	var res2: int = gen.pipeline_grid_res
 	var deep_lim: float = wl2 - gen.deep_ocean_depth + 1.0
@@ -559,9 +565,10 @@ func _run() -> void:
 	# --- Filling-plumbing probes (filling Task 2) ---
 	# Heights passthrough (the invisible-plumbing invariant): fill only adds;
 	# the world-shape contract numbers stay at their measured pre-fill values
-	# (land 0.359, max_h 647.2) — a fill leak into _pipeline_heights would
-	# shift them (passthrough is also structural: process() returns the
-	# heights argument unchanged).
+	# (land 0.359, max_h 647.2) on the ERODED base (gh2) — a fill leak into the
+	# eroded grid would shift them (passthrough is also structural: process()
+	# returns the heights argument unchanged). Carving is a separate, sanctioned
+	# surface refinement (physical-water Task 1), measured by the rivers suite.
 	var filled2: PackedFloat32Array = gen._pipeline_filled
 	if filled2.size() != gh2.size():
 		_fail("filled grid size mismatch")
