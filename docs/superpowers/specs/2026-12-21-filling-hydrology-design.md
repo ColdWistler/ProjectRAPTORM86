@@ -37,13 +37,13 @@ fill basins to their spill level, and drainage can run through to the ocean.
 - River reaches traced from the filled-grid flow network (head cells,
   claim-on-first-touch), rendered as the existing merged strip-mesh with
   accumulation-driven widths — long rivers reaching ocean/lakes.
-- **Scale honesty:** filling removes the sink-cap, but river length is also
-  bounded by landmass size. Within the approved 64.6%-ocean archipelago world
-  shape, the result is island-scale dendritic drainage systems (~1–5 km)
-  running to the ocean — a major upgrade over 600 m brooks, and coherent for a
-  fjord world. Continent-scale rivers would require the deferred world-shape
-  work (Tectonic's continentalness masking is the named reference technique if
-  ever commissioned).
+- **Scale (amended 2026-12-21): world-shape layer commissioned.** The user
+  commissioned Tectonic-style landmasses (continent-scale) as a preceding
+  effort — its own design doc + plan, executing FIRST so this plan's tuning
+  targets the final scale. With continent-scale drainage areas, the target
+  here becomes continent-scale dendritic rivers (10–40 km) running to the
+  ocean. The fallback within the old archipelago shape (island-scale systems,
+  ~1–5 km) is superseded.
 - Ribbons ride the fill level over depressions (single rule: y = filled + LIFT).
 - Honest water data for Plan 5: standing-water depth on filled cells is
   represented (filled − ground), so `is_water`/`water_depth` cover river
