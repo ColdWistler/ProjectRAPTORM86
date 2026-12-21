@@ -106,10 +106,20 @@ linked, or ported; the MIT-clean constraint is untouched).
 
 ## Decided parts of the how (builder calls, vetoable)
 
-- **Fill = full Planchon–Darboux priority flood** (seed the heap with ALL
-  cells, not just ocean cells — enclosed basins must fill to their spill
-  levels too), binary heap over parallel packed arrays, each cell finalized
-  once, O(n log n). Output `filled[i] ≥ heights[i]`.
+- **Fill = full Planchon–Darboux priority flood** (AMENDED during Task-1
+  execution — ledgered ruling: "seed ALL cells and finalize on first pop"
+  leaves pits unfilled, since a pit floor is the heap minimum and finalizes
+  before any rim can raise it). Corrected formulation — minimax/bottleneck
+  Dijkstra: seed only the DRAIN SET (border cells ∪ cells below
+  `water_level`) at their own heights; everything else starts at +INF; pop
+  the minimum `(level, cell)` (ties by cell index), finalize `filled = level`;
+  propagate to unfinalized 8-neighbours with
+  `cand = max(max(level, water_level), heights[nb])` — drains propagate at
+  the water surface, so inland lakes stay honest (floors keep `filled =
+  heights`, `water_depth = wl − h`); push only when `cand < dist[nb]`.
+  Binary heap over parallel packed arrays, O(n log n). Output
+  `filled[i] ≥ heights[i]`; non-depressions pass through unchanged
+  (invisible plumbing). Signature: `fill(heights, water_level, res)`.
 - **ε-perturbed filled surface for routing (AMENDED during Task-1 execution —
   ledgered ruling).** Filled basins are flat plateaus at spill level; plain
   steepest descent stalls on them. The original pure-jitter design
