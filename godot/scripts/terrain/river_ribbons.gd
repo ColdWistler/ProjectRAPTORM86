@@ -24,7 +24,10 @@ const LIFT := 0.3
 const MIN_WIDTH := 2.0
 const MAX_WIDTH := 14.0
 ## Generator defaults (params dict overrides — Task 4 tuning knobs).
-const DEF_SOURCE_COUNT := 48
+## source_count 80: measured on the default world — 80/80 paths kept (>= MIN_REACH),
+## 220 ribbon segments vs 133 at 48. Length is sink-capped (median escape climb
+## ~17 m), so count is the density lever, not meander/turn/frac.
+const DEF_SOURCE_COUNT := 80
 const DEF_SOURCE_SPACING := 8
 const DEF_MAX_LENGTH := 64
 const DEF_MEANDER_AMP := 2.0
