@@ -103,3 +103,33 @@ interaction, against the "physical water" direction.
   river count > 0 in the default world.
 - I2 tuning procedure: which `river_threshold` values to try and what each looked
   like (recorded in the ledger for the user's smoke-tests).
+
+## Notes for the filling-hydrology follow-up (post-Plan-3 review, 2026-12-21)
+
+Plan 3 shipped the synthetic brooks (accepted state). The commissioned
+filling-hydrology follow-up (spec §2 Planchon–Darboux) should carry these
+measured facts forward:
+
+- **The terrain caps stream length via sinks**: with the original 48 sources, ALL
+  paths ended at inland sinks (zero reached shore/border); escape climb at path
+  ends: min 0.14 / median 17.46 / max 69.75 m; only 8/48 escapable at ≤4 m,
+  13/48 at ≤8 m → sink-breach continuation is ruled OUT (the median would need a
+  visibly uphill ribbon). Depression filling is the structural fix: fill sinks
+  to spill level → paths run through → long rivers to the ocean.
+- **Knob table (default world)**: meander_amp 2.0→0.5, turn_cost 1.0→3.0,
+  source frac 0.30→0.40 leave the longest path at 7 cells — meander knobs are
+  inert for length. source_count 48→80: 80/80 kept, 220 segments vs 133 —
+  count is the density lever (applied: `DEF_SOURCE_COUNT = 80`).
+- **Appearance bar (user, verbatim)**: current ribbons read as "elongated
+  pond-like blobs". The filling plan's goal: rivers read as FLOWING STREAMS
+  (width/length ratio, flow cues, visible connection into lakes/ocean).
+- **World lakes**: 11 inland lakes, largest 3.2/1.4/1.1 km². Filling adds
+  above-water-level basins as connected lakes — expect the lake picture to grow;
+  the user's "large lakes" observation was partly this.
+- **Inputs ready**: `_river_paths` (cell-index chains) stored on the generator;
+  `is_water`/`water_depth` semantics unchanged (rivers visual-only until Plan 5).
+- **Test pattern to keep**: the Plan-3 review caught a real-world ring test with
+  a transposed grid axis (vacuous exclusion, production blocker untested). The
+  fixed pattern — independent ground-truth predicate + full-grid parity pin on
+  the production blocker + generation THROUGH the production blocker — is what
+  the filling plan's tests should reuse.
