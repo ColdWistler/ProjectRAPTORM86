@@ -111,12 +111,23 @@ func _run() -> void:
 	var gres: int = gen.pipeline_grid_res
 	var gws: float = gen.world_size
 	var gh_min: float = gwl + 0.30 * gen.height_multiplier
+	# Ground-truth ring predicate, computed INDEPENDENTLY of the production
+	# blocker (_cell_blocked): ix = cell % res, iz = cell / res. (Review
+	# finding: this lambda once transposed the axes — cell / gres for ix —
+	# which made the exclusion vacuous and left _cell_blocked untested.)
 	var ring_real := func(cell: int) -> bool:
-		var cix := int(cell / gres)
+		var cix := int(cell % gres)
 		var ciz := int(cell / float(gres))
 		var xz: Vector2 = ribbons_script.cell_center(cix, ciz, gres, gws)
 		return gen._flatten_amount(xz.x, xz.y) > 0.0
-	var real_paths: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, ring_real)
+	# Pin the production blocker to ground truth over the whole grid, then
+	# generate THROUGH it (test distribution == flight distribution).
+	for c in gh.size():
+		if gen._cell_blocked(c) != ring_real.call(c):
+			_fail("production _cell_blocked disagrees with ground truth at cell %d" % c)
+			return
+	var prod_block := Callable(gen, "_cell_blocked")
+	var real_paths: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, prod_block)
 	if real_paths.is_empty():
 		_fail("real world produced no river paths")
 		return
@@ -133,7 +144,7 @@ func _run() -> void:
 		if not _path_terminates_validly(path, gh, gwl, gres, ring_real, DEF_MAX_LENGTH):
 			_fail("real path ended invalidly at cell %d" % path[path.size() - 1])
 			return
-	var real_again: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, ring_real)
+	var real_again: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, prod_block)
 	if real_again != real_paths:
 		_fail("real-world generation is not deterministic for the same seed")
 		return
@@ -145,7 +156,7 @@ func _run() -> void:
 		_fail("build_ribbon_mesh not implemented (Task 2)")
 		return
 	var build_t0 := Time.get_ticks_msec()
-	var mesh_paths: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, ring_real)
+	var mesh_paths: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, prod_block)
 	var mesh: ArrayMesh = ribbons_script.build_ribbon_mesh(mesh_paths, gh, gres, gws)
 	var build_ms := Time.get_ticks_msec() - build_t0
 	if mesh == null or mesh.get_surface_count() != 1:
