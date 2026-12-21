@@ -1,0 +1,145 @@
+# Filling Hydrology — Long Rivers (v0.5.0 follow-up to Plan 3)
+
+**Status:** awaiting approval · **Decided:** 2026-12-21 conversation · **Parent spec:** `2026-12-20-terrain-world-0.5.0-design.md` §2 · **Predecessor:** `2026-12-20-river-ribbons-design.md` (synthetic brooks; its "Notes for the filling-hydrology follow-up" section carries the measurements this plan acts on)
+
+## Intent & why
+
+Every river path in the current world dies in an inland sink: measured, 48/48
+paths ended at sinks (zero reached shore/border), median escape climb 17.46 m —
+sink-breach continuation was ruled out (it would need visibly uphill ribbons).
+The user's appearance bar: rivers must read as **flowing streams**, visibly
+connected to lakes/ocean — not "elongated pond-like blobs". Depression filling
+(the spec's §2 Planchon–Darboux item, skipped by Plan 1) is the structural fix:
+fill basins to their spill level, and drainage can run through to the ocean.
+
+## Decisions (user, 2026-12-21)
+
+1. **Invisible plumbing.** Filling exists to make rivers flow. Basins above
+   `water_level` do NOT become visible lakes; the global water plane and the
+   existing 11 below-sea-level lakes stay as they are. Ribbons ride the fill
+   level where they cross depressions (reads as river-lake segments connecting
+   streams).
+2. **Approach A — true drainage network.** D8 flow + accumulation computed on
+   the FILLED surface; trunk streams emerge where land genuinely drains,
+   tributaries merge, width follows accumulation. This is the spec's letter
+   ("water surfaces along the carved flow-accumulation paths"). The synthetic
+   meander-walker (Plan 3's workaround for sink-capped terrain) is RETIRED.
+   Rejected: B (walker-on-filled — wiggly lines, no merging/widths), C (hybrid —
+   complexity without a win).
+3. (Carried) Mountains cone-shaped = observation only; foam/ocean tuning stay
+   deferred; water crash + bed carving stay Plan 5.
+
+## Goals
+
+- A Planchon–Darboux priority-flood fill on the coarse global grid (256²),
+  seeded/deterministic, bounded cost inside the debounced pipeline.
+- Hydrology (D8 + accumulation + water grid) computed on the filled surface.
+- River reaches traced from the filled-grid flow network (head cells,
+  claim-on-first-touch), rendered as the existing merged strip-mesh with
+  accumulation-driven widths — long rivers reaching ocean/lakes.
+- Ribbons ride the fill level over depressions (single rule: y = filled + LIFT).
+- Honest water data for Plan 5: standing-water depth on filled cells is
+  represented (filled − ground), so `is_water`/`water_depth` cover river
+  crossings.
+- `river_threshold` (I2) returns as the density lever; synthetic knobs retire.
+
+## Non-goals
+
+- Visible lakes above `water_level` (invisible plumbing).
+- River-bed carving/incision into the height field (Plan 5).
+- Shoreline foam, ocean/world-shape tuning, water crash (Plan 5 / deferred).
+- Splat/water shader changes; Rust changes; new binary assets.
+
+## Constraints
+
+Carried from Plan 3 (Global Constraints): offline-only, seed-deterministic,
+MIT-clean, clean-pixelated retro look, no Plan 1/2/3 regressions (all four
+validate scripts stay green; height/water semantics change ONLY as this design
+states), bounded cost (fill is one pass over river cells' grid inside the
+debounced pipeline; a perf canary gates it), causeway damming respected (the
+apron-ring blocker applies to traced reaches exactly as it does to synthetic
+paths), headless verification pattern (SceneTree test scripts, feature guards,
+preload-consts, the Godot gotchas bullet).
+
+## Approaches
+
+**A. Fill + D8 drainage network (chosen).** Pipeline: erosion → **fill** →
+hydrology-on-filled → trace reaches → existing mesh builder (width source
+swapped to accumulation). See Decisions.
+
+**B. Synthetic walker on the filled surface (rejected).** Minimal diff, but
+paths stay seeded meander-walks: no merging, no accumulation widths, still
+"wiggly lines" — fails the appearance bar.
+
+**C. Hybrid trunks + local streams (rejected).** Two systems, two tuning
+surfaces, merge artifacts; complexity without a win.
+
+## Decided parts of the how (builder calls, vetoable)
+
+- **Fill = full Planchon–Darboux priority flood** (seed the heap with ALL
+  cells, not just ocean cells — enclosed basins must fill to their spill
+  levels too), binary heap over parallel packed arrays, each cell finalized
+  once, O(n log n). Output `filled[i] ≥ heights[i]`.
+- **ε-perturbed filled surface for routing.** Filled basins are flat plateaus
+  at spill level; plain steepest descent stalls on them. Add a deterministic
+  micro-slope: `trace_surface[i] = filled[i] + ε·jitter(i)` with ε ≈ 1e-3 m
+  (far below real cell gradients, above float32 resolution at terrain
+  heights) and `jitter` from the seeded RNG or an index hash. Plain D8 then
+  works everywhere: no plateau special-casing, no cycle risk, deterministic.
+  Valid steps keep the water floor: `trace_surface[n] < trace_surface[cur]
+  and trace_surface[n] >= water_level` (rivers terminate at shore/border/sink-
+  free… after full PD there are no interior sinks; termination = shore/border/
+  blocked/apron).
+- **Hydrology runs on the trace surface**: D8 outlets + accumulation on
+  `trace_surface`; river cells = `filled[i] >= water_level and
+  accumulation[i] > river_threshold(i2)`; the river depth formula is unchanged
+  (0.6 + min(accum/threshold, 8)·0.25).
+- **Water grid on filled cells**: standing depth = `filled[i] − heights[i]`
+  where positive (basin crossings are genuinely wet — honest for Plan 5's
+  crash check); ocean/lake cells keep `water_level − heights` (UNCLENCHED, as
+  today). **Consequence (ledgered at plan time):** the I1-style "phantom
+  water" probe contract must be restated — depth is bounded by the FILL level,
+  not by `water_level − height`; the probe's allowance becomes
+  `max(0, filled − height) + 3` and still catches clamp-order regressions.
+- **Tracer resurrection**: the pre-pivot design (head = river cell with zero
+  river inflow; claim-on-first-touch descent; exact-coverage/descent/
+  termination invariants; determinism) returns, operating on the filled-grid
+  network. `MIN_REACH` speckle filtering stays in the mesh builder.
+- **Ribbon rendering**: y = `filled[i] + LIFT` (uniform rule — equals the old
+  `heights + LIFT` on unfilled cells); width = `width_for(accumulation,
+  threshold)` (the original log curve, MIN/MAX_WIDTH kept); mesh builder
+  keeps its structure (merged surface, arc-length UVs, ring exclusion via the
+  production `_cell_blocked` blocker and the parity-pin test pattern from the
+  Plan-3 review).
+- **Retirement table**: `generate_rivers` walker, `width_at(progress)`,
+  `DEF_SOURCE_COUNT/SOURCE_SPACING/MEANDER_AMP/TURN_COST`, `RIVER_SOURCE_HEIGHT_FRAC`
+  all go; `MAX_LENGTH` goes (descent terminates naturally); `cell_center`,
+  `build_ribbon_mesh` (width source swapped), `MIN_REACH`, `LIFT`,
+  `MIN_WIDTH`, `MAX_WIDTH` stay. `river_threshold` returns to hydrology as the
+  I2 density knob. The cone-synthetic test sections are replaced by fill +
+  trace tests; the real-world property sections (descent/ring/termination/
+  determinism/parity-pin) carry over.
+- **Perf**: fill + hydrology + trace must stay inside the debounced rebuild
+  budget; the plan carries a measured canary (target: fill < 500 ms at 256²;
+  if GDScript heap costs blow it, the fallback is coarser seeding or a sweep
+  fill — decided at implementation, ledgered).
+
+## Left to the plan (builder)
+
+- Heap/array layout for the PD flood; ε source (RNG vs index hash) and exact ε.
+- Probe restatement specifics + new fill-invariant tests (filled ≥ heights;
+  no interior sinks on the trace surface; determinism; perf canary).
+- Tuning: `river_threshold` (I2 iterations against the user's smoke-tests),
+  width-curve constants, MIN_REACH.
+- Commit/task decomposition.
+
+## Notes for Plan 5 (water crash + carving)
+
+- The water grid becomes fill-honest: basin crossings report standing depth
+  (`filled − heights`), so a crash check on `is_water`/`water_depth` covers
+  rivers AND basin crossings without new geometry queries.
+- Traced reaches (cell chains) are the natural input for bed carving
+  ("encode beds below water_level") — same relationship `_river_paths` had.
+- Known visual/data gap to close or accept there: ribbons are ~14 m wide while
+  `is_water` covers the whole filled basin — Plan 5 should either widen
+  rendering over deep fills or accept the mismatch explicitly.
