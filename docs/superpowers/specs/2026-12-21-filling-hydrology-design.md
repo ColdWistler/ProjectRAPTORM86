@@ -37,6 +37,13 @@ fill basins to their spill level, and drainage can run through to the ocean.
 - River reaches traced from the filled-grid flow network (head cells,
   claim-on-first-touch), rendered as the existing merged strip-mesh with
   accumulation-driven widths — long rivers reaching ocean/lakes.
+- **Scale honesty:** filling removes the sink-cap, but river length is also
+  bounded by landmass size. Within the approved 64.6%-ocean archipelago world
+  shape, the result is island-scale dendritic drainage systems (~1–5 km)
+  running to the ocean — a major upgrade over 600 m brooks, and coherent for a
+  fjord world. Continent-scale rivers would require the deferred world-shape
+  work (Tectonic's continentalness masking is the named reference technique if
+  ever commissioned).
 - Ribbons ride the fill level over depressions (single rule: y = filled + LIFT).
 - Honest water data for Plan 5: standing-water depth on filled cells is
   represented (filled − ground), so `is_water`/`water_depth` cover river
@@ -73,6 +80,29 @@ paths stay seeded meander-walks: no merging, no accumulation widths, still
 
 **C. Hybrid trunks + local streams (rejected).** Two systems, two tuning
 surfaces, merge artifacts; complexity without a win.
+
+## References & prior art (recon 2026-12-21, user-suggested)
+
+Studied as concept references only — **no code from any source** (licenses:
+Streams Reflowing = ARR, Tellus = LGPL-3.0, Tectonic = MIT; nothing copied,
+linked, or ported; the MIT-clean constraint is untouched).
+
+- **Streams Reflowing** (Modrinth, ARR): validates Approach A — its quality
+  presets tune "how faithfully streams trace the terrain's natural waterflows
+  and how far watersheds extend," and rivers drain directionally to oceans
+  when connected (what PD-filling gives us structurally). Future pointers
+  recorded, not in this plan: bank rings scaling with stream size (retro
+  bank bands via the splat shader), whitewater/foam at drops/bends/
+  confluences (the deferred foam plan), dryness-scaled lake levels (a future
+  visible-lakes option). Its first-load perf honesty validates our canary.
+- **Tectonic** (GitHub/Modrinth, MIT): continent-scale landmass shaping and
+  ridge-based mountain ranges — the named reference technique for the
+  deferred world-shape work (continent rivers; sharper non-cone mountains).
+  Underground rivers/lava tunnels: not applicable (no cave system in scope).
+- **Tellus** (GitHub, LGPL-3.0): Earth-scale terrain from downloaded real
+  geographic data, internet required — architecturally opposite to our
+  offline seeded world. Nothing borrowed for hydrology; climate-driven biome
+  placement is a pointer for the future vegetation plan only.
 
 ## Decided parts of the how (builder calls, vetoable)
 
