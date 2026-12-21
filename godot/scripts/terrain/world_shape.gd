@@ -20,6 +20,11 @@ const DEEP_BLEND := 0.2
 const ISLAND_BLEND := 0.25
 ## Ranges reach full strength RANGE_CONT_FRAC above the sea-level gate.
 const RANGE_CONT_FRAC := 0.5
+## Range sharpening (world-shape Task 4 tuning): the ridged range value is
+## raised to this power before boosting, concentrating the boost on true
+## crests — well-defined chains with clear country between, instead of broad
+## soft massifs. 1.0 = linear (soft); higher = sharper crests.
+const RANGE_SHARP := 2.0
 ## Island summits reach ISLAND_HEIGHT_FRAC of height_multiplier at detail 1.
 const ISLAND_HEIGHT_FRAC := 0.4
 
@@ -56,7 +61,7 @@ static func compose_raw(x: float, z: float, ctx: Dictionary, detail_h: float, co
 	# pow(negative, fractional) NaN and poison the whole composition.
 	var t := clampf(pow(clampf(detail_h, 0.0, 1.0), maxf(height_exponent, 0.0)), 0.0, 1.0)
 	var land_h := water_level + height_multiplier * t
-	land_h += range_boost * range_h * clampf((cont - 0.5) / RANGE_CONT_FRAC, 0.0, 1.0)
+	land_h += range_boost * pow(clampf(range_h, 0.0, 1.0), RANGE_SHARP) * clampf((cont - 0.5) / RANGE_CONT_FRAC, 0.0, 1.0)
 	var h := lerpf(ocean_h, land_h, shelf)
 	if islands_enabled and shelf < 1.0:
 		var isl := smoothstep(islands_offset, islands_offset + ISLAND_BLEND, island_h * islands_multiplier) * (1.0 - shelf) * (1.0 - deep)
