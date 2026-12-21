@@ -14,37 +14,50 @@ extends RefCounted
 ## deferred — the water grid carries the rivers, and channel incision into the
 ## height field is a visual refinement (see the plan ledger).
 
-## Process an eroded `res x res` grid. Returns
-## `{ "heights": PackedFloat32Array, "water_depth": PackedFloat32Array }` where
-## `heights` is passed through unchanged (carving deferred) and `water_depth[i]
-## >= 0` is the standing-water depth at cell `i` (0 on dry land).
+## Process an eroded `res x res` grid against its depression-filled counterpart
+## (filling-hydrology plan). Returns `{ "heights", "water_depth", "outlet",
+## "accumulation", "river_threshold" }`:
+## - `heights` passes through UNCHANGED (the terrain surface stays the eroded
+##   grid — filling is invisible plumbing).
+## - D8 flow + accumulation run on `trace_surface(filled, heights)`
+##   (ancestral-channel routing crosses filled plateaus; see its ruling).
+## - River cell ⇔ `filled[i] >= water_level and accumulation[i] > river_threshold(n)`.
+## - `water_depth[i]` (UNCLENCHED — the generator clamps after bilinear
+##   sampling): filled basins store standing water `filled − heights` (honest
+##   for Plan 5's water crash); everything else stores `water_level − heights`
+##   (the Plan-1 convention: negative on dry land, so shoreline bilinear
+##   mixing goes negative and clamps to a sharp edge). The river override
+##   keeps thin above-sea-level channels positive.
 static func process(
 	heights: PackedFloat32Array,
+	filled: PackedFloat32Array,
 	res: int,
 	_spacing: float,
 	water_level: float,
 	_rng: RandomNumberGenerator,
 ) -> Dictionary:
 	var n := heights.size()
+	var trace := trace_surface(filled, heights)
 	var accumulation := PackedFloat64Array()
 	accumulation.resize(n)
 	var outlet := PackedInt32Array()
 	outlet.resize(n)
-	# 1. Flow direction (D8 steepest descent). Border cells drain off-world.
+	# 1. Flow direction (D8 steepest descent on the trace surface). Border cells
+	#    drain off-world.
 	for iz in res:
 		for ix in res:
-			outlet[iz * res + ix] = _steepest_descent(heights, res, ix, iz)
+			outlet[iz * res + ix] = _steepest_descent(trace, res, ix, iz)
 	# 2. Flow accumulation: route every cell's flow to its outlet, processing
 	#    highest cell first so upstream cells have contributed by the time a
-	#    cell is itself routed. Equal heights break by index => deterministic.
+	#    cell is itself routed. Equal levels break by index => deterministic.
 	var order := []  # generic Array: supports sort_custom (PackedInt32Array does not)
 	order.resize(n)
 	for i in n:
 		order[i] = i
 	order.sort_custom(func(a: int, b: int) -> bool:
-		if heights[a] == heights[b]:
+		if trace[a] == trace[b]:
 			return a < b
-		return heights[a] > heights[b])
+		return trace[a] > trace[b])
 	for i in n:
 		accumulation[i] = 1.0
 	for k in n:
@@ -52,23 +65,32 @@ static func process(
 		var o: int = outlet[c]
 		if o >= 0:
 			accumulation[o] += accumulation[c]
-	# 3. Water depth. Ocean/lake depth is stored UNCLENCHED (water_level - height,
-	#    negative on dry land) so terrain_generator clamps only AFTER bilinear
-	#    sampling — that keeps shoreline interpolation surface-consistent and
-	#    eliminates "phantom water" over dry land (the clamped-grid artifact).
-	#    Rivers are high-accumulation channels and carry a thin positive depth even
-	#    above sea level. River density depends on the world's water balance;
-	#    absolute tuning is a visual concern deferred to Plan 2.
+	# 3. Water depth: standing water from the fill level, river override for
+	#    high-accumulation channels above sea level. DRY LAND ABOVE THE WATER
+	#    TABLE KEEPS THE NEGATIVE PROXY (water_level - height) — the Plan-1
+	#    convention that makes bilinear mixing across a shoreline go negative
+	#    so the generator's clamp-after-sampling yields sharp edges. Filled
+	#    basins (filled > heights) store honest standing water (fill - height).
+	var river_thr := river_threshold(n)
 	var water_depth := PackedFloat32Array()
 	water_depth.resize(n)
-	var river_threshold := maxf(float(n) * 0.0009, 4.0)
 	for i in n:
-		var h: float = heights[i]
-		var d := water_level - h
-		if h >= water_level and accumulation[i] > river_threshold:
-			d = 0.6 + minf(accumulation[i] / river_threshold, 8.0) * 0.25
+		var d := filled[i] - heights[i] if filled[i] > heights[i] else water_level - heights[i]
+		if filled[i] >= water_level and accumulation[i] > river_thr:
+			d = maxf(d, 0.6 + minf(accumulation[i] / river_thr, 8.0) * 0.25)
 		water_depth[i] = d
-	return {"heights": heights, "water_depth": water_depth}
+	return {
+		"heights": heights,
+		"water_depth": water_depth,
+		"outlet": outlet,
+		"accumulation": accumulation,
+		"river_threshold": river_thr,
+	}
+
+## Flow-accumulation cutoff for river cells — single source; the I2 river-
+## density tuning knob (filling plan Task 4).
+static func river_threshold(n: int) -> float:
+	return maxf(float(n) * 0.0009, 4.0)
 
 ## Index of the steepest-descent D8 neighbour, or -1 for a sink (local minimum,
 ## or a border cell where water leaves the world). Sinks pool into lakes/ocean.

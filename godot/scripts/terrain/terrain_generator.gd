@@ -255,6 +255,14 @@ var _grid_heights := PackedFloat64Array()
 var _pipeline_base := PackedFloat32Array()
 var _pipeline_heights := PackedFloat32Array()
 var _pipeline_water := PackedFloat32Array()
+## Filling-hydrology grids (Task 2): the filled surface (drain-set-seeded
+## priority flood), the D8 outlets + accumulation on the trace surface, and
+## the river threshold — consumed by the ribbon tracer (Task 3); the water
+## grid's fill-honest semantics flow through _pipeline_water.
+var _pipeline_filled := PackedFloat32Array()
+var _pipeline_outlet := PackedInt32Array()
+var _pipeline_accum := PackedFloat64Array()
+var _ribbon_threshold := 0.0
 var _pipeline_built := false
 var _pipeline_dirty := true
 var _pipeline_build_count := 0
@@ -434,9 +442,14 @@ func _build_pipeline() -> void:
 		"hydraulic_iters": 2,
 	}
 	var eroded := TerrainErosionScript.erode(_pipeline_base, res, spacing, params, rng)
-	var hydro := TerrainHydrologyScript.process(eroded, res, spacing, water_level, rng)
+	var filled := TerrainHydrologyScript.fill(eroded, water_level, res)
+	var hydro := TerrainHydrologyScript.process(eroded, filled, res, spacing, water_level, rng)
 	_pipeline_heights = hydro["heights"]
 	_pipeline_water = hydro["water_depth"]
+	_pipeline_filled = filled
+	_pipeline_outlet = hydro["outlet"]
+	_pipeline_accum = hydro["accumulation"]
+	_ribbon_threshold = hydro["river_threshold"]
 	_pipeline_built = true
 	_pipeline_dirty = false
 	_pipeline_idle = 0.0

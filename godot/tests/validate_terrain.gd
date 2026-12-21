@@ -326,17 +326,39 @@ func _run() -> void:
 	if not i3_ok:
 		_fail("water_level not clamped below apron_elevation (I3 apron can drown)")
 		return
-	# I1: no "phantom" water — water_depth never greatly exceeds the surface-consistent
-	# depth max(0, water_level - sample_height). Rivers are thin (<= ~3 m), so a 3 m
-	# allowance catches the bilinear-clamp artifact (up to ~22 m) without false-flagging
-	# legitimate rivers.
+	# Filling-plumbing guard — the brief placed it after the ribbon probes, but
+	# the I1 restatement below is the first consumer of the Task-2 grids and
+	# runs earlier (ledgered placement ruling).
+	if gen.get("_pipeline_filled") == null:
+		_fail("filling plumbing missing (Task 2)")
+		return
+	# I1 restated for filling — CORNER-MAX allowance (proven bound, ledgered):
+	# bilinear water at a point <= max-corner (max(f, wl) - h) <= allowance - 3
+	# at flat == 0 (weights sum to 1; max(f_max, wl) >= max(f_i, wl) termwise).
+	# The plain bilinear-f allowance is mathematically loose: the grid is built
+	# max-THEN-bilinear, the allowance was bilinear-THEN-max — mixed basin/
+	# dryland corners false-positive (observed). Basin standing water is legal;
+	# the clamp-order bug class (a deep phantom over dry land) still fails.
+	# Ring points are skipped: the apron has dedicated probes (apron dryness,
+	# ring water zeroing) and I1's bug class is open-water.
+	var res_i1: int = gen.pipeline_grid_res
+	var spacing_i1: float = gen.world_size / float(res_i1 - 1)
+	var half_i1: float = gen.world_size * 0.5
 	for i in 2048:
-		var fx1 := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
-		var fz1 := randf_range(-gen.world_size * 0.5, gen.world_size * 0.5)
+		var fx1 := randf_range(-half_i1, half_i1)
+		var fz1 := randf_range(-half_i1, half_i1)
+		if gen._flatten_amount(fx1, fz1) > 0.0:
+			continue # apron ring — dedicated probes cover it
 		var sh1 = gen.sample_height(fx1, fz1)
-		var allowance = maxf(0.0, gen.water_level - sh1) + 3.0
+		var gxi := clampi(int(floorf((fx1 + half_i1) / spacing_i1)), 0, res_i1 - 2)
+		var gzi := clampi(int(floorf((fz1 + half_i1) / spacing_i1)), 0, res_i1 - 2)
+		var fmax: float = gen._pipeline_filled[gzi * res_i1 + gxi]
+		fmax = maxf(fmax, gen._pipeline_filled[gzi * res_i1 + gxi + 1])
+		fmax = maxf(fmax, gen._pipeline_filled[(gzi + 1) * res_i1 + gxi])
+		fmax = maxf(fmax, gen._pipeline_filled[(gzi + 1) * res_i1 + gxi + 1])
+		var allowance = maxf(0.0, maxf(fmax, gen.water_level) - sh1) + 3.0
 		if gen.water_depth(fx1, fz1) > allowance:
-			_fail("phantom water: depth exceeds surface-consistent allowance (I1)")
+			_fail("phantom water: depth exceeds corner-max fill-consistent allowance (I1)")
 			return
 
 	# Apron-ring regression (found during Plan 2 Task 3): inside the apron blend
@@ -533,6 +555,51 @@ func _run() -> void:
 	gen.ocean_offset = -0.10
 	gen._build_pipeline()
 	print("WIRING ok: land_default=%d land_offset+0.40=%d" % [land_default, land_shifted])
+
+	# --- Filling-plumbing probes (filling Task 2) ---
+	# Heights passthrough (the invisible-plumbing invariant): fill only adds;
+	# the world-shape contract numbers stay at their measured pre-fill values
+	# (land 0.359, max_h 647.2) — a fill leak into _pipeline_heights would
+	# shift them (passthrough is also structural: process() returns the
+	# heights argument unchanged).
+	var filled2: PackedFloat32Array = gen._pipeline_filled
+	if filled2.size() != gh2.size():
+		_fail("filled grid size mismatch")
+		return
+	for i in gh2.size():
+		if filled2[i] < gh2[i] - 1e-4:
+			_fail("filled < heights at %d" % i)
+			return
+	if absf(land_frac - 0.359) > 0.01 or absf(h_max - 647.2) > 5.0:
+		_fail("world-shape contract shifted (fill leaked into terrain?): land=%.3f max_h=%.1f" % [land_frac, h_max])
+		return
+	# Basin wetness: above-sea-level basins OUTSIDE the apron ring hold real
+	# standing water (a ring basin is zeroed by the flatten lerp — excluded).
+	var res2b: int = gen.pipeline_grid_res
+	var ws2: float = gen.world_size
+	var basin_count := 0
+	var basin_cells: Array = []
+	for i in filled2.size():
+		var bh: float = gh2[i]
+		if filled2[i] - bh < 1.0 or bh < wl2:
+			continue
+		var bix := int(i % res2b)
+		var biz := int(i / float(res2b))
+		var bx := (float(bix) / float(res2b - 1) - 0.5) * ws2
+		var bz := (float(biz) / float(res2b - 1) - 0.5) * ws2
+		if gen._flatten_amount(bx, bz) > 0.0:
+			continue
+		basin_count += 1
+		if basin_cells.size() < 32:
+			basin_cells.append(Vector2(bx, bz))
+	if basin_count < 16:
+		_fail("too few above-sea-level basins: %d (expected >= 16)" % basin_count)
+		return
+	for bc in basin_cells:
+		if gen.water_depth(bc.x, bc.y) <= 0.5:
+			_fail("basin standing water missing at (%.0f, %.0f)" % [bc.x, bc.y])
+			return
+	print("FILLING ok: basins=%d wet_checked=%d" % [basin_count, basin_cells.size()])
 
 	gen.regenerate()
 	if gen.chunk_count() != 0:
