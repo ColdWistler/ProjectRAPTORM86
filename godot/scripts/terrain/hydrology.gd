@@ -20,7 +20,8 @@ extends RefCounted
 ## - `heights` passes through UNCHANGED (the terrain surface stays the eroded
 ##   grid — filling is invisible plumbing).
 ## - D8 flow + accumulation run on `trace_surface(filled, heights)`
-##   (ancestral-channel routing crosses filled plateaus; see its ruling).
+##   (spill-ramp routing crosses filled basins; strict total order — see
+##   Rulings #3/#4 on that function).
 ## - River cell ⇔ `filled[i] >= water_level and accumulation[i] > river_threshold(n)`.
 ## - `water_depth[i]` (UNCLENCHED — the generator clamps after bilinear
 ##   sampling): filled basins store standing water `filled − heights` (honest
@@ -37,7 +38,7 @@ static func process(
 	_rng: RandomNumberGenerator,
 ) -> Dictionary:
 	var n := heights.size()
-	var trace := trace_surface(filled, heights)
+	var trace := trace_surface(filled, heights, res)
 	var accumulation := PackedFloat64Array()
 	accumulation.resize(n)
 	var outlet := PackedInt32Array()
@@ -49,14 +50,15 @@ static func process(
 			outlet[iz * res + ix] = _steepest_descent(trace, res, ix, iz)
 	# 2. Flow accumulation: route every cell's flow to its outlet, processing
 	#    highest cell first so upstream cells have contributed by the time a
-	#    cell is itself routed. Equal levels break by index => deterministic.
+	#    cell is itself routed. The Ruling-#4 routing surface is a strict total
+	#    order (unique float64 values), so descending-route order is a valid
+	#    topological order: every outlet edge strictly descends, the graph is
+	#    acyclic, and single-pass accumulation is exact.
 	var order := []  # generic Array: supports sort_custom (PackedInt32Array does not)
 	order.resize(n)
 	for i in n:
 		order[i] = i
 	order.sort_custom(func(a: int, b: int) -> bool:
-		if trace[a] == trace[b]:
-			return a < b
 		return trace[a] > trace[b])
 	for i in n:
 		accumulation[i] = 1.0
@@ -94,11 +96,11 @@ static func river_threshold(n: int) -> float:
 
 ## Index of the steepest-descent D8 neighbour, or -1 for a sink (local minimum,
 ## or a border cell where water leaves the world). Sinks pool into lakes/ocean.
-static func _steepest_descent(heights: PackedFloat32Array, res: int, ix: int, iz: int) -> int:
+static func _steepest_descent(route: PackedFloat64Array, res: int, ix: int, iz: int) -> int:
 	if ix == 0 or iz == 0 or ix == res - 1 or iz == res - 1:
 		return -1
 	var c := iz * res + ix
-	var hc: float = heights[c]
+	var hc: float = route[c]
 	var best := -1
 	var best_h := hc
 	for dz in range(-1, 2):
@@ -106,8 +108,11 @@ static func _steepest_descent(heights: PackedFloat32Array, res: int, ix: int, iz
 			if dx == 0 and dz == 0:
 				continue
 			var nc := (iz + dz) * res + (ix + dx)
-			var nh: float = heights[nc]
-			if nh < best_h:
+			var nh: float = route[nc]
+			# Strict descent wins; the Ruling-#4 total order makes exact ties
+			# unreachable, so the index tie-break is defence-in-depth only
+			# (it would keep outlets deterministic if a tie ever reappeared).
+			if nh < best_h or (nh == best_h and (best < 0 or nc < best)):
 				best_h = nh
 				best = nc
 	return best
@@ -116,30 +121,145 @@ static func _steepest_descent(heights: PackedFloat32Array, res: int, ix: int, iz
 # Depression filling + trace surface (filling-hydrology plan, Task 1)
 # --------------------------------------------------------------------------
 
-## Jitter amplitude (metres) for the trace surface's tie-break term.
-const EPS := 0.001
-## Ancestral-channel weight (ledgered ruling): on filled plateaus (Δfilled = 0)
-## this orders routing along the original eroded channels; real slope
-## differences dominate it by orders of magnitude, so terrain routing is
-## unchanged off-plateau.
-const HEIGHT_WEIGHT := 0.0001
+## Routing-surface constants (Ruling #4 — float64 route, strict total order):
+## - SPILL_RAMP: metres per cell of distance-to-spill — the gradient that lets
+##   rivers cross filled basins toward their spill points (Ruling #3).
+## - LEVEL_SPLIT: separation between the flooded (+) and non-flooded (−)
+##   surfaces at equal physical level, so a basin floor's dist-0 cell always
+##   descends to its rim (the exit) instead of tying with it.
+## - INDEX_TIE: per-cell term making every route value unique — a strict total
+##   order means no D8 ties, no cycles, and single-pass accumulation is exact
+##   (equal-route ties broke monotonicity no matter the sort direction).
+const SPILL_RAMP := 0.01
+const LEVEL_SPLIT := 0.001
+const INDEX_TIE := 0.000001
 
-## Deterministic index hash in [-0.5, 0.5) — tie-break jitter.
-## (GDScript ints are 64-bit; the Knuth multiplier stays in range.)
-static func eps_jitter(i: int) -> float:
-	return float((i * 2654435761) % 1000) / 1000.0 - 0.5
-
-## Routing surface for D8/accumulation: filled + ancestral-channel term +
-## tie-break jitter. Pure jitter would sprout ~2^-8 phantom sinks per plateau
-## cell (all 8 neighbour jitters higher); the HEIGHT_WEIGHT·heights term
-## routes plateau crossings along ancestral channels instead. Strict-descent
-## following in any field is acyclic.
-static func trace_surface(filled: PackedFloat32Array, heights: PackedFloat32Array) -> PackedFloat32Array:
-	var trace := PackedFloat32Array()
-	trace.resize(filled.size())
-	for i in filled.size():
-		trace[i] = filled[i] + HEIGHT_WEIGHT * heights[i] + EPS * eps_jitter(i)
-	return trace
+## Routing surface for D8/accumulation — Ruling #4 (a strict TOTAL ORDER):
+## route values are float64 and unique per cell, so every outlet edge strictly
+## descends: the outlet graph is acyclic and single-pass accumulation is exact
+## (equal-route ties broke monotonicity no matter the sort direction — a tie
+## edge can point to either index direction, and flat plateaus can 2-cycle).
+## - Non-flooded cells: route = heights − LEVEL_SPLIT + INDEX_TIE·(i/n).
+## - Flooded cells (filled > heights — basin floors filled to spill level):
+##   route = filled + SPILL_RAMP·dist + LEVEL_SPLIT + INDEX_TIE·(i/n), dist =
+##   8-neighbour BFS distance within the flooded component to its SPILL cell
+##   (the lowest-rim non-flooded neighbour; ties by cell index). Every
+##   basin-floor cell descends toward the spill, so trunk rivers cross basins
+##   instead of dying at ancestral ponds (Ruling #3's census: 79 of 173 river
+##   cells died at outlet −1 on pond floors). The LEVEL_SPLIT keeps a
+##   dist-0 floor cell strictly ABOVE its rim at the spill level, so the
+##   basin always drains over the rim instead of tying with it; the INDEX_TIE
+##   spread (≤ INDEX_TIE, normalized by n) stays orders of magnitude below
+##   SPILL_RAMP and LEVEL_SPLIT at every supported res (64..1024).
+## Deterministic: components/BFS scan in index order; spill ties by cell index.
+static func trace_surface(filled: PackedFloat32Array, heights: PackedFloat32Array, res: int) -> PackedFloat64Array:
+	var n := heights.size()
+	var route := PackedFloat64Array()
+	route.resize(n)
+	var tie_scale := INDEX_TIE / float(n)
+	for i in n:
+		route[i] = float(heights[i]) - LEVEL_SPLIT + tie_scale * float(i)
+	var flooded := PackedInt32Array()
+	flooded.resize(n)
+	var seen := PackedInt32Array()
+	seen.resize(n)
+	var queue := []
+	for i in n:
+		if filled[i] <= heights[i] + 1e-6 or seen[i] == 1:
+			continue
+		# --- Label the flooded component (set is order-independent). ---
+		queue.clear()
+		queue.append(i)
+		seen[i] = 1
+		var cells := []
+		var head := 0
+		while head < queue.size():
+			var c: int = queue[head]
+			head += 1
+			flooded[c] = 1
+			cells.append(c)
+			var cix := int(c % res)
+			var ciz := int(c / float(res))
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dz == 0:
+						continue
+					var nx := cix + dx
+					var nz := ciz + dz
+					if nx < 0 or nz < 0 or nx >= res or nz >= res:
+						continue
+					var nb := nz * res + nx
+					if filled[nb] > heights[nb] + 1e-6 and seen[nb] == 0:
+						seen[nb] = 1
+						queue.append(nb)
+		# --- Spill: the lowest-rim non-flooded neighbour (ties by cell index). ---
+		var spill := -1
+		var spill_filled := INF
+		for c in cells:
+			var cix2 := int(c % res)
+			var ciz2 := int(c / float(res))
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dz == 0:
+						continue
+					var nx2 := cix2 + dx
+					var nz2 := ciz2 + dz
+					if nx2 < 0 or nz2 < 0 or nx2 >= res or nz2 >= res:
+						continue
+					var nb2 := nz2 * res + nx2
+					if filled[nb2] > heights[nb2] + 1e-6:
+						continue # interior flooded cell
+					if filled[nb2] < spill_filled or (filled[nb2] == spill_filled and (spill < 0 or nb2 < spill)):
+						spill_filled = filled[nb2]
+						spill = nb2
+		# --- BFS distance from the spill cell within the component (FIFO via
+		# a head index — Array.pop_front would be O(n) per pop). ---
+		var dist := {}
+		queue.clear()
+		head = 0
+		for c in cells:
+			var cix3 := int(c % res)
+			var ciz3 := int(c / float(res))
+			var adjacent := false
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dz == 0:
+						continue
+					var nx3 := cix3 + dx
+					var nz3 := ciz3 + dz
+					if nx3 < 0 or nz3 < 0 or nx3 >= res or nz3 >= res:
+						continue
+					if nz3 * res + nx3 == spill:
+						adjacent = true
+						break
+				if adjacent:
+					break
+			if adjacent and not dist.has(c):
+				dist[c] = 0
+				queue.append(c)
+		while head < queue.size():
+			var c: int = queue[head]
+			head += 1
+			var d: int = dist[c]
+			var cix := int(c % res)
+			var ciz := int(c / float(res))
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dz == 0:
+						continue
+					var nx := cix + dx
+					var nz := ciz + dz
+					if nx < 0 or nz < 0 or nx >= res or nz >= res:
+						continue
+					var nb := nz * res + nx
+					if flooded[nb] == 1 and not dist.has(nb):
+						dist[nb] = d + 1
+						queue.append(nb)
+		# --- Apply the ramp (unreached cell — should not happen: the component
+		# is connected and the spill touches it — falls back to dist 0). ---
+		for c in cells:
+			route[c] = float(filled[c]) + SPILL_RAMP * float(dist.get(c, 0)) + LEVEL_SPLIT + tie_scale * float(c)
+	return route
 
 ## Planchon–Darboux-style priority flood as a minimax (bottleneck) Dijkstra —
 ## ledgered ruling: seeding ALL cells and finalizing on first pop leaves pits

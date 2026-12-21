@@ -1,8 +1,9 @@
 extends SceneTree
-## Headless validation for the Planchon-Darboux fill + eps trace surface
-## (filling Task 1). Pure grid math: synthetic pits with hand-derived spill
-## literals, the amended no-phantom-sink invariant (ancestral-channel term),
-## jitter bounds, determinism, and the fill-time canary.
+## Headless validation for the Planchon-Darboux fill + routing surface
+## (filling Task 1, restated by Ruling #3 — the jitter bounds are gone; the
+## trace surface is now spill-ramp routing). Pure grid math: synthetic pits
+## with hand-derived spill literals, the no-phantom-sink invariant,
+## determinism, and the fill-time canary.
 ##
 ## GOTCHA (ledgered): a preload const of hydrology.gd makes the PARSER resolve
 ## the TerrainHydrology class — calls to not-yet-existing statics are parse
@@ -10,10 +11,6 @@ extends SceneTree
 ## + has_method guards is the RED-safe pattern.
 
 const NoiseScript := preload("res://scripts/terrain/noise.gd")
-
-## EPS is 0.001 per the Task-1 interface (literal here — class-constant access
-## on a preload const would parse-error the same way).
-const EPS_EXPECTED := 0.001
 
 const HYDROLOGY_PATH := "res://scripts/terrain/hydrology.gd"
 
@@ -90,7 +87,7 @@ func _run() -> void:
 		if filled64[i] < h64[i] - 1e-4:
 			_fail("noise grid: filled[%d] < heights" % i)
 			return
-	var trace64 = hydro.trace_surface(filled64, h64)
+	var trace64 = hydro.trace_surface(filled64, h64, res64)
 	for si in 64:
 		var start := (si * 997) % (res64 * res64)
 		var c := start
@@ -128,29 +125,17 @@ func _run() -> void:
 			_fail("phantom sink: sample %d (cell %d) ended at a dry trace local minimum" % [si, start])
 			return
 
-	# --- Section 3: jitter bounds + determinism ---
-	var zeros := PackedFloat32Array()
-	zeros.resize(h64.size())
-	var trace_z = hydro.trace_surface(filled64, zeros)
-	for i in h64.size():
-		if absf(trace_z[i] - filled64[i]) > EPS_EXPECTED / 2.0 + 1e-4:
-			_fail("jitter bound violated at %d: diff=%f" % [i, trace_z[i] - filled64[i]])
-			return
+	# --- Section 3: determinism (Ruling #3 removed the jitter — bounds gone) ---
 	var filled64b = hydro.fill(h64, wl, res64)
 	for i in h64.size():
 		if filled64b[i] != filled64[i]:
 			_fail("fill is not deterministic at %d" % i)
 			return
-	var trace64b = hydro.trace_surface(filled64, h64)
+	var trace64b = hydro.trace_surface(filled64, h64, res64)
 	for i in h64.size():
 		if trace64b[i] != trace64[i]:
 			_fail("trace_surface is not deterministic at %d" % i)
 			return
-	var j1: float = hydro.eps_jitter(12345)
-	var j2: float = hydro.eps_jitter(12345)
-	if j1 != j2 or j1 < -0.5 or j1 >= 0.5:
-		_fail("eps_jitter not deterministic/bounded")
-		return
 
 	# --- Section 4: perf canary (256x256) ---
 	var res256 := 256

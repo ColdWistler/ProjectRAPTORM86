@@ -115,6 +115,21 @@ Failure modes the spec implies that headless tests can't fully catch — each pi
     ```
   - `RIVER_SOURCE_HEIGHT_FRAC` deleted; `cell_center`, `MIN_REACH`, `LIFT`, `MIN_WIDTH`, `MAX_WIDTH` kept.
 
+**Execution addendum (Rulings #3/#4 — scope grew to `hydrology.gd`, ledgered):**
+the traced reaches exposed two routing-surface defects the walker-era design
+never faced. (1) The Task-1 jitter + ancestral-channel surface trapped trunk
+rivers at filled pond floors (census: 79/173 river cells died at outlet −1
+there). (2) Equal-level routing is unsound: the D8 index tie-break can point
+to a higher index and flat plateaus can 2-cycle, so single-pass accumulation
+undercounts no matter the sort direction. Fix: `trace_surface` rewritten as a
+strict total order in float64 — non-flooded `heights − LEVEL_SPLIT +
+INDEX_TIE·(i/n)`; flooded `filled + SPILL_RAMP·dist + LEVEL_SPLIT +
+INDEX_TIE·(i/n)` (dist = BFS distance-to-spill within the flooded component);
+`eps_jitter`/`HEIGHT_WEIGHT`/`EPS` retired; accumulation sort simplifies to
+pure descending route; rivers descent invariant restated strict. Measured
+longest real reach **49 cells** (probe ≥ 15 pinned from this measurement,
+ledgered); fill_ms 991.
+
 - [ ] **Step 1: Rewrite the failing test** — `validate_rivers.gd`:
   - Guard: `has_method("trace_rivers")` false → `_fail`; also assert the walker is GONE: `has_method("generate_rivers")` must be FALSE after implementation (pre-implementation this assertion fails — that's the retirement pin; sequence it after the trace_rivers guard so RED is clean).
   - *Synthetic valley (tracer invariants on a hand-designed grid — exact grid is a builder call; it must have a dendritic shape with ≥1 confluence):* every non-blocked river cell claimed EXACTLY once; strict descent on `trace_surface(filled)` along every reach; valid terminations (border / `filled < water_level` outlet / non-river outlet / claimed-by-another-reach / blocked); ≥ 1 reach of length ≥ 4; determinism (two runs identical).

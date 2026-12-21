@@ -21,9 +21,6 @@ const RiverRibbonsScript := preload("res://scripts/terrain/river_ribbons.gd")
 const WorldShapeScript := preload("res://scripts/terrain/world_shape.gd")
 const SPLAT_SHADER_PATH := "res://shaders/terrain_splat.gdshader"
 const RIVER_SHADER_PATH := "res://shaders/river_pixel.gdshader"
-## River source-altitude knob (Plan 3 Task 4 tuning): sources need
-## heights >= water_level + frac * height_multiplier.
-const RIVER_SOURCE_HEIGHT_FRAC := 0.30
 ## Continentalness distribution matching (world-shape Task 2): a 2-octave FBM
 ## concentrates around 0.5 (measured [0.30, 0.72] on the default world) — far
 ## too narrow to drive the [0,1] gate. Expand around the midpoint so the
@@ -609,18 +606,18 @@ func _cell_blocked(cell: int) -> bool:
 	var xz := RiverRibbonsScript.cell_center(int(cell % res), int(cell / res), res, world_size)
 	return _flatten_amount(xz.x, xz.y) > 0.0
 
-## Rebuild the river ribbons (Plan 3): generate the seeded descent paths and
-## the merged strip mesh, swap them into the generator-owned RiverRibbons node.
-## Called at the end of every pipeline build (debounced like everything else).
-## Ribbons are generator-owned so the Terrain preview and the flight world get
-## identical rivers by construction; _river_paths is the Plan 5 input.
+## Rebuild the river ribbons (filling plan Task 3): trace the reaches from the
+## filled-grid D8 network and build the merged strip mesh, swap them into the
+## generator-owned RiverRibbons node. Called at the end of every pipeline build
+## (debounced like everything else). Ribbons are generator-owned so the Terrain
+## preview and the flight world get identical rivers by construction;
+## _river_paths (cell-index chains) is the Plan 5 carving/crash input.
 func _rebuild_ribbons() -> void:
 	if _pipeline_heights.size() != pipeline_grid_res * pipeline_grid_res:
 		return # grid not ready (same fallback pattern as water_depth)
-	var h_min := water_level + RIVER_SOURCE_HEIGHT_FRAC * height_multiplier
-	var paths := RiverRibbonsScript.generate_rivers(_pipeline_heights, water_level, pipeline_grid_res, noise_seed, h_min, Callable(self, "_cell_blocked"))
-	_river_paths = paths
-	var rib_mesh := RiverRibbonsScript.build_ribbon_mesh(paths, _pipeline_heights, pipeline_grid_res, world_size)
+	var reaches := RiverRibbonsScript.trace_rivers(_pipeline_filled, water_level, _pipeline_outlet, _pipeline_accum, _ribbon_threshold, Callable(self, "_cell_blocked"))
+	_river_paths = reaches
+	var rib_mesh := RiverRibbonsScript.build_ribbon_mesh(reaches, _pipeline_filled, _pipeline_accum, _ribbon_threshold, pipeline_grid_res, world_size)
 	if _ribbons == null or not is_instance_valid(_ribbons):
 		_ribbons = MeshInstance3D.new()
 		_ribbons.name = "RiverRibbons"

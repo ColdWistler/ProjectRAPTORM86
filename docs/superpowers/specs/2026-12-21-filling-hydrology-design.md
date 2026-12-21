@@ -139,6 +139,25 @@ linked, or ported; the MIT-clean constraint is untouched).
   "toward lakes/ocean". Valid steps keep the water floor:
   `trace[n] < trace[cur] and trace[n] >= water_level` (termination = shore /
   border / ancestral pond / blocked-apron).
+- **Routing surface v3 — SUPERSEDED during Task-3 execution (Rulings #3/#4,
+  ledgered).** The jitter + ancestral-channel surface trapped trunk rivers at
+  filled pond floors (census: 79 of 173 river cells died at outlet −1 on
+  `filled > heights` cells — the HEIGHT_WEIGHT term made pond floors the
+  lowest trace point, inverting relief so flow converged and stalled). And
+  equal-level routing is unsound in general: the D8 index tie-break can point
+  to a higher index, and flat plateaus can 2-cycle — no accumulation sort
+  direction fixes a cyclic graph. Final surface: a **strict total order** in
+  float64 — non-flooded: `heights − LEVEL_SPLIT + INDEX_TIE·(i/n)`; flooded
+  (filled > heights): `filled + SPILL_RAMP·dist + LEVEL_SPLIT + INDEX_TIE·(i/n)`
+  with `dist` = BFS distance within the flooded component to its spill cell
+  (lowest-rim non-flooded neighbour, index tie-break). SPILL_RAMP = 0.01
+  m/cell lets trunk rivers cross basins toward their spill; LEVEL_SPLIT keeps
+  dist-0 floor cells strictly above their rim at the spill (else a
+  lowest-tie dist-0 cell becomes a phantom route sink); INDEX_TIE = 1e-6
+  normalized by n (spread ≤ 1e-6 at every res 64..1024 — orders of magnitude
+  below SPILL_RAMP/LEVEL_SPLIT). Unique values ⇒ every outlet edge strictly
+  descends ⇒ acyclic + exact single-pass accumulation. Measured: longest real
+  reach 7 → 49 cells. `eps_jitter`/`HEIGHT_WEIGHT`/`EPS` retired.
 - **Hydrology runs on the trace surface**: D8 outlets + accumulation on
   `trace_surface`; river cells = `filled[i] >= water_level and
   accumulation[i] > river_threshold(i2)`; the river depth formula is unchanged

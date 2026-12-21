@@ -1,280 +1,301 @@
 extends SceneTree
-## Headless validation for the synthetic river generator (Plan 3 Task 1).
-##
-## Two sections: a synthetic cone grid (hand-checkable descent) and the real
-## default world through the generator's pipeline. Property-based invariants
-## derived from the generator's contract — not from its own output:
-##   - paths strictly descend and never enter water
-##   - paths never touch blocked cells (the apron ring) or leave the world
-##   - termination validity (border / shore / sink / blocked / max_length)
-##   - determinism: same seed => identical paths; different seed => different
-##   - width_at is monotone, bounded, and clamped
+## Headless validation for traced river reaches + the ribbon mesh (filling
+## Task 3). The synthetic walker is retired; rivers trace from the filled-grid
+## D8 network. Property-based invariants from the tracer's contract:
+##   - every non-blocked river cell claimed EXACTLY once (coverage)
+##   - reaches strictly descend on the trace surface
+##   - valid terminations (border / standing water / confluence / blocked)
+##   - >= 1 reach reaches standing water or the border (the plan's point)
+##   - determinism: same grids => identical reaches
+##   - width_for contract + mesh builder on the new signature + retirement pin
 
 const TerrainGeneratorScript := preload("res://scripts/terrain/terrain_generator.gd")
+const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 const RIBBONS_PATH := "res://scripts/terrain/river_ribbons.gd"
-const DEF_MAX_LENGTH := 64
 
 func _init() -> void:
 	_run.call_deferred()
 
 func _run() -> void:
-	# Clean-red guard: river_ribbons.gd must exist before we touch its API.
-	# Runtime load() — a top-level preload of a missing file would break this
-	# script's own load.
 	var ribbons_script = load(RIBBONS_PATH)
 	if ribbons_script == null:
-		_fail("river_ribbons.gd not implemented (load returned null)")
+		_fail("river_ribbons.gd failed to load")
+		return
+	if not ribbons_script.has_method("trace_rivers"):
+		_fail("RiverRibbons.trace_rivers not implemented (Task 3)")
 		return
 
-	# --- Section 1: synthetic cone ------------------------------------------
-	# Chebyshev cone peaking at (8,8): strictly descending outward, no sinks,
-	# no water (water_level far below). h_min 300 => sources within d <= 4.
-	var res := 16
-	var heights := PackedFloat32Array()
-	heights.resize(res * res)
-	for iz in res:
-		for ix in res:
-			heights[ix + iz * res] = 400.0 - 25.0 * maxi(absi(ix - 8), absi(iz - 8))
-	var water_level := -1000.0
-	var h_min := 300.0
-	var params := {"source_count": 8, "source_spacing": 4}
+	# --- Section 1: synthetic dendritic valley (tracer invariants) ---
+	# Funnel: h = 200 - 5*iz + 10*|ix-8| on 16x16 — walls steepest-descent
+	# valley-ward, the trunk (ix=8) flows south to the border. Accumulation
+	# crosses the threshold (4) forming west/east wall bands + the trunk;
+	# heads spawn reaches; the first trunk-claiming reach makes the rest
+	# terminate at confluences. Hand-derived: longest reach ~20 cells.
+	var res_s := 16
+	var heights_s := PackedFloat32Array()
+	heights_s.resize(res_s * res_s)
+	for iz in res_s:
+		for ix in res_s:
+			heights_s[ix + iz * res_s] = 200.0 - 5.0 * iz + 10.0 * absf(ix - 8)
+	var wl_s := -1000.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	var filled_s = TerrainHydrologyScript.fill(heights_s, wl_s, res_s)
+	var hydro_s: Dictionary = TerrainHydrologyScript.process(heights_s, filled_s, res_s, 100.0, wl_s, rng)
+	var outlet_s: PackedInt32Array = hydro_s["outlet"]
+	var accum_s: PackedFloat64Array = hydro_s["accumulation"]
+	var thr_s: float = hydro_s["river_threshold"]
 	var no_block := func(_cell: int) -> bool:
 		return false
+	var reaches_s: Array = ribbons_script.trace_rivers(filled_s, wl_s, outlet_s, accum_s, thr_s, no_block)
+	if reaches_s.is_empty():
+		_fail("synthetic funnel produced no reaches")
+		return
+	if not _check_invariants(reaches_s, filled_s, heights_s, outlet_s, accum_s, thr_s, wl_s, no_block, res_s, "synthetic"):
+		return
+	var confluences := _confluence_count(reaches_s, outlet_s)
+	if confluences < 1:
+		_fail("synthetic grid has no confluence terminations (dendritic pin)")
+		return
+	var longest_s := 0
+	for r in reaches_s:
+		longest_s = maxi(longest_s, r.size())
+	if longest_s < 4:
+		_fail("synthetic: no reach of length >= 4 (longest=%d)" % longest_s)
+		return
+	print("SYNTH ok: reaches=", reaches_s.size(), " longest=", longest_s, " confluences=", confluences)
 
-	var paths: Array = ribbons_script.generate_rivers(heights, water_level, res, 1, h_min, no_block, params)
-	if paths.is_empty():
-		_fail("synthetic cone produced no paths")
-		return
-	if not _check_descent(paths, heights, water_level, "cone"):
-		return
-	# Unblocked cone: every path runs to the world border (no sinks exist).
-	for p in paths:
-		var path: PackedInt32Array = p
-		var last: int = path[path.size() - 1]
-		var ix := int(last % res)
-		var iz := int(last / float(res))
-		if ix != 0 and iz != 0 and ix != res - 1 and iz != res - 1:
-			_fail("cone path ended off-border at cell %d (step %d)" % [last, path.size()])
-			return
-	# Blocked ring (Chebyshev distance == 6): no path may touch it.
-	var ring_block := func(cell: int) -> bool:
-		var cix := int(cell % res)
-		var ciz := int(cell / float(res))
-		return maxi(absi(cix - 8), absi(ciz - 8)) == 6
-	var blocked_paths: Array = ribbons_script.generate_rivers(heights, water_level, res, 1, h_min, ring_block, params)
-	if blocked_paths.is_empty():
-		_fail("blocked-ring cone produced no paths")
-		return
-	if not _check_descent(blocked_paths, heights, water_level, "cone-blocked"):
-		return
-	for p in blocked_paths:
-		var path: PackedInt32Array = p
-		for c in path:
-			if ring_block.call(c):
-				_fail("path touches the blocked ring at cell %d" % c)
-				return
-		if not _path_terminates_validly(path, heights, water_level, res, ring_block, DEF_MAX_LENGTH):
-			_fail("blocked-ring path ended invalidly at cell %d" % path[path.size() - 1])
-			return
-
-	# --- Section 2: width_at contract ----------------------------------------
-	var w0: float = ribbons_script.width_at(0.0)
-	var w1: float = ribbons_script.width_at(1.0)
-	var wmid: float = ribbons_script.width_at(0.5)
-	if w0 >= wmid or wmid >= w1 or w0 < 1.0 or w1 > 20.0:
-		_fail("width_at not monotone/bounded (0=%f mid=%f 1=%f)" % [w0, wmid, w1])
-		return
-	if ribbons_script.width_at(-1.0) != w0 or ribbons_script.width_at(2.0) != w1:
-		_fail("width_at does not clamp out-of-range t")
-		return
-
-	# --- Section 3: determinism (cone) ---------------------------------------
-	var again: Array = ribbons_script.generate_rivers(heights, water_level, res, 1, h_min, no_block, params)
-	if again != paths:
-		_fail("generator is not deterministic for the same seed")
-		return
-	var other_seed: Array = ribbons_script.generate_rivers(heights, water_level, res, 2, h_min, no_block, params)
-	if other_seed == paths:
-		_fail("different seeds produced identical paths (seed not wired?)")
-		return
-
-	# --- Section 4: the real default world -----------------------------------
+	# --- Section 2: real world ---
 	var gen = TerrainGeneratorScript.new()
 	root.add_child(gen)
 	gen._ready()
 	gen._build_pipeline()
-	if gen.get("_pipeline_heights") == null:
-		_fail("generator pipeline heights missing")
+	if gen.get("_pipeline_filled") == null:
+		_fail("generator grids missing (filling plumbing)")
 		return
-	var gh: PackedFloat32Array = gen._pipeline_heights
-	var gwl: float = gen.water_level
+	var filled = gen._pipeline_filled
+	var heights = gen._pipeline_heights
+	var outlet: PackedInt32Array = gen._pipeline_outlet
+	var accum: PackedFloat64Array = gen._pipeline_accum
+	var thr: float = gen._ribbon_threshold
+	var wl: float = gen.water_level
 	var gres: int = gen.pipeline_grid_res
 	var gws: float = gen.world_size
-	var gh_min: float = gwl + 0.30 * gen.height_multiplier
-	# Ground-truth ring predicate, computed INDEPENDENTLY of the production
-	# blocker (_cell_blocked): ix = cell % res, iz = cell / res. (Review
-	# finding: this lambda once transposed the axes — cell / gres for ix —
-	# which made the exclusion vacuous and left _cell_blocked untested.)
-	var ring_real := func(cell: int) -> bool:
+	var ring := func(cell: int) -> bool:
 		var cix := int(cell % gres)
 		var ciz := int(cell / float(gres))
 		var xz: Vector2 = ribbons_script.cell_center(cix, ciz, gres, gws)
 		return gen._flatten_amount(xz.x, xz.y) > 0.0
-	# Pin the production blocker to ground truth over the whole grid, then
-	# generate THROUGH it (test distribution == flight distribution).
-	for c in gh.size():
-		if gen._cell_blocked(c) != ring_real.call(c):
-			_fail("production _cell_blocked disagrees with ground truth at cell %d" % c)
-			return
-	var prod_block := Callable(gen, "_cell_blocked")
-	var real_paths: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, prod_block)
-	if real_paths.is_empty():
-		_fail("real world produced no river paths")
+	var reaches: Array = ribbons_script.trace_rivers(filled, wl, outlet, accum, thr, ring)
+	if reaches.is_empty():
+		_fail("real world produced no river reaches")
 		return
-	if not _check_descent(real_paths, gh, gwl, "real"):
+	if not _check_invariants(reaches, filled, heights, outlet, accum, thr, wl, ring, gres, "real"):
+		return
+	# The point of the plan: >= 1 reach terminates at standing water or the
+	# border (not on dry land).
+	var reached_water := false
+	for r in reaches:
+		var reach: PackedInt32Array = r
+		var o: int = outlet[reach[reach.size() - 1]]
+		if o < 0:
+			reached_water = true # border / trace-local-min (ancestral pond)
+		elif filled[o] < wl or filled[o] > heights[o]:
+			reached_water = true # standing water (ocean/lake/pond)
+	if not reached_water:
+		_fail("no reach terminates at standing water or the border (rivers die inland?)")
 		return
 	var longest := 0
-	for p in real_paths:
-		var path: PackedInt32Array = p
-		longest = maxi(longest, path.size())
-		for c in path:
-			if ring_real.call(c):
-				_fail("real path touches the apron ring at cell %d" % c)
-				return
-		if not _path_terminates_validly(path, gh, gwl, gres, ring_real, DEF_MAX_LENGTH):
-			_fail("real path ended invalidly at cell %d" % path[path.size() - 1])
-			return
-	var real_again: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, prod_block)
-	if real_again != real_paths:
-		_fail("real-world generation is not deterministic for the same seed")
+	for r in reaches:
+		longest = maxi(longest, r.size())
+	if longest < 15:
+		_fail("longest reach %d cells < 15 (continent-scale rivers?) — tune I2" % longest)
 		return
-	print("REAL ok: paths=", real_paths.size(), " longest=", longest, " h_min=", gh_min)
-	print("CONE ok: paths=", paths.size(), " blocked-ring paths=", blocked_paths.size())
+	var reaches2: Array = ribbons_script.trace_rivers(filled, wl, outlet, accum, thr, ring)
+	if reaches2 != reaches:
+		_fail("tracing is not deterministic")
+		return
+	print("REAL ok: reaches=", reaches.size(), " longest=", longest, " thr=", thr)
 
-	# --- Section 5: mesh builder (Task 2) ------------------------------------
-	if not ribbons_script.has_method("build_ribbon_mesh"):
-		_fail("build_ribbon_mesh not implemented (Task 2)")
+	# --- Section 3: width_for contract ---
+	var w0: float = ribbons_script.width_for(thr + 0.001, thr)
+	if absf(w0 - 2.0) > 0.01:
+		_fail("width_for near threshold: %f expected ~2.0" % w0)
 		return
-	var build_t0 := Time.get_ticks_msec()
-	var mesh_paths: Array = ribbons_script.generate_rivers(gh, gwl, gres, gen.noise_seed, gh_min, prod_block)
-	var mesh: ArrayMesh = ribbons_script.build_ribbon_mesh(mesh_paths, gh, gres, gws)
-	var build_ms := Time.get_ticks_msec() - build_t0
+	if ribbons_script.width_for(2.0 * thr, thr) >= ribbons_script.width_for(4.0 * thr, thr):
+		_fail("width_for not monotone in accum")
+		return
+	var we: float = ribbons_script.width_for(2.718281828 * thr, thr)
+	if absf(we - 3.6) > 0.01:
+		_fail("width_for(e*thr) = %f expected ~3.6" % we)
+		return
+	for mult in [1.0, 10.0, 100.0, 10000.0, 1000000.0]:
+		var w = ribbons_script.width_for(mult * thr, thr) # untyped: dynamic script call
+		if w < 2.0 or w > 14.0:
+			_fail("width_for out of bounds: %f" % w)
+			return
+
+	# --- Section 4: mesh (new signature) ---
+	if not ribbons_script.has_method("build_ribbon_mesh"):
+		_fail("build_ribbon_mesh missing")
+		return
+	var t0 := Time.get_ticks_msec()
+	var mesh = ribbons_script.build_ribbon_mesh(reaches, filled, accum, thr, gres, gws)
+	var mesh_ms := Time.get_ticks_msec() - t0
 	if mesh == null or mesh.get_surface_count() != 1:
 		_fail("build_ribbon_mesh did not return a single-surface mesh")
 		return
-	var arrays := mesh.surface_get_arrays(0)
+	var arrays = mesh.surface_get_arrays(0) # untyped: mesh is dynamic
 	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
 	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
 	var idxs: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
 	if verts.is_empty() or verts.size() % 4 != 0 or idxs.size() != verts.size() / 4 * 6:
-		_fail("mesh arrays inconsistent (verts=%d idx=%d) — if verts==0 no path reached MIN_REACH (tuning signal)" % [verts.size(), idxs.size()])
+		_fail("mesh arrays inconsistent (verts=%d idx=%d)" % [verts.size(), idxs.size()])
 		return
-	if uvs.size() != verts.size() or norms.size() != verts.size():
-		_fail("normals/UVs missing or wrong size")
+	if uvs.size() != verts.size():
+		_fail("UV array missing")
 		return
-	for i in verts.size():
-		# Tolerant, not exact: Godot 4.8's ArrayMesh roundtrip perturbs stored
-		# up-normals by exactly -2^-16 in z (engine behaviour, scale-independent
-		# — verified with a minimal mesh; ledger ruling). 1e-3 still catches any
-		# genuinely wrong/flipped normal (off by O(1)).
-		if norms[i].distance_to(Vector3.UP) > 0.001:
-			_fail("normal %d does not face up: %s" % [i, str(norms[i])])
+	# y == filled[cell] + LIFT at the first reach's first quad endpoints.
+	var first_reach: PackedInt32Array = reaches[0]
+	while first_reach.size() < 2:
+		reaches.remove_at(0)
+		if reaches.is_empty():
+			_fail("no reach with >= 2 cells for the mesh y-check")
 			return
-	# u strictly increases along every quad (arc length at the far end > near).
+		first_reach = reaches[0]
+	var y_expect0: float = filled[first_reach[0]] + 0.3
+	var y_expect1: float = filled[first_reach[1]] + 0.3
+	if absf(verts[0].y - y_expect0) > 1e-3 or absf(verts[2].y - y_expect1) > 1e-3:
+		_fail("ribbon y != filled+LIFT (got %.3f/%.3f want %.3f/%.3f)" % [verts[0].y, verts[2].y, y_expect0, y_expect1])
+		return
+	# u strictly increases along every quad.
 	for b in verts.size() / 4:
 		if uvs[4 * b + 2].x <= uvs[4 * b].x:
 			_fail("quad %d: u does not increase along the path" % b)
 			return
-	# Ring assertion: no vertex inside the apron-ring box shrunk by MAX_WIDTH/2
-	# (quad endpoints are cell centres offset laterally by up to half the width;
-	# allowed centres are |x| >= 1800, |z| >= 600 — ledger ruling).
+	# Ring box (lateral-margin ruling): no vertex inside.
 	for v in verts:
 		if absf(v.x) < 1793.0 and absf(v.z) < 593.0:
 			_fail("ribbon vertex inside the apron ring: %s" % str(v))
 			return
-	# Determinism: two builds are identical.
-	var mesh2: ArrayMesh = ribbons_script.build_ribbon_mesh(mesh_paths, gh, gres, gws)
-	var arrays2 := mesh2.surface_get_arrays(0)
+	# Determinism: two builds identical.
+	var mesh2 = ribbons_script.build_ribbon_mesh(reaches, filled, accum, thr, gres, gws)
+	var arrays2 = mesh2.surface_get_arrays(0)
 	if arrays2[Mesh.ARRAY_VERTEX] != verts or arrays2[Mesh.ARRAY_INDEX] != idxs:
 		_fail("mesh build is not deterministic")
 		return
 	# MIN_REACH filter: 1- and 2-cell paths produce nothing; the 4-cell path
-	# produces 3 quads = 12 verts (the brief's "8" was an arithmetic slip).
-	var tiny_h := PackedFloat32Array()
-	tiny_h.resize(16)
+	# produces 3 quads = 12 verts.
+	var tiny_filled := PackedFloat32Array()
+	tiny_filled.resize(16)
+	var tiny_accum := PackedFloat64Array()
+	tiny_accum.resize(16)
 	for i in 16:
-		tiny_h[i] = 100.0 - float(i)
+		tiny_filled[i] = 100.0
+		tiny_accum[i] = 100.0
 	var tiny_paths: Array = [
 		PackedInt32Array([0]),
 		PackedInt32Array([0, 1]),
 		PackedInt32Array([0, 1, 2, 3]),
 	]
-	var tiny_mesh: ArrayMesh = ribbons_script.build_ribbon_mesh(tiny_paths, tiny_h, 4, 1600.0)
+	var tiny_mesh = ribbons_script.build_ribbon_mesh(tiny_paths, tiny_filled, tiny_accum, 4.0, 4, 1600.0)
 	var tiny_verts: PackedVector3Array = tiny_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 	if tiny_verts.size() != 12:
 		_fail("MIN_REACH filter wrong: verts=%d (expected 12)" % tiny_verts.size())
 		return
-	# Width bounds across real path lengths (MIN_WIDTH..MAX_WIDTH contract).
-	for p in real_paths:
-		var path: PackedInt32Array = p
-		var plen := path.size()
-		for i in plen:
-			var w = ribbons_script.width_at(float(i) / float(maxi(plen - 1, 1))) # untyped: dynamic script call
-			if w < 2.0 or w > 14.0:
-				_fail("width out of bounds: %f" % w)
-				return
-	if build_ms >= 5000:
-		_fail("generate+build took %d ms (5 s canary)" % build_ms)
+	if mesh_ms >= 5000:
+		_fail("trace+mesh took %d ms (canary >= 5000)" % mesh_ms)
 		return
-	print("MESH ok: verts=", verts.size(), " idx=", idxs.size(), " build_ms=", build_ms)
+	print("MESH ok: verts=", verts.size(), " idx=", idxs.size(), " mesh_ms=", mesh_ms)
 
+	# --- Section 5: retirement pin (the walker is GONE) ---
+	if ribbons_script.has_method("generate_rivers"):
+		_fail("synthetic walker generate_rivers still present — retirement pin (Task 3)")
+		return
+	if ribbons_script.has_method("width_at"):
+		_fail("width_at(progress) still present — retirement pin (Task 3)")
+		return
+
+	print("RIVERS ok")
 	_pass()
 
-## Strict descent + never-in-water + valid start, for every path.
-func _check_descent(paths: Array, heights: PackedFloat32Array, water_level: float, label: String) -> bool:
-	for pi in paths.size():
-		var path: PackedInt32Array = paths[pi]
-		if path.is_empty():
-			_fail("%s: empty path %d" % [label, pi])
+## River-cell predicate (mirrors the tracer's mask).
+func _is_river(cell: int, filled: PackedFloat32Array, accum: PackedFloat64Array, thr: float, wl: float, is_blocked: Callable) -> bool:
+	return filled[cell] >= wl and accum[cell] > thr and not is_blocked.call(cell)
+
+## Shared invariant suite: exact coverage, strict trace-surface descent,
+## valid terminations. Returns false (after _fail) on the first violation.
+func _check_invariants(reaches: Array, filled: PackedFloat32Array, heights: PackedFloat32Array, outlet: PackedInt32Array, accum: PackedFloat64Array, thr: float, wl: float, is_blocked: Callable, res: int, label: String) -> bool:
+	var n := filled.size()
+	var river := {}
+	for i in n:
+		if _is_river(i, filled, accum, thr, wl, is_blocked):
+			river[i] = true
+	var trace = TerrainHydrologyScript.trace_surface(filled, heights, res)
+	# Pass 1: coverage claims + descent.
+	var claim_count := {}
+	var claim_reach := {}
+	for ri in reaches.size():
+		var reach: PackedInt32Array = reaches[ri]
+		if reach.is_empty():
+			_fail("%s: empty reach at %d" % [label, ri])
 			return false
-		if heights[path[0]] < water_level:
-			_fail("%s: path %d starts underwater" % [label, pi])
+		for k in range(1, reach.size()):
+			# Strictly descending: Ruling #4's routing surface is a strict total
+			# order (unique float64 route values), so every outlet edge descends
+			# — no equal-level or ascending steps are possible.
+			if trace[reach[k]] >= trace[reach[k - 1]]:
+				_fail("%s: reach %d does not descend on the routing surface at step %d" % [label, ri, k])
+				return false
+		for c in reach:
+			if not river.has(c):
+				_fail("%s: reach %d claims non-river cell %d" % [label, ri, c])
+				return false
+			claim_count[c] = claim_count.get(c, 0) + 1
+			claim_reach[c] = ri
+	# Pass 2: terminations (need the full claim map — confluence ends are valid).
+	for ri in reaches.size():
+		var reach: PackedInt32Array = reaches[ri]
+		var last: int = reach[reach.size() - 1]
+		var o: int = outlet[last]
+		if o < 0:
+			continue # border / trace-local-min (ancestral pond — standing water)
+		if is_blocked.call(o):
+			continue # causeway damming
+		if _is_river(o, filled, accum, thr, wl, is_blocked):
+			# River outlet: valid ONLY as a confluence (claimed by another reach).
+			if not claim_reach.has(o) or claim_reach[o] == ri:
+				_fail("%s: reach %d stops mid-river at unclaimed/own cell %d" % [label, ri, o])
+				return false
+		else:
+			# Non-river outlet: valid only as standing water (ocean/lake/pond).
+			if filled[o] >= wl and filled[o] <= heights[o]:
+				_fail("%s: reach %d ends on dry land at %d" % [label, ri, o])
+				return false
+	# Pass 3: exact coverage.
+	for c in river:
+		if claim_count.get(c, 0) != 1:
+			_fail("%s: river cell %d claimed %d times (expected exactly 1)" % [label, c, claim_count.get(c, 0)])
 			return false
-		for k in range(1, path.size()):
-			if heights[path[k]] >= heights[path[k - 1]]:
-				_fail("%s: path %d ascends or stalls at step %d" % [label, pi, k])
-				return false
-			if heights[path[k]] < water_level:
-				_fail("%s: path %d enters water at step %d" % [label, pi, k])
-				return false
+	if claim_count.size() != river.size():
+		_fail("%s: claimed %d cells but %d river cells exist" % [label, claim_count.size(), river.size()])
+		return false
 	return true
 
-## A path ends validly at: max_length, the world border, or a cell with no
-## valid next step (shore: all lower neighbours underwater; sink: none lower;
-## blocked: all lower neighbours excluded).
-func _path_terminates_validly(path: PackedInt32Array, heights: PackedFloat32Array, water_level: float, res: int, is_blocked: Callable, max_length: int) -> bool:
-	if path.size() >= max_length:
-		return true
-	var last: int = path[path.size() - 1]
-	var ix := int(last % res)
-	var iz := int(last / float(res))
-	if ix == 0 or iz == 0 or ix == res - 1 or iz == res - 1:
-		return true
-	for dz in range(-1, 2):
-		for dx in range(-1, 2):
-			if dx == 0 and dz == 0:
-				continue
-			var nx := ix + dx
-			var nz := iz + dz
-			if nx < 0 or nz < 0 or nx >= res or nz >= res:
-				continue
-			var n := nz * res + nx
-			if is_blocked.call(n):
-				continue
-			if heights[n] < heights[last] and heights[n] >= water_level:
-				return false # a valid step existed — the path ended early
-	return true
+## Reaches whose last cell's outlet is claimed by ANOTHER reach (confluences).
+func _confluence_count(reaches: Array, outlet: PackedInt32Array) -> int:
+	var claim_reach := {}
+	for ri in reaches.size():
+		var reach: PackedInt32Array = reaches[ri]
+		for c in reach:
+			claim_reach[c] = ri
+	var count := 0
+	for ri in reaches.size():
+		var reach: PackedInt32Array = reaches[ri]
+		var o: int = outlet[reach[reach.size() - 1]]
+		if o >= 0 and claim_reach.has(o) and claim_reach[o] != ri:
+			count += 1
+	return count
 
 func _fail(message: String) -> void:
 	print("FAIL: ", message)
