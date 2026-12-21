@@ -52,6 +52,20 @@ const _TerrainSettingKeys := [
 	"physics_grid_enabled",
 	"wind_speed",
 	"wind_direction",
+	# World-shape knobs (filling Task 4 persistence): the continentalness /
+	# islands / deep-ocean / mountain-range / coast controls, so the flight
+	# world keeps the exact shape the Terrain preview tuned.
+	"ocean_offset",
+	"continents_scale",
+	"deep_ocean_threshold",
+	"deep_ocean_depth",
+	"islands_enabled",
+	"islands_scale",
+	"islands_multiplier",
+	"islands_offset",
+	"range_scale",
+	"range_boost",
+	"coastal_easing",
 ]
 
 ## Fly over the generated FBM-Perlin world (Sebastian Lague style) instead of
