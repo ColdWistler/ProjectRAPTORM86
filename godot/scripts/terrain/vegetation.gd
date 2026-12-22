@@ -41,6 +41,9 @@ const MESH_PATHS := {
 const SNOW_LINE := 520.0
 const SLOPE_MAX := 0.85
 const COLD_LINE := 260.0
+# Shore/beach band above water_level: no trees/shrubs here (sand/rocky shore).
+const BEACH_BAND := 8.0
+const BEACH_SLOPE_MAX := 0.18
 # Density gate: a deterministic hash of the sample decides whether a candidate
 # survives, scaled by density and biome suitability. BASE_KEEP is the keep
 # probability at density==1.0 for a "full" biome.
@@ -50,6 +53,12 @@ const BASE_KEEP := 0.82
 static func classify(height: float, moisture: float, slope: float, water_level: float, density: float) -> int:
 	# Hard exclusions.
 	if height < water_level:
+		return -1
+	# Beach/shore: keep the near-waterline band clear of trees (sand/rock shore).
+	# A narrow, fairly flat band above water reads as beach; steeper shores may
+	# still carry rock (handled below) but not forest.
+	var shore_alt := height - water_level
+	if shore_alt < BEACH_BAND and slope < BEACH_SLOPE_MAX:
 		return -1
 	if height > SNOW_LINE:
 		return -1
@@ -91,6 +100,9 @@ static func _biome_variant(height: float, moisture: float, slope: float, water_l
 		return VARIANT_CONIFER
 
 	# Temperate lowland.
+	# Beach-adjacent but slightly steeper than the flat beach band: prefer rock/scrub, no forest.
+	if alt < BEACH_BAND * 2.5:
+		return VARIANT_ROCK if slope > 0.08 else -1
 	if moisture >= 0.45:
 		return VARIANT_BROADLEAF
 	if moisture >= 0.22:

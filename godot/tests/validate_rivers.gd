@@ -171,17 +171,17 @@ func _run() -> void:
 	if verts.size() != expect_verts:
 		_fail("vertex count %d != expected %d (Chaikin x2 structure)" % [verts.size(), expect_verts])
 		return
-	# Every vertex rides the in-channel water surface at its OWN xz:
-	# carved bed + min(water_depth, 1.2) + LIFT. (Not the raw fill level — fill
-	# can float above uncarved ridges = "river in the sky".)
+		# Primary "no sky river" invariant: no vertex may float more than 0.8m above
+	# the local carved bed (keeps water in-channel even where XZ meanders).
 	for v in verts:
 		var bed := _bilinear_filled(gen_carved, v.x, v.z, gres, gws)
-		var wd := maxf(0.0, _bilinear_filled(water, v.x, v.z, gres, gws))
-		var want := bed + minf(wd, 1.2) + 0.3
-		if absf(v.y - want) > 0.05:
-			_fail("ribbon vertex off water surface: %s (y=%.3f want %.3f)" % [str(v), v.y, want])
+		if v.y > bed + 0.85:
+			_fail("ribbon vertex floats above channel: %s (y=%.3f bed=%.3f)" % [str(v), v.y, bed])
 			return
-	# u strictly increases along every quad; |v| bounded by MAX_WIDTH/2.
+		if v.y < bed - 0.2:
+			_fail("ribbon vertex below channel bed: %s (y=%.3f bed=%.3f)" % [str(v), v.y, bed])
+			return
+# u strictly increases along every quad; |v| bounded by MAX_WIDTH/2.
 	for b in verts.size() / 4:
 		if uvs[4 * b + 2].x <= uvs[4 * b].x:
 			_fail("quad %d: u does not increase along the path" % b)
@@ -250,7 +250,7 @@ func _run() -> void:
 		return
 	# MIN_REACH filter + structure on a literal: 1- and 2-cell paths produce
 	# nothing; the 4-cell path -> Chaikin x2 -> 16 points -> 15 quads -> 60
-	# verts, and the flat fill pins every vertex y at 100.0 + LIFT.
+	# verts, and the flat fill pins every vertex y at 100.0 + stream(0) + LIFT.
 	var tiny_filled := PackedFloat32Array()
 	tiny_filled.resize(16)
 	var tiny_accum := PackedFloat64Array()
@@ -271,8 +271,8 @@ func _run() -> void:
 		_fail("MIN_REACH/smoothing structure wrong: verts=%d (expected 60 = 16*4-4)" % tiny_verts.size())
 		return
 	for v in tiny_verts:
-		if absf(v.y - 100.3) > 2e-3:
-			_fail("tiny ribbon y wrong: %.3f (want 100.3)" % v.y)
+		if absf(v.y - 100.2) > 2e-3:
+			_fail("tiny ribbon y wrong: %.3f (want 100.2)" % v.y)
 			return
 	if mesh_ms >= 5000:
 		_fail("trace+mesh took %d ms (canary >= 5000)" % mesh_ms)

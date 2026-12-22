@@ -97,8 +97,9 @@ func _run() -> void:
 	print("-- chunk scatter & MultiMesh --")
 	_check(_chunk_has_veg_fields(), "TerrainChunk exposes vegetation fields")
 	if _chunk_has_veg_fields():
-		var moist_count := _count_real_chunk(gen, 1.0)
-		var sparse_count := _count_real_chunk(gen, 0.15)
+		var best_cell := _find_vegetated_cell(gen)
+		var moist_count := _count_chunk_at(gen, best_cell, 1.0)
+		var sparse_count := _count_chunk_at(gen, best_cell, 0.15)
 		_check(moist_count > 0, "vegetated chunk has instances (%d)" % moist_count)
 		_check(moist_count >= sparse_count,
 			"density scales: full(%d) >= sparse(%d)" % [moist_count, sparse_count])
@@ -184,6 +185,21 @@ func _count_chunk_at(gen, world_cell: Vector2, density: float) -> int:
 	chunk.free()
 	gen.vegetation_density = prev
 	return n
+
+
+func _find_vegetated_cell(gen) -> Vector2:
+	var best_cell := Vector2(2.0 * 256.0, 2.0 * 256.0)
+	var best := -1
+	for cx in [2, 4, -2, -4, 6, -6, 1, -1, 0, 8, -8]:
+		for cy in [2, 4, -2, -4, 6, -6, 1, -1, 0, 8, -8]:
+			var cand := Vector2(cx * 256.0, cy * 256.0)
+			var n := _count_chunk_at(gen, cand, 1.0)
+			if n > best:
+				best = n
+				best_cell = cand
+			if best > 40:
+				return best_cell
+	return best_cell
 
 
 func _count_real_chunk(gen, density: float) -> int:
@@ -281,12 +297,26 @@ func _determinism_ok(gen) -> bool:
 
 
 func _build_chunk(ChunkScript, gen):
+	# Pick a cell that actually yields vegetation (origin may be apron/beach).
+	var cell := Vector2.ZERO
+	var best := -1
+	for cx in [2, 4, -2, -4, 6, -6, 1, -1, 0]:
+		for cy in [2, 4, -2, -4, 6, -6, 1, -1, 0]:
+			var cand := Vector2(cx * 256.0, cy * 256.0)
+			var n := _count_chunk_at(gen, cand, 1.0)
+			if n > best:
+				best = n
+				cell = cand
+			if best > 20:
+				break
+		if best > 20:
+			break
 	var chunk = ChunkScript.new()
 	chunk.chunk_size = 256.0
 	chunk.resolution = 33
 	chunk.lod = 0
 	chunk.collision_enabled = false
-	chunk.world_cell = Vector2.ZERO
+	chunk.world_cell = cell
 	chunk.sample_fn = Callable(gen, "sample_height")
 	chunk.colour_fn = Callable(gen, "sample_colour")
 	chunk.vegetation_seed = 4242

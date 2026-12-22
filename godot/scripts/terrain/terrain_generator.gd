@@ -453,6 +453,9 @@ func get_vegetation_meshes() -> Dictionary:
 					arr.append(mesh)
 		if not arr.is_empty():
 			_vegetation_meshes[int(variant)] = arr
+	# Procedural billboard/grass meshes (no external assets).
+	_vegetation_meshes[100] = [_make_grass_mesh()]
+	_vegetation_meshes[101] = [_make_far_tree_mesh()]
 	return _vegetation_meshes
 
 
@@ -478,6 +481,60 @@ func _find_mesh(node: Node) -> Mesh:
 		if m != null:
 			return m
 	return null
+
+
+func _make_grass_mesh() -> ArrayMesh:
+	# Two crossed quads (tuft) — cheap undergrowth for near chunks.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.28, 0.42, 0.18)
+	mat.roughness = 1.0
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	st.set_material(mat)
+	var w := 0.35
+	var h := 0.55
+	# quad 1 (X axis)
+	_add_billboard_quad(st, Vector3(-w, 0.0, 0.0), Vector3(w, 0.0, 0.0), Vector3(w, h, 0.0), Vector3(-w, h, 0.0))
+	# quad 2 (Z axis)
+	_add_billboard_quad(st, Vector3(0.0, 0.0, -w), Vector3(0.0, 0.0, w), Vector3(0.0, h, w), Vector3(0.0, h, -w))
+	st.generate_normals()
+	return st.commit()
+
+
+func _make_far_tree_mesh() -> ArrayMesh:
+	# Crossed "cardboard" tree billboard: reads as a dense forest mass from far LODs.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.18, 0.33, 0.16)
+	mat.roughness = 1.0
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	st.set_material(mat)
+	var trunk_w := 0.25
+	var trunk_h := 1.6
+	var crown_w := 1.8
+	var crown_h := 5.5
+	for ang in [0.0, PI * 0.5]:
+		var dir := Vector3(cos(ang), 0.0, sin(ang))
+		var d := dir * trunk_w
+		var c := dir * crown_w
+		# trunk (darker via vertex color tint approximation using second quad lower)
+		_add_billboard_quad(st, -d, d, d + Vector3.UP * trunk_h, -d + Vector3.UP * trunk_h)
+		# crown
+		_add_billboard_quad(st, -c + Vector3.UP * (trunk_h * 0.7), c + Vector3.UP * (trunk_h * 0.7), c + Vector3.UP * crown_h, -c + Vector3.UP * crown_h)
+	st.generate_normals()
+	return st.commit()
+
+
+func _add_billboard_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+	# two-sided (double-sided via disabled cull) quad a-b-c-d
+	st.add_vertex(a)
+	st.add_vertex(b)
+	st.add_vertex(c)
+	st.add_vertex(a)
+	st.add_vertex(c)
+	st.add_vertex(d)
 
 ## Standing-water depth (m) at (x, z); 0 on dry land. Samples the hydrology
 ## grid (so mountain rivers read as water even above sea level) and keeps the

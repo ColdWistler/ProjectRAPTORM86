@@ -23,7 +23,7 @@ extends RefCounted
 ## be returned; filtering here would orphan dropped chains' cells).
 const MIN_REACH := 3
 ## Metres the ribbon surface sits above the terrain (z-fighting margin).
-const LIFT := 0.3
+const LIFT := 0.2
 ## Ribbon width bounds in metres (width_for tuning knobs).
 const MIN_WIDTH := 2.0
 const MAX_WIDTH := 14.0
@@ -36,9 +36,11 @@ const SMOOTH_PASSES := 2
 ## Sinuosity wavelength in metres (~3.8 grid cells at the default 256/40 km).
 const MEANDER_WAVELEN := 600.0
 ## Amplitude = MEANDER_AMP_FRAC × local width, clamped to [MIN, MAX] metres.
-const MEANDER_AMP_FRAC := 1.1
-const MEANDER_AMP_MIN := 5.0
-const MEANDER_AMP_MAX := 28.0
+## Kept modest so meandered XZ stays near the carved channel (Y is pinned to
+## channel water level; too-wide meander would hover over banks).
+const MEANDER_AMP_FRAC := 0.8
+const MEANDER_AMP_MIN := 3.0
+const MEANDER_AMP_MAX := 16.0
 
 ## Trace all river reaches. Returns an Array of PackedInt32Array (cell-index
 ## chains), ordered by head-cell index. No length filtering.
@@ -105,8 +107,23 @@ static func _surface_y(heights: PackedFloat32Array, water_depth: PackedFloat32Ar
 	# Clamping to a shallow stream thickness keeps ribbons inside channels.
 	var h := sample_filled(heights, x, z, res, world_size)
 	var wd := maxf(0.0, sample_filled(water_depth, x, z, res, world_size))
-	var stream := minf(wd, 1.2)
+	var stream := minf(wd, 0.6)
 	return h + stream + LIFT
+
+
+static func _safe_river_y(heights: PackedFloat32Array, water_depth: PackedFloat32Array, cx: float, cz: float, x: float, z: float, res: int, world_size: float) -> float:
+	# Y follows the local water surface but is clamped against the centreline
+	# channel level so meandered edges never climb dry banks/ridges ("sky river"),
+	# and never float more than the local shallow stream thickness above bed.
+	var center_y := _surface_y(heights, water_depth, cx, cz, res, world_size)
+	var local_bed := sample_filled(heights, x, z, res, world_size)
+	var local_wd := maxf(0.0, sample_filled(water_depth, x, z, res, world_size))
+	var local_y := local_bed + minf(local_wd, 0.6) + LIFT
+	# Don't rise above centreline channel water, and don't float above local bed.
+	var y := minf(local_y, center_y)
+	y = minf(y, local_bed + 0.8)
+	y = maxf(y, local_bed + LIFT - 0.05)
+	return y
 
 
 static func sample_filled(filled: PackedFloat32Array, x: float, z: float, res: int, world_size: float) -> float:
@@ -222,6 +239,7 @@ static func build_ribbon_mesh(paths: Array, heights: PackedFloat32Array, water_d
 		# 2. Chaikin smoothing + 3. deterministic meander.
 		for _pass in SMOOTH_PASSES:
 			pts = _chaikin(pts)
+		var smooth_pts: Array = pts.duplicate()
 		pts = _meander(pts, ri)
 		# 4. Strip the smoothed, meandered polyline.
 		var m := pts.size()
@@ -229,6 +247,11 @@ static func build_ribbon_mesh(paths: Array, heights: PackedFloat32Array, water_d
 		for i in range(m - 1):
 			var p0: Vector3 = pts[i]
 			var p1: Vector3 = pts[i + 1]
+			# Centerline reference (un-meandered, smoothed) for Y: keeps the ribbon
+			# pinned to the carved channel water level even when XZ meanders toward
+			# banks (sampling Y at meandered XZ can climb onto dry terrain = "sky river").
+			var r0: Vector3 = smooth_pts[i]
+			var r1: Vector3 = smooth_pts[i + 1]
 			var c0 := Vector2(p0.x, p0.y)
 			var c1 := Vector2(p1.x, p1.y)
 			var dir := c1 - c0
@@ -239,19 +262,21 @@ static func build_ribbon_mesh(paths: Array, heights: PackedFloat32Array, water_d
 			var perp := Vector2(-dir.y, dir.x)
 			var w0 := p0.z
 			var w1 := p1.z
-			# Winding: CCW seen from +Y for the [near-, near+, far+, far-] layout.
-			# Each vertex rides the water surface at its own XZ (carved terrain
-			# + water depth). This keeps ribbons in-valley on the water, not
-			# floating at the fill level over uncarved depressions.
+			# XZ meanders for sinuosity; Y is clamped to the local water surface so
+			# a ribbon never floats above dry banks ("sky river") nor climbs ridges.
 			var vn := Vector2(c0.x - perp.x * w0 * 0.5, c0.y - perp.y * w0 * 0.5)
 			var vp := Vector2(c0.x + perp.x * w0 * 0.5, c0.y + perp.y * w0 * 0.5)
 			var fq := Vector2(c1.x + perp.x * w1 * 0.5, c1.y + perp.y * w1 * 0.5)
 			var ft := Vector2(c1.x - perp.x * w1 * 0.5, c1.y - perp.y * w1 * 0.5)
+			var y_vn := _safe_river_y(heights, water_depth, r0.x, r0.y, vn.x, vn.y, res, world_size)
+			var y_vp := _safe_river_y(heights, water_depth, r0.x, r0.y, vp.x, vp.y, res, world_size)
+			var y_fq := _safe_river_y(heights, water_depth, r1.x, r1.y, fq.x, fq.y, res, world_size)
+			var y_ft := _safe_river_y(heights, water_depth, r1.x, r1.y, ft.x, ft.y, res, world_size)
 			var base := verts.size()
-			verts.append(Vector3(vn.x, _surface_y(heights, water_depth, vn.x, vn.y, res, world_size), vn.y))
-			verts.append(Vector3(vp.x, _surface_y(heights, water_depth, vp.x, vp.y, res, world_size), vp.y))
-			verts.append(Vector3(fq.x, _surface_y(heights, water_depth, fq.x, fq.y, res, world_size), fq.y))
-			verts.append(Vector3(ft.x, _surface_y(heights, water_depth, ft.x, ft.y, res, world_size), ft.y))
+			verts.append(Vector3(vn.x, y_vn, vn.y))
+			verts.append(Vector3(vp.x, y_vp, vp.y))
+			verts.append(Vector3(fq.x, y_fq, fq.y))
+			verts.append(Vector3(ft.x, y_ft, ft.y))
 			norms.append(up)
 			norms.append(up)
 			norms.append(up)
