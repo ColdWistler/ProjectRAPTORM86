@@ -18,6 +18,7 @@ const TerrainHydrologyScript := preload("res://scripts/terrain/hydrology.gd")
 const TerrainTextureAtlasScript := preload("res://scripts/terrain/texture_atlas.gd")
 const WaterSurfaceScript := preload("res://scripts/terrain/water_surface.gd")
 const RiverRibbonsScript := preload("res://scripts/terrain/river_ribbons.gd")
+const VegScript := preload("res://scripts/terrain/vegetation.gd")
 const WorldShapeScript := preload("res://scripts/terrain/world_shape.gd")
 const SPLAT_SHADER_PATH := "res://shaders/terrain_splat.gdshader"
 const RIVER_SHADER_PATH := "res://shaders/river_pixel.gdshader"
@@ -26,6 +27,19 @@ const RIVER_SHADER_PATH := "res://shaders/river_pixel.gdshader"
 ## too narrow to drive the [0,1] gate. Expand around the midpoint so the
 ## shelf/deep bands and the land fraction land in their design ranges.
 const CONT_GAIN := 2.5
+
+# ---- Vegetation (v0.5.0 §4, visual-only) -----------------------------
+## Biome-driven scatter: conifer/broadleaf/shrub/rock MultiMeshes per chunk.
+@export var vegetation_enabled := true:
+	set(v):
+		vegetation_enabled = v
+		if is_node_ready():
+			_refresh_chunks()
+@export_range(0.0, 3.0, 0.05) var vegetation_density := 1.0:
+	set(v):
+		vegetation_density = maxf(v, 0.0)
+		if is_node_ready():
+			_refresh_chunks()
 
 # ---- World size -------------------------------------------------------
 @export_range(100.0, 2000.0, 10.0) var chunk_size := 500.0:
@@ -226,6 +240,7 @@ var physics_grid_callback: Callable
 var target: Node3D = null
 
 var _noise = null
+var _moisture_noise = null
 ## Tectonic-style shape layers (world-shape plan): continentalness, islands,
 ## ranges — seeded from noise_seed + fixed offsets; built in _recreate_noise.
 var _cont_noise = null
@@ -235,6 +250,7 @@ var _range_noise = null
 ## build and noise recreation; layer values ride as arguments, not ctx).
 var _shape_ctx := {}
 var _material: Material = null
+var _vegetation_meshes: Dictionary = {}
 var _chunks := {}
 var _queued := {}
 var _pending: Array = []
@@ -397,6 +413,72 @@ func _cont_gain(raw: float) -> float:
 func is_water(x: float, z: float) -> bool:
 	return water_depth(x, z) > 0.0
 
+## §4 vegetation: biome variant at world (x,z), or -1 for none.
+## Uses the eroded/carved height, a low-frequency moisture noise, and slope.
+func vegetation_fn(x: float, z: float) -> int:
+	if not vegetation_enabled:
+		return -1
+	var h := sample_height(x, z)
+	var wl := water_level
+	var moist := sample_moisture(x, z)
+	var slope := sample_slope(x, z)
+	return VegScript.classify(h, moist, slope, wl, vegetation_density)
+
+
+func sample_moisture(x: float, z: float) -> float:
+	if _moisture_noise == null:
+		return 0.5
+	return clampf(_moisture_noise.get_height(x, z), 0.0, 1.0)
+
+
+func sample_slope(x: float, z: float) -> float:
+	var step := 4.0
+	var dx := sample_height(x + step, z) - sample_height(x - step, z)
+	var dz := sample_height(x, z + step) - sample_height(x, z - step)
+	return sqrt(dx * dx + dz * dz) / (2.0 * step)
+
+
+func get_vegetation_meshes() -> Dictionary:
+	# Lazy-load the per-variant mesh arrays (Array[Mesh]). Cached.
+	if not _vegetation_meshes.is_empty():
+		return _vegetation_meshes
+	for variant in VegScript.MESH_PATHS.keys():
+		var arr: Array = []
+		var paths: Array = VegScript.MESH_PATHS[variant]
+		for path in paths:
+			if ResourceLoader.exists(str(path)):
+				var scene := load(str(path))
+				var mesh := _mesh_from_scene(scene)
+				if mesh != null:
+					arr.append(mesh)
+		if not arr.is_empty():
+			_vegetation_meshes[int(variant)] = arr
+	return _vegetation_meshes
+
+
+func _mesh_from_scene(scene) -> Mesh:
+	if scene == null:
+		return null
+	# GLB imports as PackedScene.
+	if scene is PackedScene:
+		var inst := (scene as PackedScene).instantiate()
+		var found := _find_mesh(inst)
+		inst.free()
+		return found
+	if scene is Mesh:
+		return scene
+	return null
+
+
+func _find_mesh(node: Node) -> Mesh:
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
+		return (node as MeshInstance3D).mesh
+	for child in node.get_children():
+		var m := _find_mesh(child)
+		if m != null:
+			return m
+	return null
+
 ## Standing-water depth (m) at (x, z); 0 on dry land. Samples the hydrology
 ## grid (so mountain rivers read as water even above sea level) and keeps the
 ## runway apron dry.
@@ -546,6 +628,12 @@ func _recreate_noise() -> void:
 	_range_noise = NoiseScript.new(noise_seed + 303, 6000.0 / maxf(range_scale, 0.05), 4, 0.5, 2.0)
 	_range_noise.ridge_weight = 1.0
 	_update_shape_ctx()
+	# Moisture: a second low-frequency noise channel (deterministic from seed),
+	# used by vegetation biome classification.
+	_moisture_noise = NoiseScript.new(noise_seed + 9173, maxf(noise_scale * 2.2, 400.0), 2, 0.55, 2.0)
+	_moisture_noise.offset = noise_offset + Vector2(7000.0, -3000.0)
+	_moisture_noise.warp_scale = 0.0
+	_moisture_noise.ridge_weight = 0.0
 	_schedule_rebuild()
 
 ## Rebuild the cached WorldShape knobs Dictionary. Called at pipeline build
@@ -572,6 +660,9 @@ func _schedule_rebuild() -> void:
 	_rebuild_pending = true
 	_pipeline_dirty = true
 	_pipeline_idle = 0.0
+
+func _refresh_chunks() -> void:
+	_rebuild_all()
 
 func _rebuild_all() -> void:
 	for key: String in _chunks:
@@ -760,6 +851,11 @@ func _spawn_chunk(cell: Vector2i, lod: int) -> void:
 	chunk.collision_enabled = collision_enabled and lod <= 1
 	chunk.sample_fn = Callable(self, "sample_height")
 	chunk.colour_fn = Callable(self, "sample_colour")
+	# §4 vegetation (visual-only): biome scatter per chunk.
+	chunk.vegetation_fn = Callable(self, "vegetation_fn")
+	chunk.vegetation_meshes = get_vegetation_meshes()
+	chunk.vegetation_density = vegetation_density
+	chunk.vegetation_seed = noise_seed
 	chunk.world_cell = Vector2(cell.x * chunk_size, cell.y * chunk_size)
 	add_child(chunk)
 	chunk.global_position = Vector3(cell.x * chunk_size, 0.0, cell.y * chunk_size)

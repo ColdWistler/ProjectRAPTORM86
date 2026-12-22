@@ -66,6 +66,9 @@ const _TerrainSettingKeys := [
 	"range_scale",
 	"range_boost",
 	"coastal_easing",
+	# §4 vegetation (visual-only biome scatter).
+	"vegetation_enabled",
+	"vegetation_density",
 ]
 
 ## Fly over the generated FBM-Perlin world (Sebastian Lague style) instead of
