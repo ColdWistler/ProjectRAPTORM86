@@ -1,0 +1,6 @@
+# conifer_short.sculta — shorter evergreen conifer (2 tiers), retro low-poly.
+# Z-up, metre-scale, origin at base.
+trunk = cyl(0.22, 1.4, 6, axis=z) | move(0, 0, 0.7) | color(0.38, 0.24, 0.12)
+t1 = cone(1.5, 0.1, 2.0, 7) | move(0, 0, 1.8) | color(0.10, 0.33, 0.14)
+t2 = cone(1.0, 0.05, 1.8, 7) | move(0, 0, 3.3) | color(0.12, 0.39, 0.16)
+tree = trunk | add(t1) | add(t2) | flat()
