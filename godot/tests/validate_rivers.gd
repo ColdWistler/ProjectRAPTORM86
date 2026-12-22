@@ -144,7 +144,8 @@ func _run() -> void:
 		_fail("build_ribbon_mesh missing")
 		return
 	var t0 := Time.get_ticks_msec()
-	var mesh = ribbons_script.build_ribbon_mesh(reaches, filled, accum, thr, gres, gws)
+	var water := TerrainHydrologyScript.water_depth_grid(filled, gen_carved, accum, thr, wl)
+	var mesh = ribbons_script.build_ribbon_mesh(reaches, gen_carved, water, accum, thr, gres, gws)
 	var mesh_ms := Time.get_ticks_msec() - t0
 	if mesh == null or mesh.get_surface_count() != 1:
 		_fail("build_ribbon_mesh did not return a single-surface mesh")
@@ -170,13 +171,15 @@ func _run() -> void:
 	if verts.size() != expect_verts:
 		_fail("vertex count %d != expected %d (Chaikin x2 structure)" % [verts.size(), expect_verts])
 		return
-	# Every vertex rides the filled surface at its OWN xz: y == bilinear(filled)
-	# + LIFT (independent re-implementation below — the meander may leave the
-	# cell chain, so chain-interpolated y is not the contract).
+	# Every vertex rides the in-channel water surface at its OWN xz:
+	# carved bed + min(water_depth, 1.2) + LIFT. (Not the raw fill level — fill
+	# can float above uncarved ridges = "river in the sky".)
 	for v in verts:
-		var fy := _bilinear_filled(filled, v.x, v.z, gres, gws) + 0.3
-		if absf(v.y - fy) > 2e-3:
-			_fail("ribbon vertex off the fill surface: %s (y=%.3f want %.3f)" % [str(v), v.y, fy])
+		var bed := _bilinear_filled(gen_carved, v.x, v.z, gres, gws)
+		var wd := maxf(0.0, _bilinear_filled(water, v.x, v.z, gres, gws))
+		var want := bed + minf(wd, 1.2) + 0.3
+		if absf(v.y - want) > 0.05:
+			_fail("ribbon vertex off water surface: %s (y=%.3f want %.3f)" % [str(v), v.y, want])
 			return
 	# u strictly increases along every quad; |v| bounded by MAX_WIDTH/2.
 	for b in verts.size() / 4:
@@ -240,7 +243,7 @@ func _run() -> void:
 			_fail("ribbon vertex inside the apron ring: %s" % str(v))
 			return
 	# Determinism: two builds identical.
-	var mesh2 = ribbons_script.build_ribbon_mesh(reaches, filled, accum, thr, gres, gws)
+	var mesh2 = ribbons_script.build_ribbon_mesh(reaches, gen_carved, water, accum, thr, gres, gws)
 	var arrays2 = mesh2.surface_get_arrays(0)
 	if arrays2[Mesh.ARRAY_VERTEX] != verts or arrays2[Mesh.ARRAY_INDEX] != idxs:
 		_fail("mesh build is not deterministic")
@@ -260,7 +263,9 @@ func _run() -> void:
 		PackedInt32Array([0, 1]),
 		PackedInt32Array([0, 1, 2, 3]),
 	]
-	var tiny_mesh = ribbons_script.build_ribbon_mesh(tiny_paths, tiny_filled, tiny_accum, 4.0, 4, 1600.0)
+	var tiny_water := PackedFloat32Array()
+	tiny_water.resize(tiny_filled.size())
+	var tiny_mesh = ribbons_script.build_ribbon_mesh(tiny_paths, tiny_filled, tiny_water, tiny_accum, 4.0, 4, 1600.0)
 	var tiny_verts: PackedVector3Array = tiny_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 	if tiny_verts.size() != 60:
 		_fail("MIN_REACH/smoothing structure wrong: verts=%d (expected 60 = 16*4-4)" % tiny_verts.size())

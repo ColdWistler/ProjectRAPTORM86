@@ -111,14 +111,16 @@ func _build_vegetation() -> void:
 	# chunk-streaming canary stays within budget). LOD0 = full, LOD1 = sparse.
 	var lod_factor := 1.0
 	if lod == 1:
-		lod_factor = 0.35
+		lod_factor = 0.22
 	elif lod >= 2:
 		lod_factor = 0.0
 	if lod_factor <= 0.0:
 		return
 	# Candidate spacing (metres) in the jittered grid. Denser = smaller spacing.
-	var base_spacing := 12.0
-	var spacing: float = maxf(5.0, base_spacing / maxf(sqrt(maxf(vegetation_density, 0.01) * lod_factor), 0.25))
+	# Smaller spacing => forests read as forests (biome suitability still gates).
+	# Keep candidate count bounded (streaming canary); density comes from BASE_KEEP.
+	var base_spacing := 11.5
+	var spacing: float = maxf(5.5, base_spacing / maxf(sqrt(maxf(vegetation_density, 0.01) * lod_factor), 0.25))
 	var rng := RandomNumberGenerator.new()
 	var seed_n: int = int(vegetation_seed) ^ (int(world_cell.x) * 73856093) ^ (int(world_cell.y) * 19349663) ^ (int(lod) * 83492791)
 	rng.seed = seed_n

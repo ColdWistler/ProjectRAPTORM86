@@ -95,9 +95,20 @@ static func cell_center(ix: int, iz: int, res: int, world_size: float) -> Vector
 		(float(ix) / float(res - 1) - 0.5) * world_size,
 		(float(iz) / float(res - 1) - 0.5) * world_size)
 
-## Bilinear sample of the filled surface at world XZ (clamped to the grid).
+## Bilinear sample of a height grid at world XZ (clamped to the grid).
 ## The meander may wander off the cell chain, so ribbon vertices re-sample
 ## their own position instead of riding the chain's interpolated level.
+static func _surface_y(heights: PackedFloat32Array, water_depth: PackedFloat32Array, x: float, z: float, res: int, world_size: float) -> float:
+	# Sit on the water in the carved channel: bed + a shallow water thickness.
+	# Using the full basin fill depth would float ribbons at the fill surface
+	# (can hover above uncarved ground off the meander = "river in the sky").
+	# Clamping to a shallow stream thickness keeps ribbons inside channels.
+	var h := sample_filled(heights, x, z, res, world_size)
+	var wd := maxf(0.0, sample_filled(water_depth, x, z, res, world_size))
+	var stream := minf(wd, 1.2)
+	return h + stream + LIFT
+
+
 static func sample_filled(filled: PackedFloat32Array, x: float, z: float, res: int, world_size: float) -> float:
 	var gx := clampf((x / world_size + 0.5) * float(res - 1), 0.0, float(res - 1))
 	var gz := clampf((z / world_size + 0.5) * float(res - 1), 0.0, float(res - 1))
@@ -184,13 +195,15 @@ static func _meander(pts: Array, reach_index: int) -> Array:
 ## trace_rivers returns all reaches). Per reach: cell centres -> Chaikin
 ## smoothing (x2, kills the D8 grid staircase) -> deterministic meander ->
 ## quads along the smoothed polyline, edges offset ±width/2 along the local
-## perpendicular, y = sample_filled(vertex XZ) + LIFT per vertex (the ribbon
-## rides the fill surface wherever the meander wanders), width carried per
-## vertex (log-scaled accumulation, lerped through smoothing). UVs:
+## perpendicular. y = carved_terrain(vertex XZ) + max(0, water_depth(vertex XZ))
+## + LIFT per vertex so the ribbon sits on the actual water surface (in the
+## carved valley), not on the fill level (which can float above un-carved
+## depressions => "river in the sky"). width carried per vertex (log-scaled
+## accumulation, lerped through smoothing). UVs:
 ## u = cumulative arc length (metres) along the meandered path,
 ## v = signed metres across (-w/2 .. +w/2). Deterministic: identical inputs
 ## give byte-identical arrays.
-static func build_ribbon_mesh(paths: Array, filled: PackedFloat32Array, accum: PackedFloat64Array, threshold: float, res: int, world_size: float) -> ArrayMesh:
+static func build_ribbon_mesh(paths: Array, heights: PackedFloat32Array, water_depth: PackedFloat32Array, accum: PackedFloat64Array, threshold: float, res: int, world_size: float) -> ArrayMesh:
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var uvs := PackedVector2Array()
@@ -227,18 +240,18 @@ static func build_ribbon_mesh(paths: Array, filled: PackedFloat32Array, accum: P
 			var w0 := p0.z
 			var w1 := p1.z
 			# Winding: CCW seen from +Y for the [near-, near+, far+, far-] layout.
-			# Each vertex rides the fill surface AT ITS OWN xz (the ribbon edges
-			# sit up to MAX_WIDTH/2 off the centreline — on slopes, centreline
-			# sampling would float or sink the edges).
+			# Each vertex rides the water surface at its own XZ (carved terrain
+			# + water depth). This keeps ribbons in-valley on the water, not
+			# floating at the fill level over uncarved depressions.
 			var vn := Vector2(c0.x - perp.x * w0 * 0.5, c0.y - perp.y * w0 * 0.5)
 			var vp := Vector2(c0.x + perp.x * w0 * 0.5, c0.y + perp.y * w0 * 0.5)
 			var fq := Vector2(c1.x + perp.x * w1 * 0.5, c1.y + perp.y * w1 * 0.5)
 			var ft := Vector2(c1.x - perp.x * w1 * 0.5, c1.y - perp.y * w1 * 0.5)
 			var base := verts.size()
-			verts.append(Vector3(vn.x, sample_filled(filled, vn.x, vn.y, res, world_size) + LIFT, vn.y))
-			verts.append(Vector3(vp.x, sample_filled(filled, vp.x, vp.y, res, world_size) + LIFT, vp.y))
-			verts.append(Vector3(fq.x, sample_filled(filled, fq.x, fq.y, res, world_size) + LIFT, fq.y))
-			verts.append(Vector3(ft.x, sample_filled(filled, ft.x, ft.y, res, world_size) + LIFT, ft.y))
+			verts.append(Vector3(vn.x, _surface_y(heights, water_depth, vn.x, vn.y, res, world_size), vn.y))
+			verts.append(Vector3(vp.x, _surface_y(heights, water_depth, vp.x, vp.y, res, world_size), vp.y))
+			verts.append(Vector3(fq.x, _surface_y(heights, water_depth, fq.x, fq.y, res, world_size), fq.y))
+			verts.append(Vector3(ft.x, _surface_y(heights, water_depth, ft.x, ft.y, res, world_size), ft.y))
 			norms.append(up)
 			norms.append(up)
 			norms.append(up)

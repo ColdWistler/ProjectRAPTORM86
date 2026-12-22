@@ -727,7 +727,10 @@ func _rebuild_ribbons() -> void:
 	# `filled` (carving does not touch it) — the ribbons now sit IN the channels.
 	_pipeline_heights = TerrainHydrologyScript.carve_channels(_pipeline_heights, _pipeline_filled, reaches, pipeline_grid_res, Callable(self, "_cell_blocked"))
 	_pipeline_water = TerrainHydrologyScript.water_depth_grid(_pipeline_filled, _pipeline_heights, _pipeline_accum, _ribbon_threshold, water_level)
-	var rib_mesh := RiverRibbonsScript.build_ribbon_mesh(reaches, _pipeline_filled, _pipeline_accum, _ribbon_threshold, pipeline_grid_res, world_size)
+	# Ride the actual water surface (carved terrain + water depth) so ribbons
+	# sit in their valleys on the water, not at the fill level (which can float
+	# above uncarved depressions => "river in the sky").
+	var rib_mesh := RiverRibbonsScript.build_ribbon_mesh(reaches, _pipeline_heights, _pipeline_water, _pipeline_accum, _ribbon_threshold, pipeline_grid_res, world_size)
 	if _ribbons == null or not is_instance_valid(_ribbons):
 		_ribbons = MeshInstance3D.new()
 		_ribbons.name = "RiverRibbons"

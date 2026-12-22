@@ -44,7 +44,7 @@ const COLD_LINE := 260.0
 # Density gate: a deterministic hash of the sample decides whether a candidate
 # survives, scaled by density and biome suitability. BASE_KEEP is the keep
 # probability at density==1.0 for a "full" biome.
-const BASE_KEEP := 0.55
+const BASE_KEEP := 0.82
 
 
 static func classify(height: float, moisture: float, slope: float, water_level: float, density: float) -> int:
@@ -105,19 +105,20 @@ static func _suitability(variant: int, height: float, moisture: float, slope: fl
 	var alt := height - water_level
 	match variant:
 		VARIANT_CONIFER:
-			var m: float = clampf((moisture - 0.15) / 0.5, 0.2, 1.0)
+			var m: float = clampf((moisture - 0.15) / 0.5, 0.25, 1.0)
 			# fade near snow line
 			var snow_fade: float = clampf((SNOW_LINE - height) / 120.0, 0.15, 1.0)
 			return m * snow_fade
 		VARIANT_BROADLEAF:
-			var m: float = clampf((moisture - 0.35) / 0.5, 0.2, 1.0)
+			# Moist temperate lowlands become "forests" (dense); drier fringes thin out.
+			var m: float = clampf((moisture - 0.30) / 0.45, 0.25, 1.0)
 			# prefer low/mid altitude
-			var low: float = clampf(1.0 - maxf(alt - 80.0, 0.0) / 220.0, 0.25, 1.0)
-			return m * low
+			var low: float = clampf(1.0 - maxf(alt - 60.0, 0.0) / 260.0, 0.3, 1.0)
+			return clampf(m * low * 1.15, 0.2, 1.0)
 		VARIANT_SHRUB:
-			return clampf(0.35 + moisture * 0.4, 0.25, 0.75)
+			return clampf(0.30 + moisture * 0.35, 0.2, 0.65)
 		VARIANT_ROCK:
-			return 0.35
+			return 0.25
 	return 0.0
 
 
