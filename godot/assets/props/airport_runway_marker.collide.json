@@ -1,0 +1,21 @@
+{
+  "name": "airport_runway_marker",
+  "source": "tools/props/airport_runway_marker.sculta",
+  "units": "m",
+  "axis": "Z-up",
+  "primitives": [
+    {
+      "type": "box",
+      "center": [
+        0.0,
+        0.0,
+        0.07500000298023224
+      ],
+      "half_extents": [
+        10.0,
+        1.0,
+        0.07500000298023224
+      ]
+    }
+  ]
+}

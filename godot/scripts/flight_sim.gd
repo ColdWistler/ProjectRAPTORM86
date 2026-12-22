@@ -36,6 +36,7 @@ const _AircraftViewScript := preload("res://scripts/aircraft_view.gd")
 const _HudScript := preload("res://scripts/hud.gd")
 const _WeatherMenuScript := preload("res://scripts/weather_menu.gd")
 const _TerrainGeneratorScript := preload("res://scripts/terrain/terrain_generator.gd")
+const _WorldPropsScript := preload("res://scripts/terrain/world_props.gd")
 const _TerrainSettingsMeta := "raptor_terrain_settings"
 const _TerrainSettingKeys := [
 	"noise_seed",
@@ -106,6 +107,7 @@ var _telemetry := PackedFloat64Array()
 var _hud_timer := 0.0
 var _aircraft_btn: Button = null
 var _terrain_generator = null
+var _world_props = null
 var _terrain_settings := {}
 
 ## Control path: true = fly through the avionics stack (attitude commands to
@@ -284,11 +286,15 @@ func _setup_procedural_terrain() -> void:
 	_terrain_generator = gen
 	_save_terrain_settings()
 	_physics.set_terrain_enabled(false)
+	_spawn_world_props(gen)
 	print("procedural terrain: chunk world following the aircraft")
 
 ## Remove the generated world and go back to the imported GLB landscape, then
 ## re-sample its ground grid into the Rust physics.
 func _teardown_procedural_terrain() -> void:
+	if _world_props:
+		_world_props.queue_free()
+		_world_props = null
 	if _terrain_generator:
 		_terrain_generator.queue_free()
 		_terrain_generator = null
@@ -307,6 +313,7 @@ func _regenerate_procedural_terrain() -> void:
 	if _terrain_generator:
 		_terrain_generator.regenerate()
 		_save_terrain_settings()
+		_spawn_world_props(_terrain_generator)
 		print("procedural terrain: regenerated")
 
 ## Sink for the generator's coarse height + water-depth grids; also
@@ -327,6 +334,29 @@ func _push_physics_terrain(
 	# Physical water: the depth grid rides the same push (physical-water Task 3).
 	_physics.configure_water(north0, east0, spacing, nx, nz, depths)
 	_physics.set_water_enabled(water_collision_enabled)
+
+
+## Spawn deterministic world props (origin airport + buildings) once per
+## terrain config. Collision is wired in §6; this places visuals + manifests.
+func _spawn_world_props(gen) -> void:
+	if _world_props:
+		_world_props.queue_free()
+		_world_props = null
+	if gen == null:
+		return
+	var props = _WorldPropsScript.new()
+	props.name = "WorldProps"
+	props.world_size = float(gen.world_size)
+	props.water_level = float(gen.water_level)
+	props.seed = int(gen.noise_seed)
+	props.building_count = 18
+	props.prop_density = 1.0
+	props.sample_height_fn = Callable(gen, "sample_height")
+	props.is_land_fn = Callable(gen, "is_land")
+	add_child(props)
+	props.rebuild()
+	_world_props = props
+	print("world props: placed %d" % props.get_placed().size())
 
 ## Sample the imported terrain mesh into a uniform height grid and hand it to
 ## the Rust physics so the mountains are the real ground (collision + ground

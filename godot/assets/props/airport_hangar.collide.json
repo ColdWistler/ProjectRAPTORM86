@@ -1,0 +1,21 @@
+{
+  "name": "airport_hangar",
+  "source": "tools/props/airport_hangar.sculta",
+  "units": "m",
+  "axis": "Z-up",
+  "primitives": [
+    {
+      "type": "box",
+      "center": [
+        0.0,
+        -0.04999995231628418,
+        3.9000000953674316
+      ],
+      "half_extents": [
+        9.399999618530273,
+        7.450000047683716,
+        3.9000000953674316
+      ]
+    }
+  ]
+}

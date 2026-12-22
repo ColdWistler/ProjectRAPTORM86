@@ -1,0 +1,3 @@
+# airport_runway_marker.sculta - flat runway threshold marker (Z-up)
+slab = box(20, 2.0, 0.15) | move(0, 0, 0.075) | color(0.92, 0.92, 0.88)
+marker = slab | flat()

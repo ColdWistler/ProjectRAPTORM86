@@ -1,0 +1,21 @@
+{
+  "name": "building_house",
+  "source": "tools/props/building_house.sculta",
+  "units": "m",
+  "axis": "Z-up",
+  "primitives": [
+    {
+      "type": "box",
+      "center": [
+        0.0,
+        0.0,
+        2.5999999046325684
+      ],
+      "half_extents": [
+        4.800000190734863,
+        4.800000190734863,
+        2.5999999046325684
+      ]
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+# windsock.sculta - simple windsock (Z-up)
+pole = cyl(0.12, 5.0, 8, axis=z) | move(0, 0, 2.5) | color(0.70, 0.70, 0.70)
+sock = cone(0.45, 0.15, 1.6, 8) | rot(0, 90, 0) | move(0.9, 0, 4.8) | color(0.95, 0.45, 0.15)
+windsock = pole | add(sock) | flat()

@@ -1,0 +1,5 @@
+# building_house.sculta - simple low-poly house (Z-up, origin at base center)
+base = box(6, 5, 3) | move(0, 0, 1.5) | color(0.72, 0.62, 0.52)
+roof = cone(4.8, 0.05, 2.2, 4) | move(0, 0, 4.1) | color(0.55, 0.22, 0.18)
+door = box(1.0, 0.3, 1.8) | move(0, -2.5, 0.9) | color(0.35, 0.22, 0.12)
+house = base | add(roof) | add(door) | flat()

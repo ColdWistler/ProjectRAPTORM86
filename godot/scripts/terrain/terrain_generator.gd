@@ -413,6 +413,14 @@ func _cont_gain(raw: float) -> float:
 func is_water(x: float, z: float) -> bool:
 	return water_depth(x, z) > 0.0
 
+func is_land(x: float, z: float) -> bool:
+	# Land = inside the finite world and above the water table.
+	var half := world_size * 0.5
+	if absf(x) > half or absf(z) > half:
+		return false
+	return sample_height(x, z) >= water_level
+
+
 ## §4 vegetation: biome variant at world (x,z), or -1 for none.
 ## Uses the eroded/carved height, a low-frequency moisture noise, and slope.
 func vegetation_fn(x: float, z: float) -> int:
