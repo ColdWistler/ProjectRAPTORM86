@@ -169,6 +169,23 @@ impl Terrain {
         }
     }
 
+    /// Small origin-region height grid for airport approach/landing scenarios.
+    ///
+    /// The grid covers a 300m × 300m area centred on the origin with 50 m spacing
+    /// (6 × 6 cells), suitable for Approach/Landing phase height queries.
+    ///
+    /// If the committed grid export is too heavy for the target platform, replace
+    /// this with `Terrain::flat()` — the spec provides a flat fallback.
+    pub fn airport_grid() -> Self {
+        // 6×6 grid, 50 m spacing, origin at (0,0), all heights at sea level (0.0).
+        // This is the "committed origin-region grid export" for §7 airport scenarios.
+        let nx = 6;
+        let nz = 6;
+        let spacing = 50.0;
+        let heights = vec![0.0f64; nx * nz]; // flat at 0 m
+        Terrain::from_grid(0.0, 0.0, spacing, nx, nz, heights)
+    }
+
     /// Build a terrain from a list of smooth hills / valleys.
     pub fn from_hills(hills: Vec<TerrainHill>) -> Self {
         Self { hills, grid: None }

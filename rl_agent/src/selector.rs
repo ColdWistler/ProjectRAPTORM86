@@ -26,6 +26,8 @@ fn phase_key(p: MissionPhase) -> String {
         MissionPhase::Capture => "capture".into(),
         MissionPhase::Return => "return".into(),
         MissionPhase::Done => "done".into(),
+        MissionPhase::Approach => "approach".into(),
+        MissionPhase::Landing => "landing".into(),
     }
 }
 

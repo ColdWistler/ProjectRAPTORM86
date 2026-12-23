@@ -23,14 +23,19 @@ pub const TRAIN_EPOCHS: usize = 2000;
 /// Learning rate used by [`train_gate`].
 pub const TRAIN_LR: f32 = 0.5;
 
-/// Label mapping: 0=Outbound,1=Capture,2=Return,3=Done
-pub const PHASE_LABELS: [&str; 4] = ["outbound", "capture", "return", "done"];
+/// Label mapping: 0=Outbound,1=Capture,2=Return,3=Done,4=Approach,5=Landing
+pub const PHASE_LABELS: [&str; 6] = [
+    "outbound", "capture", "return", "done", "approach", "landing",
+];
 
 pub fn phase_from_idx(i: usize) -> MissionPhase {
     match i {
         0 => MissionPhase::Outbound,
         1 => MissionPhase::Capture,
         2 => MissionPhase::Return,
+        3 => MissionPhase::Done,
+        4 => MissionPhase::Approach,
+        5 => MissionPhase::Landing,
         _ => MissionPhase::Done,
     }
 }
@@ -41,6 +46,8 @@ pub fn idx_from_phase(p: MissionPhase) -> usize {
         MissionPhase::Capture => 1,
         MissionPhase::Return => 2,
         MissionPhase::Done => 3,
+        MissionPhase::Approach => 4,
+        MissionPhase::Landing => 5,
     }
 }
 

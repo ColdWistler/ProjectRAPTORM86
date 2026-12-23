@@ -255,7 +255,10 @@ pub(crate) fn phase_index(phase: flight_core::MissionPhase) -> usize {
     match phase {
         flight_core::MissionPhase::Outbound => 0,
         flight_core::MissionPhase::Capture => 1,
-        flight_core::MissionPhase::Return | flight_core::MissionPhase::Done => 2,
+        flight_core::MissionPhase::Return => 2,
+        flight_core::MissionPhase::Done => 3,
+        flight_core::MissionPhase::Approach => 4,
+        flight_core::MissionPhase::Landing => 5,
     }
 }
 

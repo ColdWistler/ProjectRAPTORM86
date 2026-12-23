@@ -266,7 +266,8 @@ impl Frame {
             MissionPhase::Outbound => 0,
             MissionPhase::Capture => 1,
             MissionPhase::Return => 2,
-            MissionPhase::Done => 3,
+            MissionPhase::Done | MissionPhase::Landing => 3,
+            MissionPhase::Approach => 2,
         };
         self.mission_flags =
             MISSION_FLAG_HAS_MISSION | ((ctx.captured as u32) * MISSION_FLAG_CAPTURED);

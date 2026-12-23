@@ -33,6 +33,8 @@ pub enum MissionPhase {
     #[default]
     Outbound,
     Capture,
+    Approach,
+    Landing,
     Return,
     Done,
 }
@@ -900,6 +902,8 @@ impl MissionEnvironment {
             phase: match self.phase {
                 MissionPhase::Outbound => 0.0,
                 MissionPhase::Capture => 1.0,
+                MissionPhase::Approach => 0.0,
+                MissionPhase::Landing => 0.0,
                 MissionPhase::Return => 2.0,
                 MissionPhase::Done => 2.0,
             },
@@ -986,6 +990,51 @@ impl MissionEnvironment {
                             self.dwell_steps += 1;
                         } else {
                             self.dwell_steps = 0;
+                        }
+                        // Airport approach: if very close to origin and descending,
+                        // transition to Approach (airport scenario only, when scenario
+                        // ID contains "airport").
+                        if self.scenario.id.contains("airport")
+                            && pickup_distance <= 50.0
+                            && current_speed < 40.0
+                        {
+                            self.phase = MissionPhase::Approach;
+                        }
+                    }
+                    MissionPhase::Approach => {
+                        // Airport landing: if over the runway zone and slow, transition to Landing.
+                        if self.scenario.id.contains("airport") {
+                            let s = self.inner.aircraft_state();
+                            let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
+                            if home_dist <= 30.0 && current_speed < 20.0 {
+                                self.phase = MissionPhase::Landing;
+                            }
+                        }
+                    }
+                    MissionPhase::Landing => {
+                        // touchdown: capture latched, transition to Return then Done.
+                        // For airport scenarios, latch capture and go to Return.
+                        if self.scenario.id.contains("airport") {
+                            let s = self.inner.aircraft_state();
+                            let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
+                            if home_dist <= self.config.home_radius
+                                && (s.altitude() - self.config.cruise_altitude).abs()
+                                    <= self.config.home_vertical_tolerance
+                            {
+                                self.phase = MissionPhase::Return;
+                                self.termination = MissionTermination::CapturedAndReturned;
+                            }
+                        } else {
+                            // Default non-airport landing: behave like Return.
+                            let s = self.inner.aircraft_state();
+                            let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
+                            if home_dist <= self.config.home_radius
+                                && (s.altitude() - self.config.cruise_altitude).abs()
+                                    <= self.config.home_vertical_tolerance
+                            {
+                                self.phase = MissionPhase::Return;
+                                self.termination = MissionTermination::CapturedAndReturned;
+                            }
                         }
                     }
                     MissionPhase::Return => {
