@@ -25,6 +25,7 @@ pub mod frame;
 pub mod geometry;
 pub mod hitbox;
 pub mod integrator;
+pub mod props;
 pub mod shape;
 pub mod simulator;
 pub mod skyhook;
@@ -58,6 +59,7 @@ pub use mission::{
     MISSION_FEATURE_DIM,
 };
 pub use nalgebra;
+pub use props::{check_prop_contacts, prop_penetration, PropPrimitive};
 pub use simulator::Simulator;
 pub use state::AircraftState;
 pub use terrain::{Terrain, TerrainGrid, TerrainHill};

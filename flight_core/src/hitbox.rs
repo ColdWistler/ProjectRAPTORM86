@@ -70,28 +70,116 @@ pub fn check_terrain_contacts(
 
 /// Resolve contacts by applying impulses.
 ///
-/// The returned moment is currently always zero: the contact-offset moment
-/// term is not modelled yet, so `_state` and `_dt` are accepted for API
-/// stability but unused.
+/// Returns the net `(force, moment)` in the NED frame. The force is the sum of
+/// the per-contact normal impulses. The moment (v0.5.0 §6) is the sum of each
+/// contact's offset torque about the aircraft centre of gravity:
+/// `moment += (position_ned − cg) × (normal_ned · impulse)`, where the CG is
+/// the state position. `_dt` is accepted for API stability but unused (the
+/// impulse is already a magnitude, not a rate).
 pub fn resolve_contacts(
-    _state: &mut AircraftState,
+    state: &mut AircraftState,
     contacts: &[Contact],
     _dt: f64,
 ) -> (Vector3<f64>, Vector3<f64>) {
     let mut force = Vector3::zeros();
-    let moment = Vector3::zeros();
+    let mut moment = Vector3::zeros();
 
     if contacts.is_empty() {
         return (force, moment);
     }
 
+    let cg = Vector3::new(state.pos_x, state.pos_y, state.pos_z);
     for contact in contacts {
         if contact.penetration > 0.0 {
             // Apply normal impulse
             let impulse_force = contact.normal_ned * contact.impulse;
             force += impulse_force;
+            // Offset torque about the CG (contact position relative to CG).
+            let arm = contact.position_ned - cg;
+            moment += arm.cross(&impulse_force);
         }
     }
 
     (force, moment)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nalgebra::Vector3;
+
+    fn contact_at(pos: Vector3<f64>, normal: Vector3<f64>, pen: f64, impulse: f64) -> Contact {
+        Contact {
+            panel_id: "p".to_string(),
+            position_ned: pos,
+            normal_ned: normal,
+            penetration: pen,
+            impulse,
+            velocity_rel: 0.0,
+        }
+    }
+
+    #[test]
+    fn resolve_contacts_sums_forces_and_zero_moment_at_cg() {
+        let mut state = AircraftState::default();
+        state.pos_x = 0.0;
+        state.pos_y = 0.0;
+        state.pos_z = 0.0;
+        // A contact exactly at the CG produces force but no moment (zero arm).
+        let contacts = vec![contact_at(
+            Vector3::zeros(),
+            Vector3::new(0.0, 0.0, -1.0),
+            1.0,
+            100.0,
+        )];
+        let (force, moment) = resolve_contacts(&mut state, &contacts, 0.01);
+        assert!((force - Vector3::new(0.0, 0.0, -100.0)).norm() < 1e-9);
+        assert!(moment.norm() < 1e-9, "contact at CG -> zero moment");
+    }
+
+    #[test]
+    fn resolve_contacts_moment_uses_offset_arm() {
+        let mut state = AircraftState::default();
+        state.pos_x = 0.0;
+        state.pos_y = 0.0;
+        state.pos_z = 0.0;
+        // Contact 1 m north (+x) of the CG, pushing up (-z), impulse 100.
+        // arm = (1,0,0), force = (0,0,-100); moment = arm x force = (0* -100 - 0*0,
+        // 0*0 - 1*(-100), 1*0 - 0*0) = (0, 100, 0).
+        let contacts = vec![contact_at(
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, -1.0),
+            1.0,
+            100.0,
+        )];
+        let (force, moment) = resolve_contacts(&mut state, &contacts, 0.01);
+        assert!((force - Vector3::new(0.0, 0.0, -100.0)).norm() < 1e-9);
+        assert!(
+            (moment - Vector3::new(0.0, 100.0, 0.0)).norm() < 1e-9,
+            "offset arm torque = {moment:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_contacts_skips_zero_penetration() {
+        let mut state = AircraftState::default();
+        let contacts = vec![contact_at(
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, -1.0),
+            0.0,
+            100.0,
+        )];
+        let (force, moment) = resolve_contacts(&mut state, &contacts, 0.01);
+        assert!(
+            force.norm() < 1e-9 && moment.norm() < 1e-9,
+            "zero penetration ignored"
+        );
+    }
+
+    #[test]
+    fn resolve_contacts_empty() {
+        let mut state = AircraftState::default();
+        let (force, moment) = resolve_contacts(&mut state, &[], 0.01);
+        assert!(force.norm() < 1e-9 && moment.norm() < 1e-9);
+    }
 }
