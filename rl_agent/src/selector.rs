@@ -15,7 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 fn phase_feature_array(p: MissionPhase) -> [f32; MISSION_FEATURE_DIM] {
     let mut f = [0.0f32; MISSION_FEATURE_DIM];
-    f[7] = crate::learned_gate::idx_from_phase(p) as f32;
+    // Same unified encoding the environment writes into feature channel 7.
+    f[7] = flight_core::mission_phase_index(p) as f32;
     f
 }
 

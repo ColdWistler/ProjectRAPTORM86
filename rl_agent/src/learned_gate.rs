@@ -23,32 +23,34 @@ pub const TRAIN_EPOCHS: usize = 2000;
 /// Learning rate used by [`train_gate`].
 pub const TRAIN_LR: f32 = 0.5;
 
-/// Label mapping: 0=Outbound,1=Capture,2=Return,3=Done,4=Approach,5=Landing
-pub const PHASE_LABELS: [&str; 6] = [
-    "outbound", "capture", "return", "done", "approach", "landing",
-];
+/// Phase labels indexed by [`flight_core::mission_phase_index`]:
+/// 0=outbound, 1=capture, 2=return, 3=approach, 4=landing.
+///
+/// `Done` shares index 2 with `Return` (skyhook encoding unchanged), so there
+/// is no separate `done` label in this table.
+pub const PHASE_LABELS: [&str; 5] = ["outbound", "capture", "return", "approach", "landing"];
 
+/// Decode a [`flight_core::mission_phase_index`] value back to its phase.
+///
+/// Index 2 decodes to [`MissionPhase::Return`]; `Done` shares that index, so
+/// the round-trip `phase_from_idx(idx_from_phase(p)) == p` holds only for the
+/// five distinct-index phases (Outbound, Capture, Return, Approach, Landing).
 pub fn phase_from_idx(i: usize) -> MissionPhase {
     match i {
         0 => MissionPhase::Outbound,
         1 => MissionPhase::Capture,
         2 => MissionPhase::Return,
-        3 => MissionPhase::Done,
-        4 => MissionPhase::Approach,
-        5 => MissionPhase::Landing,
+        3 => MissionPhase::Approach,
+        4 => MissionPhase::Landing,
         _ => MissionPhase::Done,
     }
 }
 
+/// Encode a phase to its index. Thin wrapper around
+/// [`flight_core::mission_phase_index`] — the single source of truth shared
+/// with the feature channel, stream frames, and trainer stats.
 pub fn idx_from_phase(p: MissionPhase) -> usize {
-    match p {
-        MissionPhase::Outbound => 0,
-        MissionPhase::Capture => 1,
-        MissionPhase::Return => 2,
-        MissionPhase::Done => 3,
-        MissionPhase::Approach => 4,
-        MissionPhase::Landing => 5,
-    }
+    flight_core::mission_phase_index(p)
 }
 
 /// Small MLP gate.
@@ -354,5 +356,76 @@ mod tests {
         let second = exam_scenarios();
         assert_eq!(first.len(), 30);
         assert_eq!(first, second, "the exam must not change between calls");
+    }
+
+    #[test]
+    fn phase_indices_match_across_all_encoders() {
+        use crate::stream::Frame;
+
+        let all_phases = [
+            MissionPhase::Outbound,
+            MissionPhase::Capture,
+            MissionPhase::Return,
+            MissionPhase::Done,
+            MissionPhase::Approach,
+            MissionPhase::Landing,
+        ];
+
+        // Skyhook encoding unchanged: Outbound=0, Capture=1, Return=2.
+        assert_eq!(idx_from_phase(MissionPhase::Outbound), 0);
+        assert_eq!(idx_from_phase(MissionPhase::Capture), 1);
+        assert_eq!(idx_from_phase(MissionPhase::Return), 2);
+        // Done keeps the skyhook index 2 (shares Return's index).
+        assert_eq!(idx_from_phase(MissionPhase::Done), 2);
+        assert_eq!(flight_core::mission_phase_index(MissionPhase::Done), 2);
+
+        for &p in &all_phases {
+            // Every rl_agent encoder agrees with the core builder.
+            assert_eq!(
+                idx_from_phase(p),
+                flight_core::mission_phase_index(p),
+                "learned_gate index disagrees with mission_phase_index for {p:?}"
+            );
+            assert_eq!(
+                crate::trainer::phase_index(p),
+                flight_core::mission_phase_index(p),
+                "trainer stats index disagrees with mission_phase_index for {p:?}"
+            );
+            // The stream frame writes the same index.
+            let mut frame = Frame::default();
+            frame.apply_mission(&flight_core::MissionContext {
+                phase: p,
+                step: 0,
+                captured: false,
+                pickup_north: 0.0,
+                pickup_east: 0.0,
+                pickup_altitude: 0.0,
+                home_north: 0.0,
+                home_east: 0.0,
+            });
+            assert_eq!(
+                frame.phase as usize,
+                flight_core::mission_phase_index(p),
+                "stream frame phase disagrees with mission_phase_index for {p:?}"
+            );
+        }
+
+        // Round-trip holds for every distinct-index phase. Done intentionally
+        // shares Return's index 2, so it is excluded from the round-trip.
+        for &p in &[
+            MissionPhase::Outbound,
+            MissionPhase::Capture,
+            MissionPhase::Return,
+            MissionPhase::Approach,
+            MissionPhase::Landing,
+        ] {
+            assert_eq!(
+                phase_from_idx(idx_from_phase(p)),
+                p,
+                "phase round-trip failed for {p:?}"
+            );
+        }
+        // Index 2 decodes to Return (Done shares the index).
+        assert_eq!(phase_from_idx(2), MissionPhase::Return);
     }
 }

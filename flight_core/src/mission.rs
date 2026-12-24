@@ -39,6 +39,38 @@ pub enum MissionPhase {
     Done,
 }
 
+/// Unified phase-index encoding — the single source of truth for every
+/// phase-index consumer (the mission `phase` feature channel, stream frames,
+/// trainer stats, and the learned-gate label table).
+///
+/// Fixed values:
+///
+/// | Phase     | Index |
+/// |-----------|-------|
+/// | Outbound  | 0     |
+/// | Capture   | 1     |
+/// | Return    | 2     |
+/// | Done      | 2     |
+/// | Approach  | 3     |
+/// | Landing   | 4     |
+///
+/// The skyhook encoding (`Outbound → Capture → Return`, 0/1/2) is unchanged
+/// and `Done` shares `Return`'s index 2, matching the skyhook feature channel
+/// and every pre-§7 checkpoint. `Approach`/`Landing` (3/4) are scenario-scoped:
+/// only [`MissionKind::Airport`] scenarios activate them, so they cannot
+/// collide with the skyhook values in practice.
+pub fn mission_phase_index(p: MissionPhase) -> usize {
+    match p {
+        MissionPhase::Outbound => 0,
+        MissionPhase::Capture => 1,
+        MissionPhase::Return => 2,
+        // Done shares Return's index: the skyhook encoding is unchanged.
+        MissionPhase::Done => 2,
+        MissionPhase::Approach => 3,
+        MissionPhase::Landing => 4,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MissionTermination {
@@ -669,6 +701,20 @@ mod tests {
         let back: MissionScenario = serde_json::from_str(&json).expect("round-trip");
         assert_eq!(back.kind, MissionKind::Airport);
     }
+
+    #[test]
+    fn mission_phase_index_pins_the_unified_encoding() {
+        // Skyhook encoding unchanged: Done shares Return's index 2, so
+        // pre-§7 scenarios and checkpoints behave identically.
+        assert_eq!(mission_phase_index(MissionPhase::Outbound), 0);
+        assert_eq!(mission_phase_index(MissionPhase::Capture), 1);
+        assert_eq!(mission_phase_index(MissionPhase::Return), 2);
+        assert_eq!(mission_phase_index(MissionPhase::Done), 2);
+        // Airport-only phases: scenario-scoped indices, no collision with
+        // the skyhook values 0/1/2.
+        assert_eq!(mission_phase_index(MissionPhase::Approach), 3);
+        assert_eq!(mission_phase_index(MissionPhase::Landing), 4);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -953,14 +999,10 @@ impl MissionEnvironment {
                 / self.config.home_radius,
             home_bearing_sin: home_bearing.sin(),
             home_bearing_cos: home_bearing.cos(),
-            phase: match self.phase {
-                MissionPhase::Outbound => 0.0,
-                MissionPhase::Capture => 1.0,
-                MissionPhase::Approach => 0.0,
-                MissionPhase::Landing => 0.0,
-                MissionPhase::Return => 2.0,
-                MissionPhase::Done => 2.0,
-            },
+            // Unified encoding via [`mission_phase_index`]: skyhook stays
+            // 0/1/2 (Done shares 2); airport-only Approach/Landing carry the
+            // scenario-scoped 3/4 instead of collapsing onto 0.
+            phase: mission_phase_index(self.phase) as f64,
             speed_margin_norm: (s.airspeed() - self.v_stall) / 10.0,
             time_remaining_fraction: (1.0
                 - (self.step_count as f64 / self.config.max_steps.max(1) as f64))

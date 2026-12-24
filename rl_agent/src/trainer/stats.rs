@@ -251,15 +251,14 @@ pub struct MissionCounters {
     pub(crate) phase_steps: [usize; 3],
 }
 
+/// Phase bucket index, delegating to [`flight_core::mission_phase_index`] —
+/// the single source of truth shared with the feature channel and stream.
+///
+/// `Return` and `Done` share bucket 2, restoring the pre-§7 skyhook stats
+/// compatibility: [`MissionCounters::phase_steps`] has three buckets and a
+/// skyhook step can never index out of range.
 pub(crate) fn phase_index(phase: flight_core::MissionPhase) -> usize {
-    match phase {
-        flight_core::MissionPhase::Outbound => 0,
-        flight_core::MissionPhase::Capture => 1,
-        flight_core::MissionPhase::Return => 2,
-        flight_core::MissionPhase::Done => 3,
-        flight_core::MissionPhase::Approach => 4,
-        flight_core::MissionPhase::Landing => 5,
-    }
+    flight_core::mission_phase_index(phase)
 }
 
 /// Human-readable cause for a finished episode, used in `episodes.jsonl`.
@@ -302,4 +301,40 @@ pub struct TrainingOutcome<B: AutodiffBackend<FloatElem = f32>> {
     /// run — a caller that wants to watch or steer the run has to be told
     /// where it went.
     pub run_dir: Option<std::path::PathBuf>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase_index_agrees_with_core_builder() {
+        let phases = [
+            flight_core::MissionPhase::Outbound,
+            flight_core::MissionPhase::Capture,
+            flight_core::MissionPhase::Return,
+            flight_core::MissionPhase::Done,
+            flight_core::MissionPhase::Approach,
+            flight_core::MissionPhase::Landing,
+        ];
+        for p in phases {
+            assert_eq!(
+                phase_index(p),
+                flight_core::mission_phase_index(p),
+                "stats phase_index disagrees with mission_phase_index for {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn phase_index_keeps_skyhook_done_in_the_return_bucket() {
+        // Skyhook stats compatibility: `Done` folds into the return bucket
+        // (index 2), the pre-§7 behavior. `MissionCounters::phase_steps` has
+        // exactly three buckets, so a skyhook run can never index out of
+        // range.
+        assert_eq!(phase_index(flight_core::MissionPhase::Outbound), 0);
+        assert_eq!(phase_index(flight_core::MissionPhase::Capture), 1);
+        assert_eq!(phase_index(flight_core::MissionPhase::Return), 2);
+        assert_eq!(phase_index(flight_core::MissionPhase::Done), 2);
+    }
 }
