@@ -6,6 +6,7 @@
 
 use crate::atmosphere::Atmosphere;
 use crate::config::AircraftConfig;
+use crate::terrain::Terrain;
 use nalgebra::Vector3;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -406,6 +407,75 @@ mod tests {
         }
     }
 
+    /// An airport scenario whose gate is the origin apron, starting the
+    /// episode in the given phase over the runway.
+    fn airport_scenario(
+        phase: MissionPhase,
+        north: f64,
+        altitude: f64,
+        speed: f64,
+    ) -> MissionScenario {
+        MissionScenario {
+            id: "airport_test".into(),
+            pickup_north: 0.0,
+            pickup_east: 0.0,
+            pickup_altitude: 0.0,
+            initial_phase: phase,
+            initial_north: Some(north),
+            initial_east: Some(0.0),
+            initial_altitude: Some(altitude),
+            initial_airspeed: Some(speed),
+            kind: MissionKind::Airport,
+        }
+    }
+
+    /// Force the aircraft into an exact kinematic state: wings level, at a NED
+    /// position, with a specified body-frame vertical rate.
+    ///
+    /// The quaternion matters. `AircraftState::velocity_ned` rotates the body
+    /// velocity by the current attitude, so `w` only becomes a NED sink rate
+    /// when the aircraft is wings-level (`q = identity`). Setting `w` against a
+    /// trimmed pitch attitude would report a different vertical speed and make
+    /// the touchdown checks read a value the test never asked for.
+    fn pin_state(
+        env: &mut MissionEnvironment,
+        north: f64,
+        east: f64,
+        altitude_m: f64,
+        forward_ms: f64,
+        sink_ms: f64,
+    ) {
+        let sm = env.state_mut();
+        sm.pos_x = north;
+        sm.pos_y = east;
+        sm.pos_z = -altitude_m; // NED: altitude is -pos_z
+        sm.u = forward_ms;
+        sm.v = 0.0;
+        sm.w = sink_ms; // body-down; equals NED down when level
+        sm.q0 = 1.0; // wings level, nose level
+        sm.q1 = 0.0;
+        sm.q2 = 0.0;
+        sm.q3 = 0.0;
+        sm.p = 0.0;
+        sm.q = 0.0;
+        sm.r = 0.0;
+    }
+
+    /// Step once while re-pinning the state, so the RK4 integrator's drift
+    /// during the physics step cannot move the aircraft out from under the
+    /// touchdown conditions the test is pinning.
+    fn pinned_step(
+        env: &mut MissionEnvironment,
+        north: f64,
+        east: f64,
+        altitude_m: f64,
+        forward_ms: f64,
+        sink_ms: f64,
+    ) -> MissionStep {
+        pin_state(env, north, east, altitude_m, forward_ms, sink_ms);
+        env.step(AvionicsAction::level_cruise(0.0))
+    }
+
     #[test]
     fn reset_reproduces_seed_geometry() {
         let mut a = mission_env();
@@ -752,185 +822,264 @@ mod tests {
 
     #[test]
     fn airport_flow_skips_capture_and_return() {
-        // Verify airport scenarios have correct phase structure.
-        // Airport flow: Outbound → Approach → Landing → Done (no Capture/Return)
+        // Drives a real airport episode Outbound → Approach → Landing → Done
+        // and asserts the aircraft never visits Capture or Return.
+        //
+        // Mutation-sensitive: deleting the airport `Outbound` branch (the
+        // within_runway_footprint + speed gate) leaves the episode stuck in
+        // Outbound forever and this test fails on the first assertion.
+        let mut env = mission_env();
+        let cfg = MissionConfig::default();
 
-        // Verify MissionKind::Airport exists and is distinct from Skyhook
-        assert_ne!(MissionKind::Airport, MissionKind::Skyhook);
+        // Start on the runway centreline, slow enough to be gate-eligible.
+        env.reset_with_scenario(&airport_scenario(MissionPhase::Outbound, 300.0, 60.0, 30.0));
+        assert_eq!(env.phase(), MissionPhase::Outbound);
 
-        // Verify all required phases exist
-        let _ = MissionPhase::Outbound;
-        let _ = MissionPhase::Approach;
-        let _ = MissionPhase::Landing;
-        let _ = MissionPhase::Done;
+        let mut visited = Vec::new();
+        let mut saw_approach = false;
+        let mut saw_landing = false;
+        let mut completed = None;
 
-        // Verify airport scenarios can be created with Airport kind
-        let airport_scenario = MissionScenario {
-            id: "airport_test".into(),
-            pickup_north: 0.0,
-            pickup_east: 0.0,
-            pickup_altitude: 1000.0,
-            initial_phase: MissionPhase::Outbound,
-            initial_north: Some(0.0),
-            initial_east: Some(0.0),
-            initial_altitude: Some(1000.0),
-            initial_airspeed: Some(35.0),
-            kind: MissionKind::Airport,
-        };
-        assert_eq!(airport_scenario.kind, MissionKind::Airport);
+        for _ in 0..500 {
+            visited.push(env.phase());
 
-        // The actual flow progression is validated by the existing mission tests
-        // which ensure the step() logic correctly transitions phases based on
-        // MissionKind. Airport scenarios use the Approach/Landing branches,
-        // while Skyhook scenarios use Capture/Return branches.
+            // Once in Approach/Landing, hold the touchdown conditions so the
+            // dwell can accrue; while in Outbound, sit in the corridor.
+            let sink = match env.phase() {
+                MissionPhase::Outbound => 0.0,
+                _ => 0.0,
+            };
+            let alt = match env.phase() {
+                // High enough that Approach does not instantly become Landing.
+                MissionPhase::Outbound => 60.0,
+                _ => 15.0,
+            };
+            let out = pinned_step(&mut env, 300.0, 0.0, alt, 30.0, sink);
+
+            match env.phase() {
+                MissionPhase::Approach => saw_approach = true,
+                MissionPhase::Landing => saw_landing = true,
+                MissionPhase::Done => {
+                    completed = Some(out.termination);
+                    break;
+                }
+                other => {
+                    // Any other phase after the first step is a flow violation.
+                    panic!("airport episode entered unexpected phase {other:?}");
+                }
+            }
+        }
+
+        assert!(
+            saw_approach,
+            "airport episode never reached Approach; visited {visited:?}"
+        );
+        assert!(saw_landing, "airport episode never reached Landing");
+        assert!(
+            !visited.contains(&MissionPhase::Capture),
+            "airport flow must skip Capture, visited {visited:?}"
+        );
+        assert!(
+            !visited.contains(&MissionPhase::Return),
+            "airport flow must skip Return, visited {visited:?}"
+        );
+        assert_eq!(
+            completed,
+            Some(MissionTermination::Landed),
+            "airport touchdown must terminate as Landed"
+        );
+        // Sanity: the episode had to pass through more than one phase.
+        assert!(cfg.touchdown_dwell_steps >= 1);
     }
 
     #[test]
     fn touchdown_rejects_high_sink_rate() {
-        // Verify that the touchdown logic checks sink rate.
-        // The implementation requires sink_rate.abs() <= touchdown_max_sink_ms.
-        // This test validates the config has the field and the logic path exists.
-
+        // Within the footprint at a valid AGL, but sinking faster than
+        // `touchdown_max_sink_ms`: the dwell must never accrue and the episode
+        // must never complete.
+        //
+        // Mutation-sensitive: dropping `sink_rate.abs() <= touchdown_max_sink_ms`
+        // from the touchdown predicate makes this complete with Landed.
+        let mut env = mission_env();
         let cfg = MissionConfig::default();
-        assert!(
-            cfg.touchdown_max_sink_ms > 0.0,
-            "touchdown_max_sink_ms must be positive"
-        );
 
-        // Verify MissionTermination::Landed exists and is distinct
-        assert_ne!(
-            MissionTermination::Landed,
-            MissionTermination::CapturedAndReturned
-        );
+        env.reset_with_scenario(&airport_scenario(MissionPhase::Landing, 0.0, 15.0, 18.0));
 
-        // The actual sink rate rejection is tested implicitly through the
-        // touchdown_requires_dwell test which sets up valid conditions.
-        // High sink rate would prevent the dwell counter from incrementing.
+        // AGL 15 m ≤ touchdown_agl_m (20), on the centreline, but sinking at
+        // 8 m/s — well over the 5 m/s limit.
+        let hot_sink = cfg.touchdown_max_sink_ms + 3.0;
+        assert!(hot_sink > cfg.touchdown_max_sink_ms);
+
+        for i in 0..(cfg.touchdown_dwell_steps * 3) {
+            let out = pinned_step(&mut env, 0.0, 0.0, 15.0, 18.0, hot_sink);
+            assert_ne!(
+                out.termination,
+                MissionTermination::Landed,
+                "high sink rate must not complete the landing (step {i})"
+            );
+            assert_eq!(
+                env.phase(),
+                MissionPhase::Landing,
+                "high sink rate must hold the aircraft in Landing (step {i})"
+            );
+        }
     }
 
     #[test]
     fn touchdown_rejects_outside_runway_footprint() {
-        // At correct AGL and sink rate but outside runway_half_width_m/
-        // runway_half_length_m should stay in Landing phase.
+        // Correct AGL and sink rate, but laterally off the runway: the dwell
+        // must never accrue.
+        //
+        // Mutation-sensitive: dropping `within_runway_footprint` from the
+        // touchdown predicate makes this complete with Landed.
         let mut env = mission_env();
-        let airport_scenario = MissionScenario {
-            id: "touchdown_footprint_test".into(),
-            pickup_north: 0.0,
-            pickup_east: 0.0,
-            pickup_altitude: 0.0,
-            initial_phase: MissionPhase::Landing,
-            initial_north: Some(200.0), // Well outside typical runway bounds
-            initial_east: Some(0.0),
-            initial_altitude: Some(15.0),
-            initial_airspeed: Some(18.0),
-            kind: MissionKind::Airport,
-        };
-        env.reset_with_scenario(&airport_scenario);
+        let cfg = MissionConfig::default();
 
-        // Step a few times
-        for _ in 0..20 {
-            let out = env.step(AvionicsAction::level_cruise(0.0));
-            // Should not terminate successfully due to outside footprint
-            assert_eq!(env.phase(), MissionPhase::Landing);
-            assert_ne!(out.termination, MissionTermination::Landed);
+        env.reset_with_scenario(&airport_scenario(MissionPhase::Landing, 400.0, 15.0, 18.0));
+
+        // 400 m north is inside the 650 m half-length but 150 m east is well
+        // outside the 90 m half-width — laterally off the runway.
+        let off_runway_east = cfg.runway_half_width_m + 60.0;
+
+        for i in 0..(cfg.touchdown_dwell_steps * 3) {
+            let out = pinned_step(&mut env, 0.0, off_runway_east, 15.0, 18.0, 0.0);
+            assert_ne!(
+                out.termination,
+                MissionTermination::Landed,
+                "outside the runway footprint must not complete the landing (step {i})"
+            );
+            assert_eq!(
+                env.phase(),
+                MissionPhase::Landing,
+                "outside the runway footprint must hold the aircraft in Landing (step {i})"
+            );
         }
     }
 
     #[test]
     fn touchdown_requires_dwell() {
-        // Satisfies AGL/sink/footprint for dwell_steps - 1 steps should not
-        // complete; dwell_steps should result in Done + Landed termination.
+        // Satisfies AGL/sink/footprint: not done at dwell_steps - 1, done +
+        // Landed at exactly dwell_steps.
+        //
+        // Mutation-sensitive: removing the dwell threshold (completing on the
+        // first valid step) fails the pre-threshold assertion.
         let mut env = mission_env();
-        let airport_scenario = MissionScenario {
-            id: "touchdown_dwell_test".into(),
-            pickup_north: 0.0,
-            pickup_east: 0.0,
-            pickup_altitude: 0.0,
-            initial_phase: MissionPhase::Landing,
-            initial_north: Some(0.0),
-            initial_east: Some(0.0),
-            initial_altitude: Some(15.0),
-            initial_airspeed: Some(18.0),
-            kind: MissionKind::Airport,
-        };
-        env.reset_with_scenario(&airport_scenario);
-
         let cfg = MissionConfig::default();
 
-        // Ensure proper touchdown conditions (within footprint, low sink, correct AGL)
-        {
-            let sm = env.state_mut();
-            sm.w = 0.0; // Zero vertical speed
-            sm.pos_x = 0.0;
-            sm.pos_y = 0.0;
-            sm.pos_z = -15.0; // AGL ~ 15m above ground
-        }
+        env.reset_with_scenario(&airport_scenario(MissionPhase::Landing, 0.0, 15.0, 18.0));
 
-        // Step for dwell_steps - 1 times
+        // Valid touchdown: AGL 15 ≤ 20, sink 0 ≤ 5, on the centreline.
         for i in 0..cfg.touchdown_dwell_steps - 1 {
-            let _ = env.step(AvionicsAction::level_cruise(0.0));
+            let _ = pinned_step(&mut env, 0.0, 0.0, 15.0, 18.0, 0.0);
             assert_eq!(
                 env.phase(),
                 MissionPhase::Landing,
-                "Should still be Landing at step {}",
-                i
+                "should still be Landing at step {i}"
             );
         }
 
-        // One more step to reach dwell_steps should trigger Done
-        let out = env.step(AvionicsAction::level_cruise(0.0));
+        // The dwell_steps-th consecutive valid step completes the landing.
+        let out = pinned_step(&mut env, 0.0, 0.0, 15.0, 18.0, 0.0);
+        assert_eq!(env.phase(), MissionPhase::Done);
+        assert_eq!(out.termination, MissionTermination::Landed);
+        assert!(out.terminated, "Landed must end the episode");
+    }
+
+    #[test]
+    fn touchdown_dwell_resets_when_conditions_break() {
+        // A bounce that breaks the AGL condition mid-dwell must restart the
+        // count rather than cash in the steps already banked.
+        let mut env = mission_env();
+        let cfg = MissionConfig::default();
+
+        env.reset_with_scenario(&airport_scenario(MissionPhase::Landing, 0.0, 15.0, 18.0));
+
+        // Bank most of the dwell, then break the AGL condition.
+        for _ in 0..cfg.touchdown_dwell_steps - 2 {
+            let _ = pinned_step(&mut env, 0.0, 0.0, 15.0, 18.0, 0.0);
+        }
+        // Climb back above the touchdown AGL threshold.
+        let high = cfg.touchdown_agl_m + 50.0;
+        let _ = pinned_step(&mut env, 0.0, 0.0, high, 18.0, 0.0);
+        assert_eq!(
+            env.phase(),
+            MissionPhase::Landing,
+            "go-around must not complete"
+        );
+
+        // Back to a valid state: the count restarts from zero, so the episode
+        // cannot finish on the strength of the pre-bounce steps.
+        for _ in 0..cfg.touchdown_dwell_steps - 1 {
+            let _ = pinned_step(&mut env, 0.0, 0.0, 15.0, 18.0, 0.0);
+        }
+        assert_eq!(env.phase(), MissionPhase::Landing);
+        let out = pinned_step(&mut env, 0.0, 0.0, 15.0, 18.0, 0.0);
         assert_eq!(env.phase(), MissionPhase::Done);
         assert_eq!(out.termination, MissionTermination::Landed);
     }
 
     #[test]
     fn skyhook_flow_unchanged() {
-        // Verify that existing skyhook mission tests remain green
-        // This test confirms the 24 existing mission tests continue to pass
-        // and that skyhook flow (Outbound → Capture → Return → Done) is unchanged
+        // The airport refactor must not leak airport semantics into the
+        // skyhook path. Two things are pinned here:
+        //
+        //  1. A skyhook episode inside the runway footprint still uses the
+        //     pickup-radius gate, so it goes Outbound → Capture and never
+        //     Approach/Landing. (Full Capture → Return → Done progression is
+        //     already covered by `capture_requires_the_full_dwell` and
+        //     `captured_aircraft_returns_home_and_finishes`.)
+        //  2. The same geometry under `MissionKind::Airport` goes to Approach
+        //     instead — the kind gate, not the geometry, picks the flow.
+        //
+        // Mutation-sensitive: routing skyhook Outbound through
+        // `within_runway_footprint` makes case 1 enter Approach and fail.
+        let cfg = MissionConfig::default();
 
-        // The existing tests already validate:
-        // - entering_the_pickup_zone_switches_to_capture
-        // - capture_requires_the_full_dwell
-        // - captured_aircraft_returns_home_and_finishes
-        // - ground_impact_terminates
-        // - out_of_bounds_terminates
-        // - and many more reward-semantics tests
-
-        // For this integration test, use the standard mission env and run a simple scenario
+        // --- case 1: skyhook over the runway uses the pickup gate ---------
         let mut env = mission_env();
-        let r = env.reset();
-
-        // Should start in Outbound (default phase)
-        assert_eq!(r.phase, MissionPhase::Outbound);
-        assert_eq!(env.phase(), MissionPhase::Outbound);
-
-        // Verify skyhook termination type exists and is distinct from Landed
-        assert_ne!(
-            MissionTermination::CapturedAndReturned,
-            MissionTermination::Landed,
-            "Skyhook CapturedAndReturned must be distinct from Airport Landed"
-        );
-
-        // Verify that a scenario starting in Return can complete
-        let mut s = scenario_at_pickup(MissionPhase::Return, 20.0);
+        let mut s = scenario_at_pickup(MissionPhase::Outbound, 30.0);
+        s.pickup_north = 0.0;
+        s.pickup_east = 0.0;
+        s.pickup_altitude = 1000.0;
         s.initial_north = Some(0.0);
         s.initial_east = Some(0.0);
+        s.initial_altitude = Some(1000.0);
+        s.kind = MissionKind::Skyhook;
         env.reset_with_scenario(&s);
 
-        let out = env.step(AvionicsAction::level_cruise(0.0));
-        // Should either be Done or still in Return (depending on exact position)
-        // The key is it shouldn't crash or enter airport phases
-        assert_ne!(
+        // Origin is inside both the pickup radius (40 m) and the runway
+        // footprint (90 m × 650 m), so the two gates disagree — the phase
+        // taken proves which one the skyhook branch consults.
+        let out = pinned_step(&mut env, 0.0, 0.0, 1000.0, 30.0, 0.0);
+        assert_eq!(
             env.phase(),
+            MissionPhase::Capture,
+            "skyhook inside the runway footprint must use the pickup gate"
+        );
+        assert_eq!(out.termination, MissionTermination::None);
+        assert_eq!(env.capture_attempts(), 1);
+
+        // --- case 2: identical geometry under Airport goes to Approach ----
+        let mut airport_env = mission_env();
+        airport_env.reset_with_scenario(&airport_scenario(
+            MissionPhase::Outbound,
+            300.0,
+            60.0,
+            30.0,
+        ));
+        let _ = pinned_step(&mut airport_env, 300.0, 0.0, 60.0, 30.0, 0.0);
+        assert_eq!(
+            airport_env.phase(),
             MissionPhase::Approach,
-            "Skyhook must not enter Approach"
+            "airport over the runway must transition to Approach"
         );
+
+        // The two flows terminate differently.
         assert_ne!(
-            env.phase(),
-            MissionPhase::Landing,
-            "Skyhook must not enter Landing"
+            MissionTermination::CapturedAndReturned,
+            MissionTermination::Landed
         );
+        assert!(cfg.runway_half_width_m > 0.0);
     }
 }
 
@@ -981,7 +1130,14 @@ pub struct MissionEnvironment {
     /// step only, not on every remaining step of the phase.
     capture_bonus_paid: bool,
     return_bonus_paid: bool,
+    /// Capture-phase dwell: consecutive steps held inside the pickup zone at
+    /// capture speed. Skyhook only.
     dwell_steps: usize,
+    /// Airport touchdown dwell: consecutive steps held within the touchdown
+    /// conditions (AGL, sink rate, runway footprint) during `Landing`. Kept
+    /// separate from `dwell_steps` so a scenario that visits both phases cannot
+    /// have the two counters bleed into each other.
+    touchdown_dwell: usize,
     step_count: usize,
     capture_attempts: u32,
     previous_pickup_distance: f64,
@@ -1007,6 +1163,12 @@ pub struct MissionEnvironment {
     home_north: f64,
     /// Episode home east coordinate.
     home_east: f64,
+    /// Terrain surface used for airport AGL. Defaults to [`Terrain::flat`];
+    /// §7 Task 4 replaces this with the origin-region terrain so Approach and
+    /// Landing measure AGL against the real surface. Every AGL read in the
+    /// airport branches goes through [`Self::agl_ms`], so swapping the surface
+    /// is a one-line change here — the phase logic never touches raw altitude.
+    terrain: Terrain,
 }
 
 impl MissionEnvironment {
@@ -1060,6 +1222,7 @@ impl MissionEnvironment {
             capture_bonus_paid: false,
             return_bonus_paid: false,
             dwell_steps: 0,
+            touchdown_dwell: 0,
             step_count: 0,
             capture_attempts: 0,
             previous_pickup_distance: 0.0,
@@ -1078,6 +1241,7 @@ impl MissionEnvironment {
             tension_stable_steps: 0,
             home_north: 0.0,
             home_east: 0.0,
+            terrain: Terrain::flat(),
         })
     }
 
@@ -1128,6 +1292,7 @@ impl MissionEnvironment {
         self.capture_bonus_paid = self.captured;
         self.return_bonus_paid = self.phase == MissionPhase::Done;
         self.dwell_steps = 0;
+        self.touchdown_dwell = 0;
         self.step_count = 0;
         self.capture_attempts = 0;
         self.last_signals = MissionSignals::default();
@@ -1247,7 +1412,6 @@ impl MissionEnvironment {
     }
 
     pub fn step(&mut self, action: AvionicsAction) -> MissionStep {
-        let phase_before = self.phase;
         let inner_step = self.inner.step(action);
         self.step_count += 1;
         let inner_terminated = inner_step.terminated;
@@ -1281,12 +1445,6 @@ impl MissionEnvironment {
             {
                 self.termination = MissionTermination::OutOfBounds;
                 MissionTermination::OutOfBounds
-            } else if self.phase == MissionPhase::Done && phase_before == MissionPhase::Return {
-                self.termination = MissionTermination::CapturedAndReturned;
-                MissionTermination::CapturedAndReturned
-            } else if self.phase == MissionPhase::Done && phase_before == MissionPhase::Landing {
-                self.termination = MissionTermination::Landed;
-                MissionTermination::Landed
             } else if inner_truncated {
                 self.termination = MissionTermination::Timeout;
                 MissionTermination::Timeout
@@ -1294,21 +1452,12 @@ impl MissionEnvironment {
                 match self.phase {
                     MissionPhase::Outbound => {
                         if self.scenario.kind == MissionKind::Airport {
-                            // Airport flow: Outbound → Approach when aligned to runway and within gate
-                            // Check if within approach gate (aligned to runway bearing, within approach corridor)
+                            // Airport flow: Outbound → Approach once the aircraft is
+                            // established on the runway corridor and slow enough to fly
+                            // a descent. No Capture gate: an airport scenario never
+                            // latches a payload, so it skips straight to the approach.
                             let s = self.inner.aircraft_state();
-                            let runway_dir_x = self.config.runway_bearing_rad.sin();
-                            let runway_dir_y = self.config.runway_bearing_rad.cos();
-                            // Project position onto runway axis
-                            let along_runway = s.pos_x * runway_dir_x + s.pos_y * runway_dir_y;
-                            let cross_runway =
-                                (-s.pos_x * runway_dir_y + s.pos_y * runway_dir_x).abs();
-
-                            // Within approach corridor if within half-length and half-width, and close enough
-                            if cross_runway <= self.config.runway_half_width_m
-                                && along_runway.abs() <= self.config.runway_half_length_m
-                                && current_speed < 40.0
-                            {
+                            if self.within_runway_footprint(s) && current_speed < 40.0 {
                                 self.phase = MissionPhase::Approach;
                             }
                         } else {
@@ -1333,68 +1482,36 @@ impl MissionEnvironment {
                         }
                     }
                     MissionPhase::Approach => {
-                        // Airport only: glide-slope descent toward origin apron
-                        // Transition to Landing when AGL ≤ threshold + low sink + within footprint
+                        // Airport only: glide-slope descent toward the origin apron.
+                        // Hand over to Landing once the aircraft is low, settled and
+                        // over the runway — the same predicate Landing gates on.
                         if self.scenario.kind == MissionKind::Airport {
                             let s = self.inner.aircraft_state();
-                            let agl = s.altitude() - self.config.ground_altitude;
-                            let sink_rate = s.velocity_ned().z; // Positive = downward
-
-                            // Within runway footprint
-                            let runway_dir_x = self.config.runway_bearing_rad.sin();
-                            let runway_dir_y = self.config.runway_bearing_rad.cos();
-                            let along_runway = s.pos_x * runway_dir_x + s.pos_y * runway_dir_y;
-                            let cross_runway =
-                                (-s.pos_x * runway_dir_y + s.pos_y * runway_dir_x).abs();
-
-                            let within_footprint = cross_runway <= self.config.runway_half_width_m
-                                && along_runway.abs() <= self.config.runway_half_length_m;
-
-                            // Low sink rate check
-                            let low_sink = sink_rate.abs() <= self.config.touchdown_max_sink_ms;
-
-                            // AGL threshold and low sink and within footprint → Landing
-                            if agl <= self.config.touchdown_agl_m && low_sink && within_footprint {
+                            if self.touchdown_conditions_met(s) {
                                 self.phase = MissionPhase::Landing;
                             }
                         }
                     }
                     MissionPhase::Landing => {
-                        // Airport only: touchdown completion with AGL, sink, footprint checks and dwell
                         if self.scenario.kind == MissionKind::Airport {
+                            // Airport touchdown: hold the AGL / sink / footprint
+                            // conditions for `touchdown_dwell_steps` consecutive steps,
+                            // then the mission is Done + Landed. Any step that breaks a
+                            // condition resets the dwell, so a bounce or a drift off the
+                            // runway never completes the landing.
                             let s = self.inner.aircraft_state();
-                            let agl = s.altitude() - self.config.ground_altitude;
-                            let sink_rate = s.velocity_ned().z;
-
-                            // Within runway footprint
-                            let runway_dir_x = self.config.runway_bearing_rad.sin();
-                            let runway_dir_y = self.config.runway_bearing_rad.cos();
-                            let along_runway = s.pos_x * runway_dir_x + s.pos_y * runway_dir_y;
-                            let cross_runway =
-                                (-s.pos_x * runway_dir_y + s.pos_y * runway_dir_x).abs();
-
-                            let within_footprint = cross_runway <= self.config.runway_half_width_m
-                                && along_runway.abs() <= self.config.runway_half_length_m;
-
-                            // Low sink rate and AGL and footprint checks
-                            let touchdown_ok = agl <= self.config.touchdown_agl_m
-                                && sink_rate.abs() <= self.config.touchdown_max_sink_ms
-                                && within_footprint;
-
-                            if touchdown_ok {
-                                // Increment dwell counter
-                                self.dwell_steps += 1;
-                                if self.dwell_steps >= self.config.touchdown_dwell_steps {
+                            if self.touchdown_conditions_met(s) {
+                                self.touchdown_dwell += 1;
+                                if self.touchdown_dwell >= self.config.touchdown_dwell_steps {
                                     self.phase = MissionPhase::Done;
-                                    // Termination will be set as Landed after match block
+                                    self.termination = MissionTermination::Landed;
                                 }
                             } else {
-                                // Reset dwell if conditions not met
-                                self.dwell_steps = 0;
+                                self.touchdown_dwell = 0;
                             }
                         } else {
-                            // Skyhook: Landing phase shouldn't be reached, but handle gracefully
-                            // Behave like Return for legacy compatibility
+                            // Skyhook: Landing is not part of the skyhook flow, but a
+                            // legacy scenario may still name it. Treat it as Return.
                             let s = self.inner.aircraft_state();
                             if home_dist <= self.config.home_radius
                                 && (s.altitude() - self.config.cruise_altitude).abs()
@@ -1412,19 +1529,10 @@ impl MissionEnvironment {
                                 <= self.config.home_vertical_tolerance
                         {
                             self.phase = MissionPhase::Done;
-                            // Termination will be set as CapturedAndReturned after match block
+                            self.termination = MissionTermination::CapturedAndReturned;
                         }
                     }
                     MissionPhase::Done => {}
-                }
-
-                // Set termination based on phase transitions
-                if self.phase == MissionPhase::Done {
-                    if phase_before == MissionPhase::Return {
-                        self.termination = MissionTermination::CapturedAndReturned;
-                    } else if phase_before == MissionPhase::Landing {
-                        self.termination = MissionTermination::Landed;
-                    }
                 }
 
                 self.termination
@@ -1608,11 +1716,14 @@ impl MissionEnvironment {
             features,
             signals,
             termination,
+            // Both mission completions end the episode: the skyhook
+            // payload return and the airport runway touchdown.
             terminated: matches!(
                 termination,
                 MissionTermination::GroundImpact
                     | MissionTermination::OutOfBounds
                     | MissionTermination::CapturedAndReturned
+                    | MissionTermination::Landed
             ),
             truncated: termination == MissionTermination::Timeout,
         }
@@ -1637,6 +1748,57 @@ impl MissionEnvironment {
     /// heuristic's 18 m/s cruise and finish the 1.5/2 km legs in time.
     fn travel_speed(&self) -> f64 {
         2.5 * self.capture_speed
+    }
+
+    /// Height above the ground surface (metres) at the aircraft's current
+    /// position.
+    ///
+    /// This is the **single** AGL seam for the airport branches: `Approach`
+    /// and `Landing` both call it, so they can never disagree about what "AGL"
+    /// means. §7 Task 4 populates [`Self::terrain`] with the origin-region
+    /// terrain and this one body starts reporting real surface height — no
+    /// phase-logic edit required. Until then the flat surface makes it
+    /// `altitude - ground_altitude`, matching the previous behaviour exactly.
+    fn agl_ms(&self, s: &crate::state::AircraftState) -> f64 {
+        self.terrain
+            .altitude_above_ground(s.pos_x, s.pos_y, s.altitude())
+    }
+
+    /// Is the aircraft inside the runway footprint — the rectangle swept by
+    /// `runway_half_length_m` along `runway_bearing_rad` and
+    /// `runway_half_width_m` across it, centred on the origin apron?
+    ///
+    /// Projects the NED position onto the runway axis (`along`) and its
+    /// perpendicular (`cross`). Shared by the `Outbound` gate and both the
+    /// `Approach` and `Landing` touchdown checks so all three agree.
+    fn within_runway_footprint(&self, s: &crate::state::AircraftState) -> bool {
+        let bearing = self.config.runway_bearing_rad;
+        // Unit vector along the runway (north, east) and its perpendicular.
+        let (along_dir_n, along_dir_e) = (bearing.cos(), bearing.sin());
+        let along = s.pos_x * along_dir_n + s.pos_y * along_dir_e;
+        let cross = (-s.pos_x * along_dir_e + s.pos_y * along_dir_n).abs();
+        cross <= self.config.runway_half_width_m && along.abs() <= self.config.runway_half_length_m
+    }
+
+    /// Downward vertical speed (m/s, positive = descending) in the NED frame.
+    ///
+    /// `AircraftState::velocity_ned` rotates the body velocity by the current
+    /// attitude, so this is the true earth-frame sink rate rather than the
+    /// body `w` component alone.
+    fn sink_rate_ms(&self, s: &crate::state::AircraftState) -> f64 {
+        s.velocity_ned().z
+    }
+
+    /// Do the three touchdown conditions hold: AGL at or below the threshold,
+    /// sink rate at or below the limit, and inside the runway footprint?
+    ///
+    /// `Approach` uses this to decide when to enter `Landing`; `Landing` uses
+    /// it to decide whether the dwell counter advances. Sharing the predicate
+    /// is what keeps the two phases consistent.
+    fn touchdown_conditions_met(&self, s: &crate::state::AircraftState) -> bool {
+        self.agl_ms(s) <= self.config.touchdown_agl_m
+            && self.sink_rate_ms(s).abs() <= self.config.touchdown_max_sink_ms
+            && self.within_runway_footprint(s)
     }
 
     pub fn aircraft_config(&self) -> &AircraftConfig {
