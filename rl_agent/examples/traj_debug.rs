@@ -17,6 +17,7 @@ fn scenario() -> MissionScenario {
         initial_east: None,
         initial_altitude: None,
         initial_airspeed: None,
+        kind: flight_core::MissionKind::Skyhook,
     }
 }
 

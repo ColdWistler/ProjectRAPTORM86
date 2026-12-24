@@ -15,7 +15,8 @@
 //! [`MissionEnvironment`] via `EnvConfig.weather_config`.
 
 use flight_core::{
-    MissionConfig, MissionEnvironment, MissionPhase, MissionScenario, WeatherConfig, WeatherPreset,
+    MissionConfig, MissionEnvironment, MissionKind, MissionPhase, MissionScenario, WeatherConfig,
+    WeatherPreset,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -75,6 +76,7 @@ pub fn weather_scenarios() -> Vec<WeatherExamEntry> {
                     initial_east: None,
                     initial_altitude: None,
                     initial_airspeed: None,
+                    kind: MissionKind::Skyhook,
                 },
                 preset: *preset,
                 seed,

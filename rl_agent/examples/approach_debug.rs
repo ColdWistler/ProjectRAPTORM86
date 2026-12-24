@@ -43,6 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial_east: None,
         initial_altitude: None,
         initial_airspeed: None,
+        kind: flight_core::MissionKind::Skyhook,
     };
     let r = env.reset_with_scenario(&scenario);
     let mut obs = mission_observation(&r.avionics, &r.features).to_vec();

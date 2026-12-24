@@ -55,8 +55,8 @@ pub use frame::FlightFrame;
 #[cfg(feature = "full-avionics")]
 pub use mission::{
     sample_pickup, stall_speed, MissionConfig, MissionContext, MissionEnvironment, MissionFeatures,
-    MissionPhase, MissionReset, MissionScenario, MissionSignals, MissionStep, MissionTermination,
-    MISSION_FEATURE_DIM,
+    MissionKind, MissionPhase, MissionReset, MissionScenario, MissionSignals, MissionStep,
+    MissionTermination, MISSION_FEATURE_DIM,
 };
 pub use nalgebra;
 pub use props::{check_prop_contacts, prop_penetration, PropPrimitive};

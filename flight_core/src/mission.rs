@@ -126,7 +126,23 @@ impl MissionFeatures {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Scenario family, the typed gate for the §7 airport phases.
+///
+/// [`MissionKind::Skyhook`] is the default and the only kind the published
+/// 30-scenario exam uses (`Outbound → Capture → Return`). [`MissionKind::Airport`]
+/// scenarios are opt-in (via `rl_agent`'s `--mission-suite airport`) and may
+/// activate [`MissionPhase::Approach`] / [`MissionPhase::Landing`]. The field
+/// is `#[serde(default)]` on [`MissionScenario`], so pre-§7 scenario JSON
+/// without a `kind` key still deserializes as skyhook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionKind {
+    #[default]
+    Skyhook,
+    Airport,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MissionScenario {
     pub id: String,
     pub pickup_north: f64,
@@ -142,6 +158,10 @@ pub struct MissionScenario {
     pub initial_altitude: Option<f64>,
     #[serde(default)]
     pub initial_airspeed: Option<f64>,
+    /// Scenario family gate (skyhook vs airport). Defaults to
+    /// [`MissionKind::Skyhook`] so existing scenario files load unchanged.
+    #[serde(default)]
+    pub kind: MissionKind,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,6 +338,7 @@ mod tests {
             initial_east: Some(0.0),
             initial_altitude: Some(1000.0),
             initial_airspeed: Some(speed),
+            kind: MissionKind::Skyhook,
         }
     }
 
@@ -360,6 +381,7 @@ mod tests {
             initial_east: Some(-200.0),
             initial_altitude: Some(1000.0),
             initial_airspeed: Some(60.0),
+            kind: MissionKind::Skyhook,
         };
         env.reset_with_scenario(&s);
 
@@ -617,6 +639,36 @@ mod tests {
             "capture alignment should improve as dwell accrues: {a} -> {b}"
         );
     }
+
+    // ---- Typed scenario kind (v0.5.0 §7 airport opt-in) ----
+
+    #[test]
+    fn airport_scenario_kind_is_opt_in() {
+        // The default scenario kind is skyhook: the published exam and every
+        // pre-§7 scenario file stay skyhook without carrying an explicit
+        // `kind` field.
+        assert_eq!(MissionScenario::default().kind, MissionKind::Skyhook);
+
+        // Legacy JSON without a `kind` field still deserializes unchanged.
+        let legacy =
+            r#"{"id":"exam_000","pickup_north":1000.0,"pickup_east":0.0,"pickup_altitude":800.0}"#;
+        let s: MissionScenario =
+            serde_json::from_str(legacy).expect("legacy scenario JSON must deserialize");
+        assert_eq!(s.kind, MissionKind::Skyhook);
+
+        // An airport scenario round-trips through serde JSON as "airport".
+        let airport = MissionScenario {
+            kind: MissionKind::Airport,
+            ..MissionScenario::default()
+        };
+        let json = serde_json::to_string(&airport).expect("serialize airport scenario");
+        assert!(
+            json.contains("\"kind\":\"airport\""),
+            "unexpected JSON: {json}"
+        );
+        let back: MissionScenario = serde_json::from_str(&json).expect("round-trip");
+        assert_eq!(back.kind, MissionKind::Airport);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -733,6 +785,7 @@ impl MissionEnvironment {
             initial_east: None,
             initial_altitude: None,
             initial_airspeed: None,
+            kind: MissionKind::Skyhook,
         };
 
         Ok(Self {
@@ -777,6 +830,7 @@ impl MissionEnvironment {
             initial_east: Some(0.0),
             initial_altitude: Some(self.config.cruise_altitude),
             initial_airspeed: None,
+            kind: MissionKind::Skyhook,
         };
         self.reset_with_scenario(&s)
     }
@@ -991,10 +1045,11 @@ impl MissionEnvironment {
                         } else {
                             self.dwell_steps = 0;
                         }
-                        // Airport approach: if very close to origin and descending,
-                        // transition to Approach (airport scenario only, when scenario
-                        // ID contains "airport").
-                        if self.scenario.id.contains("airport")
+                        // Airport approach: if very close to the gate and slow,
+                        // transition to Approach. Airport scenarios only — the
+                        // typed `MissionKind::Airport` gate (v0.5.0 §7), never
+                        // an id-substring check.
+                        if self.scenario.kind == MissionKind::Airport
                             && pickup_distance <= 50.0
                             && current_speed < 40.0
                         {
@@ -1003,7 +1058,7 @@ impl MissionEnvironment {
                     }
                     MissionPhase::Approach => {
                         // Airport landing: if over the runway zone and slow, transition to Landing.
-                        if self.scenario.id.contains("airport") {
+                        if self.scenario.kind == MissionKind::Airport {
                             let s = self.inner.aircraft_state();
                             let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
                             if home_dist <= 30.0 && current_speed < 20.0 {
@@ -1014,7 +1069,7 @@ impl MissionEnvironment {
                     MissionPhase::Landing => {
                         // touchdown: capture latched, transition to Return then Done.
                         // For airport scenarios, latch capture and go to Return.
-                        if self.scenario.id.contains("airport") {
+                        if self.scenario.kind == MissionKind::Airport {
                             let s = self.inner.aircraft_state();
                             let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
                             if home_dist <= self.config.home_radius
