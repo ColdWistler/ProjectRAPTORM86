@@ -1081,6 +1081,121 @@ mod tests {
         );
         assert!(cfg.runway_half_width_m > 0.0);
     }
+
+    /// Task 4: Verify that airport environments use deterministic origin terrain.
+    ///
+    /// Per spec §7, airport headless terrain must be fixed and seed-independent.
+    /// This test verifies two `MissionEnvironment` instances with `MissionKind::Airport`
+    /// report identical terrain heights at sample origin points.
+    #[test]
+    fn airport_env_uses_deterministic_origin_terrain() {
+        // Per spec §7 line 131, the committed precomputed coarse origin grid is preferred.
+        // However, for now we use the flat fallback with an explicit constant.
+        assert!(
+            crate::terrain::AIRPORT_TERRAIN_IS_FLAT_FALLBACK,
+            "airport terrain must document that it is the flat fallback"
+        );
+
+        // Create two airport environments with the same seed.
+        let config_path = if std::path::Path::new("../m_sweep_mini.toml").exists() {
+            "../m_sweep_mini.toml"
+        } else {
+            "m_sweep_mini.toml"
+        };
+        let env1 = MissionEnvironment::new(config_path, MissionConfig::default(), 7)
+            .expect("mission env 1");
+        let env2 = MissionEnvironment::new(config_path, MissionConfig::default(), 7)
+            .expect("mission env 2");
+
+        // Create airport scenarios for both.
+        let scenario1 = MissionScenario {
+            id: "airport_test_1".into(),
+            pickup_north: 0.0,
+            pickup_east: 0.0,
+            pickup_altitude: 100.0,
+            initial_phase: MissionPhase::Approach,
+            initial_north: Some(0.0),
+            initial_east: Some(0.0),
+            initial_altitude: Some(100.0),
+            initial_airspeed: Some(30.0),
+            kind: MissionKind::Airport,
+        };
+        let scenario2 = MissionScenario {
+            id: "airport_test_2".into(),
+            pickup_north: 0.0,
+            pickup_east: 0.0,
+            pickup_altitude: 100.0,
+            initial_phase: MissionPhase::Approach,
+            initial_north: Some(0.0),
+            initial_east: Some(0.0),
+            initial_altitude: Some(100.0),
+            initial_airspeed: Some(30.0),
+            kind: MissionKind::Airport,
+        };
+
+        // Reset both with airport scenarios.
+        let mut env1 = env1;
+        let mut env2 = env2;
+        env1.reset_with_scenario(&scenario1);
+        env2.reset_with_scenario(&scenario2);
+
+        // Sample origin points and verify terrain heights are identical.
+        let sample_points = [(0.0, 0.0), (100.0, -50.0), (-75.0, 200.0)];
+        for &(north, east) in sample_points.iter() {
+            let h1 = env1.terrain.height(north, east);
+            let h2 = env2.terrain.height(north, east);
+            assert_eq!(
+                h1, h2,
+                "airport terrain must be deterministic at ({}, {})",
+                north, east
+            );
+
+            // Flat fallback: all heights should be 0.
+            assert_eq!(
+                h1, 0.0,
+                "flat fallback: height at ({}, {}) should be 0",
+                north, east
+            );
+        }
+    }
+
+    /// Task 4: Verify that skyhook environments still use flat terrain (unchanged).
+    #[test]
+    fn skyhook_env_keeps_flat_terrain() {
+        let config_path = if std::path::Path::new("../m_sweep_mini.toml").exists() {
+            "../m_sweep_mini.toml"
+        } else {
+            "m_sweep_mini.toml"
+        };
+        let mut env =
+            MissionEnvironment::new(config_path, MissionConfig::default(), 7).expect("mission env");
+
+        // Reset with a skyhook scenario.
+        let scenario = MissionScenario {
+            id: "skyhook_test".into(),
+            pickup_north: 1000.0,
+            pickup_east: 500.0,
+            pickup_altitude: 1000.0,
+            initial_phase: MissionPhase::Outbound,
+            initial_north: Some(0.0),
+            initial_east: Some(0.0),
+            initial_altitude: Some(1000.0),
+            initial_airspeed: Some(55.0),
+            kind: MissionKind::Skyhook,
+        };
+        env.reset_with_scenario(&scenario);
+
+        // Verify terrain is flat (all heights 0).
+        let sample_points = [(0.0, 0.0), (500.0, 250.0), (-200.0, 100.0)];
+        for &(north, east) in sample_points.iter() {
+            let h = env.terrain.height(north, east);
+            assert_eq!(
+                h, 0.0,
+                "skyhook terrain must remain flat at ({}, {})",
+                north, east
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1163,11 +1278,13 @@ pub struct MissionEnvironment {
     home_north: f64,
     /// Episode home east coordinate.
     home_east: f64,
-    /// Terrain surface used for airport AGL. Defaults to [`Terrain::flat`];
-    /// §7 Task 4 replaces this with the origin-region terrain so Approach and
-    /// Landing measure AGL against the real surface. Every AGL read in the
-    /// airport branches goes through [`Self::agl_ms`], so swapping the surface
-    /// is a one-line change here — the phase logic never touches raw altitude.
+    /// Terrain surface used for airport AGL.
+    ///
+    /// Airport scenarios get [`Terrain::airport_origin()`] (currently a flat
+    /// fallback per [`crate::terrain::AIRPORT_TERRAIN_IS_FLAT_FALLBACK`]);
+    /// skyhook scenarios keep [`Terrain::flat()`]. Every AGL read in the
+    /// airport branches goes through [`Self::agl_ms`], so the phase logic
+    /// never touches raw altitude directly.
     terrain: Terrain,
 }
 
@@ -1310,6 +1427,13 @@ impl MissionEnvironment {
         self.prev_bearing_phase = None;
         self.climb_rate = 0.0;
         self.prev_altitude = None;
+        // Task 4: Wire airport origin terrain for airport scenarios.
+        // Skyhook scenarios keep the default flat terrain from construction.
+        self.terrain = if scenario.kind == MissionKind::Airport {
+            Terrain::airport_origin()
+        } else {
+            Terrain::flat()
+        };
         self.cached_features = self.compute_features();
         MissionReset {
             avionics: self.inner.observation(),
@@ -1755,10 +1879,12 @@ impl MissionEnvironment {
     ///
     /// This is the **single** AGL seam for the airport branches: `Approach`
     /// and `Landing` both call it, so they can never disagree about what "AGL"
-    /// means. §7 Task 4 populates [`Self::terrain`] with the origin-region
-    /// terrain and this one body starts reporting real surface height — no
-    /// phase-logic edit required. Until then the flat surface makes it
-    /// `altitude - ground_altitude`, matching the previous behaviour exactly.
+    /// means. The surface height comes from [`Self::terrain`], which is
+    /// [`Terrain::airport_origin()`] for airport scenarios and [`Terrain::flat()`]
+    /// for skyhook. With the flat fallback (current default), this equals
+    /// `altitude - ground_altitude` when `ground_altitude` is 0; with a
+    /// non-zero `ground_altitude` or a real terrain grid, the terrain surface
+    /// takes precedence over the config constant.
     fn agl_ms(&self, s: &crate::state::AircraftState) -> f64 {
         self.terrain
             .altitude_above_ground(s.pos_x, s.pos_y, s.altitude())
@@ -1843,6 +1969,10 @@ impl MissionEnvironment {
     }
     pub fn state_mut(&mut self) -> &mut crate::state::AircraftState {
         self.inner.state_mut()
+    }
+    /// Terrain surface used for airport AGL queries.
+    pub fn terrain(&self) -> &Terrain {
+        &self.terrain
     }
     /// Ground-truth flight frame for the current step.
     ///
