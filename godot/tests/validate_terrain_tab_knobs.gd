@@ -191,4 +191,8 @@ func _test_main_menu_terrain_settings() -> void:
 		"airport_site_count sanitized to 1-4")
 	_check(menu._terrain_preview_gen != null and menu._terrain_preview_gen.erosion_strength == 1.0,
 		"live preview generator wired with new knobs")
+	menu._switch_page("Terrain")
+	await process_frame
+	var dist: float = (menu._terrain_viewport_cam as Camera3D).global_position.length()
+	_check(dist > 4500.0, "Terrain preview camera zoomed out (dist=%.0f m)" % dist)
 	menu.queue_free()

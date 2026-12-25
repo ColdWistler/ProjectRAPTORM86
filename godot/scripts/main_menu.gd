@@ -158,6 +158,10 @@ const TERRAIN_RESOLUTIONS := [17, 25, 33, 49]
 const PREVIEW_CHUNK_SIZE := 400.0
 const PREVIEW_RESOLUTION := 17
 const PREVIEW_VIEW_CHUNKS := 3
+## Camera stands back far enough to show the whole chunk ring plus surrounding
+## coastline, rather than cropping in on the centre of the relief.
+const PREVIEW_CAMERA_DIST_SCALE := 1.85
+const PREVIEW_CAMERA_PITCH := 0.58
 const PREVIEW_GEN_KEYS := [
 	"noise_seed",
 	"noise_scale",
@@ -1625,7 +1629,7 @@ func _update_terrain_wind_arrow() -> void:
 ## Highest terrain in the preview footprint — the arrow hovers just above it so
 ## it stays visible no matter how the relief is sculpted.
 func _sample_preview_peak() -> float:
-	var half := PREVIEW_CHUNK_SIZE * float(PREVIEW_VIEW_CHUNKS) * 0.5
+	var half := PREVIEW_CHUNK_SIZE * float(PREVIEW_VIEW_CHUNKS * 2 + 1) * 0.5
 	var peak := 0.0
 	var steps := 10
 	for iz in steps + 1:
@@ -1641,8 +1645,8 @@ func _update_terrain_preview_camera(delta: float) -> void:
 		return
 	_terrain_preview_yaw += delta * 0.18
 	var footprint := PREVIEW_CHUNK_SIZE * float(PREVIEW_VIEW_CHUNKS * 2 + 1)
-	var dist := footprint * 1.15
-	var pitch := 0.52
+	var dist := footprint * PREVIEW_CAMERA_DIST_SCALE
+	var pitch := PREVIEW_CAMERA_PITCH
 	var cp := cos(pitch)
 	var sp := sin(pitch)
 	var pos := Vector3(dist * cp * cos(_terrain_preview_yaw), dist * sp, dist * cp * sin(_terrain_preview_yaw))
