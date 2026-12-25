@@ -12,7 +12,7 @@
   <a href="https://github.com/ColdWistler/ProjectRAPTORM86/actions"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/ColdWistler/ProjectRAPTORM86/ci.yml?branch=main&label=build"></a>
   <a href="https://github.com/ColdWistler/ProjectRAPTORM86/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ColdWistler/ProjectRAPTORM86"></a>
   <a href="https://rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2021%20edition-orange?logo=rust"></a>
-  <a href="https://godotengine.org"><img alt="Godot" src="https://img.shields.io/badge/Godot-4.7-blue?logo=godotengine"></a>
+  <a href="https://godotengine.org"><img alt="Godot" src="https://img.shields.io/badge/Godot-4.8-blue?logo=godotengine"></a>
   <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.4.1"></a>
 </p>
 
@@ -40,9 +40,9 @@ C4Context
     accDescr: High-level context showing user, Godot visualization, Rust physics core, and RL training stack
 
     Person(user, "User", "Flies, trains, analyzes")
-    System(godot, "Godot 4.7", "Visualization, input, scenes")
+    System(godot, "Godot 4.8", "Visualization, input, scenes")
     System_Ext(gdext, "flight_gd (GDExtension)", "Rust→Godot bridge")
-    System(core, "flight_core", "Pure Rust 6-DOF physics, weather, trim")
+    System(core, "flight_core", "Pure Rust 6-DOF physics, world collision, missions, weather, trim")
     System(rl, "rl_agent", "Burn RL trainer (PPO/A2C/D3QN/SAC/TD3)")
 
     Rel(user, godot, "Flies / configures", "Keyboard, UI")
@@ -68,15 +68,15 @@ flowchart LR
         WeatherNode["🌤️ WeatherSystem\nObs, reward, termination"]
     end
 
-    subgraph Godot["Godot 4.7"]
+    subgraph Godot["Godot 4.8"]
         Scenes["🎮 flight_sim.tscn\nwind_tunnel.tscn"]
         Visuals["🎥 Camera, HUD, Terrain\nSmoke MultiMesh, Particles"]
-        Menu["📋 Main Menu\nAircraft, RL, Weather tabs"]
+        Menu["📋 Main Menu\nAircraft, Terrain, RL, Weather tabs"]
     end
 
     subgraph RL["RL Stack (rl_agent)"]
         Trainer["🧠 Trainer\nPPO/A2C/D3QN/SAC/TD3"]
-        Env["🎯 Environments\nAvionics (19-ch) / Mission (35-ch)"]
+        Env["🎯 Environments\nAvionics (19-ch) / Mission (35-ch + airport)"]
         Metrics["📊 Telemetry\nmetrics.jsonl + run.json"]
     end
 
@@ -111,7 +111,7 @@ Screenshots from the Flight Lab front-end — launch it with `godot --path godot
 | RL Trainer | Terrain Generator |
 |:---:|:---:|
 | <img src="docs/assets/screenshots/rl-tab.png" alt="RL Trainer tab — algorithm, backend, hyper-parameters" width="420" /> | <img src="docs/assets/screenshots/terrain.png" alt="Terrain Generator — procedural landmass preview and wind controls" width="420" /> |
-| Algorithm, backend, and hyper-parameters — training launches as a subprocess | Shape the procedural landmass and set the steady wind before launch |
+| Algorithm, backend, and hyper-parameters — training launches as a subprocess | Shape the world — erosion, rivers, water level, vegetation — and set the steady wind before launch |
 
 > **Tip:** `1` Flight Sim · `2` Wind Tunnel · `3` Aircraft · `4` Terrain · `5` RL · `6` About — or click a card. Esc returns to the menu from any mode.
 
@@ -121,11 +121,11 @@ Screenshots from the Flight Lab front-end — launch it with `godot --path godot
 
 | Crate | Role |
 |-------|------|
-| `flight_core/` | Physics engine + RL weather layer. Zero deps on Godot. |
+| `flight_core/` | Physics engine, terrain/water/prop collision, mission scenarios, RL weather layer. Zero deps on Godot. |
 | `flight_gd/` | `godot-rust` GDExtension — `FlightSimNode`, `WindTunnelNode`, `WeatherSystem`. |
 | `rl_agent/` | Burn-based RL trainer (PPO, A2C, D3QN, SAC, TD3 + `heuristic`/`hybrid` eval). CPU ndarray / GPU wgpu, auto backend. |
 | `rl_dash/` | Native GPUI desktop dashboard — live-follows runs, comparison charts, heatmaps, summary tables. All IO/sysinfo/flight decoding happens on a worker thread; the UI only renders snapshots. |
-| `godot/` | Godot 4.7 project — scenes, procedural models, camera, HUD, terrain, smoke. |
+| `godot/` | Godot 4.8 project — scenes, procedural models, camera, HUD, terrain world, vegetation, props, water, smoke. |
 
 **Configuration:** All aircraft mass/aero/geometry lives in TOML (`aircraft.toml`, `m_sweep_mini.toml`, `TwinEngine.toml`, `Engine.toml`, `MQI.toml`).
 
@@ -151,6 +151,17 @@ Screenshots from the Flight Lab front-end — launch it with `godot --path godot
 - Deterministic or stochastic scene re-rolls
 - Extreme-weather termination
 
+### World, Terrain & Water (v0.5.0)
+
+- ✅ **Finite bounded world** (~40 km square, seeded, origin-centered) — domain-warped ridged noise, tectonic-style shape stack, thermal + hydraulic erosion
+- ✅ **Real hydrology** — Planchon–Darboux depression fill feeds the ocean, lakes, and traced meandering rivers; river beds carved along the flow paths
+- ✅ **Water is physical** — the `WaterGrid` rides into the integrator as a water-surface floor: ditching into ocean, lake, or river ends the flight
+- ✅ **Retro pixelated look** — procedural pixel-texture atlas + splat shader (slope/altitude/moisture → rock, sand, grass, snow), nearest-filtered; pixelated water plane with shoreline foam
+- ✅ **Biome-driven vegetation** — conifers, broadleaf, shrubs, and rocks placed by altitude, moisture, and slope; MultiMesh-instanced per chunk and distance-culled (visual-only)
+- ✅ **Buildings & airports** — sculta-authored prop kit (build-time tool, MIT-clean boundary), deterministically placed on flattened sites and kept clear of runways and mission zones
+- ✅ **Prop collision in Rust** — box/cylinder primitives pushed through the `FlightSimNode` obstacle API; soft-impulse contact resolution with real moment arms
+- ✅ **Terrain-tab world knobs** — world size, erosion, river density, water level, vegetation density, prop density, and airport-site count, all exposed in the Godot Terrain tab
+
 ### RL Stack
 
 <p align="center">
@@ -167,7 +178,7 @@ Screenshots from the Flight Lab front-end — launch it with `godot --path godot
 |-----------|---------|
 | **Algorithms** | PPO (reference), A2C, D3QN, SAC, TD3 — all behind `Algorithm<B>` trait |
 | **Eval-only** | `heuristic` (deterministic pursuit+energy), `hybrid` (rule-based phase selector) |
-| **Environments** | `AvionicsEnvironment` (19-ch attitude/altitude) • `MissionEnvironment` (35-ch out-and-back skyhook) |
+| **Environments** | `AvionicsEnvironment` (19-ch attitude/altitude) • `MissionEnvironment` (35-ch out-and-back skyhook + opt-in airport approach/landing scenario) |
 | **Backends** | CPU (ndarray) / GPU (wgpu/Vulkan) — `--backend auto` probes & picks |
 | **Telemetry** | `runs/<run_id>/` → `metrics.jsonl` + `run.json` manifest |
 | **Explainability** | Per-iteration decision traces, conformance guidelines, an obs sidecar for exact attribution, and an Explain tab in `rl_dash` (rationale, IG heatmaps, counterfactuals, Markdown/HTML audit export) — see [`docs/rl_explainability_guide.md`](docs/rl_explainability_guide.md) |
@@ -232,9 +243,26 @@ stateDiagram-v2
 **Action:** 4-D continuous (roll, pitch, yaw-rate, throttle) → tanh-squashed  
 **Reward:** Phase-weighted (outbound progress + capture precision + return efficiency)
 
+#### Airport scenario (v0.5.0, opt-in)
+
+The same 35-channel contract carries a second scenario kind — an **approach and landing at the origin airfield**:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Outbound: Reset (home, trimmed cruise)
+    Outbound --> Approach: Runway-aligned gate entered
+    Approach --> Landing: Low, settled, over the runway
+    Landing --> [*]: Touchdown dwell complete (Landed)
+    Outbound --> [*]: Crash / Timeout
+    Approach --> [*]: Crash / Timeout
+    Landing --> [*]: Crash / Timeout
+```
+
+Touchdown = AGL ≤ threshold + low sink rate + inside the runway footprint, then dwell ⇒ `MissionTermination::Landed`. **No channel or version bump** — skyhook phase encodings, trained checkpoints, and the published 30-scenario exam baseline are untouched. Airport scenarios live in a separate suite (`--mission-suite airport`) with a heuristic baseline that flies the flare and a sink-controlled landing, on deterministic seed-independent origin terrain for headless training.
+
 ### Visualization
 - **Wind Tunnel** — fixed aircraft, volumetric smoke driven by *actual* `CL` (upwash/downwash, tip vortices react to AoA)
-- **Flight Sim** — chase camera, HUD, terrain, runway, procedural sky
+- **Flight Sim** — chase camera, HUD, pixelated terrain world with rivers, lakes, and ocean, biome vegetation, buildings & airports, procedural sky
 - **Weather Visualizer** — rain/snow/hail particles, fog, wind arrow, updraft arrows, storm dimming
 
 ---
@@ -318,6 +346,9 @@ cargo run -p rl_agent --release -- --mode train --algo ppo --backend auto --miss
 # Evaluate heuristic baseline on mission (no checkpoint needed)
 cargo run -p rl_agent --release -- --mode eval-suite --mission mission --model heuristic
 
+# Airport approach/landing eval suite (v0.5.0, opt-in) — heuristic baseline
+cargo run -p rl_agent --release -- --mode eval-suite --mission mission --mission-suite airport --model heuristic
+
 # Launch native dashboard (live-follows newest run, or compare any runs)
 # GPUI needs the usual Linux desktop deps (X11/Wayland, Vulkan, fontconfig).
 cargo run -p rl_dash --release
@@ -377,10 +408,10 @@ RAPTOR_WIND_SPEED=12 RAPTOR_WIND_DIR_DEG=90 RAPTOR_TURBULENCE=moderate godot --p
 ## Testing
 
 ```bash
-# Flight physics (164 tests)
+# Flight physics (191 tests)
 cargo test -p flight_core
 
-# RL agent (146 lib + integration tests)
+# RL agent (215 lib + integration tests)
 cargo test -p rl_agent
 
 # GDExtension
@@ -411,6 +442,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 | [`docs/rl_agent_guide.md`](docs/rl_agent_guide.md) | Trainer CLI, algorithms, hyper-parameters, telemetry, dashboard |
 | [`docs/rl_mission_guide.md`](docs/rl_mission_guide.md) | 35-ch mission contract, scenarios, heuristic, evaluation |
 | [`docs/rl_weather_guide.md`](docs/rl_weather_guide.md) | Weather observation/reward/curriculum integration |
+| [`docs/superpowers/specs/2026-12-20-terrain-world-0.5.0-design.md`](docs/superpowers/specs/2026-12-20-terrain-world-0.5.0-design.md) | v0.5.0 realistic terrain & interactive world design (§1–§9) |
 | [`docs/superpowers/specs/2026-12-01-aircraft-design-full-pass.md`](docs/superpowers/specs/2026-12-01-aircraft-design-full-pass.md) | Full-pass design spec (Tasks 1–10) |
 
 ---
@@ -419,6 +451,7 @@ godot --headless --path godot --script res://tests/validate_sweep.gd
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| **v0.5.0** | 2026-12-25 | Realistic terrain & interactive world: finite eroded landmass with ocean, lakes, and traced rivers; physical water (ditching crash); retro pixelated splat terrain; biome-driven vegetation; sculta buildings & airports with Rust prop collision; airport approach/landing mission scenario (opt-in suite); Terrain-tab world knobs |
 | **v0.4.1** | 2026-12-20 | Dashboard UI stabilization: compact two-level header (detail tabs only in Detailed view), denser main dashboard layout, fixed miswired/duplicate panel controls, and minor UI cleanup |
 | **v0.4.0** | 2026-12-18 | First stable build of the new GPUI UI tech. Visual Explain dashboard: episode overview, ranked concept/driver/violation bars, drawn ontology decision tree (IG complete per action dim), clickable notable-decision timeline, and shared report/snapshot overview |
 | **v0.3.0** | 2026-12-07 | Decision tracing and explainability: per-iteration decision traces, obs sidecar (stream v3), Explain tab with IG/saliency heatmaps and counterfactuals, conformance guidelines, audit export |
