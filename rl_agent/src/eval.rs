@@ -716,26 +716,41 @@ mod tests {
             }
         }
 
-        // At least one scenario should succeed. Check that we have coverage
-        // across the range: scenarios vary by distance (1000/1500/2000) and
-        // altitude (800/1000/1200). At minimum, verify the test isn't just
-        // passing scenario[0] by checking we ran all 9.
+        // Assert all 9 scenarios are evaluated.
         assert_eq!(suite.episodes.len(), 9, "must evaluate all 9 scenarios");
 
+        // Assert that at least the extreme scenarios succeed:
+        // - Closest/lowest: airport_000 (1000m, 800m)
+        // - Farthest/highest: airport_008 (2000m, 1200m)
+        // This ensures the heuristic works across the full range, not just scenario[0].
+        let closest_lowest = &suite.episodes[0];
+        let farthest_highest = &suite.episodes[8];
+
+        assert!(
+            closest_lowest.success,
+            "closest/lowest scenario (airport_000: 1000m, 800m) must succeed. Got: success={}, termination={}, steps={}",
+            closest_lowest.success, closest_lowest.termination, closest_lowest.steps
+        );
+
+        assert!(
+            farthest_highest.success,
+            "farthest/highest scenario (airport_008: 2000m, 1200m) must succeed. Got: success={}, termination={}, steps={}",
+            farthest_highest.success, farthest_highest.termination, farthest_highest.steps
+        );
+
+        // Additionally, at least half the scenarios should succeed to ensure
+        // robustness across the middle range.
         let success_count = suite.episodes.iter().filter(|e| e.success).count();
         assert!(
-            success_count > 0,
-            "at least one airport scenario must succeed under the heuristic. Results: {:?}",
+            success_count >= 5,
+            "at least 5 of 9 airport scenarios must succeed under the heuristic (got {}). Results: {:?}",
+            success_count,
             suite
                 .episodes
                 .iter()
                 .map(|e| (&e.scenario, e.success, &e.termination, e.steps))
                 .collect::<Vec<_>>()
         );
-
-        // Log the results for debugging (will show in test output if verbose).
-        // The heuristic should handle at least the closest/lowest scenarios.
-        // If this fails, the Landing flare logic needs tuning.
     }
 
     /// Task 5: Skyhook suite success semantics must remain byte-identical.
