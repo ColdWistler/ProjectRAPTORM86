@@ -156,11 +156,21 @@ pub fn run_weather_episode(
     }
 
     // Determine outcomes from the final mission phase / termination.
+    // Scenario-aware: both skyhook (CapturedAndReturned) and airport (Landed)
+    // terminations count as success. The `phase == Done` check covers both
+    // flows since both reach Done on successful completion.
     let terminated = env.termination();
     let success = env.phase() == MissionPhase::Done
-        || terminated == flight_core::MissionTermination::CapturedAndReturned;
-    let captured = terminated == flight_core::MissionTermination::CapturedAndReturned
-        || env.phase() == MissionPhase::Return
+        || matches!(
+            terminated,
+            flight_core::MissionTermination::CapturedAndReturned
+                | flight_core::MissionTermination::Landed
+        );
+    let captured = matches!(
+        terminated,
+        flight_core::MissionTermination::CapturedAndReturned
+            | flight_core::MissionTermination::Landed
+    ) || env.phase() == MissionPhase::Return
         || env.phase() == MissionPhase::Done;
     let crash = matches!(
         terminated,

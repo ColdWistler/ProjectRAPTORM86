@@ -178,9 +178,18 @@ impl MissionEnv {
         self.inner.phase()
     }
 
-    /// Whether the episode ended by capturing the pickup and returning.
+    /// Whether the episode ended successfully.
+    ///
+    /// Scenario-aware: skyhook success is `CapturedAndReturned`, airport
+    /// success is `Landed`. This prevents airport episodes from being
+    /// misreported as failures just because they used a different termination
+    /// reason.
     pub fn terminated_success(&self) -> bool {
-        self.inner.termination() == flight_core::MissionTermination::CapturedAndReturned
+        matches!(
+            self.inner.termination(),
+            flight_core::MissionTermination::CapturedAndReturned
+                | flight_core::MissionTermination::Landed
+        )
     }
 
     /// Step the mission with **physical** control commands.

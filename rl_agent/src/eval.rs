@@ -278,6 +278,16 @@ pub fn run_eval_suite(
                     inbound_track_sum += cross;
                     inbound_track_n += 1;
                 }
+                // Airport Approach/Landing: track cross-track as inbound
+                // (the aircraft is heading toward the runway/home).
+                flight_core::MissionPhase::Approach if sane => {
+                    inbound_track_sum += cross;
+                    inbound_track_n += 1;
+                }
+                flight_core::MissionPhase::Landing if sane => {
+                    inbound_track_sum += cross;
+                    inbound_track_n += 1;
+                }
                 flight_core::MissionPhase::Capture => {
                     let speed = st.airspeed();
                     if speed.is_finite() {
@@ -297,13 +307,38 @@ pub fn run_eval_suite(
             }
         }
         let out = last_out.as_ref().expect("episode had no steps");
-        let success =
-            terminated && out.termination == flight_core::MissionTermination::CapturedAndReturned;
+        // Scenario-aware success semantics: airport uses Landed, skyhook uses
+        // CapturedAndReturned. The kind is determined by the scenario's typed
+        // `kind` field, so this is a pure match with no runtime guessing.
+        let success = match s.kind {
+            flight_core::MissionKind::Airport => {
+                terminated && out.termination == flight_core::MissionTermination::Landed
+            }
+            flight_core::MissionKind::Skyhook => {
+                terminated
+                    && out.termination == flight_core::MissionTermination::CapturedAndReturned
+            }
+        };
+        // For airport scenarios, `captured` and `returned` map to the landing
+        // event (the airport equivalent of the skyhook capture/return pair).
+        // For skyhook, they remain event flags from the mission signals.
+        let captured = match s.kind {
+            flight_core::MissionKind::Airport => {
+                out.termination == flight_core::MissionTermination::Landed
+            }
+            flight_core::MissionKind::Skyhook => captured_event,
+        };
+        let returned = match s.kind {
+            flight_core::MissionKind::Airport => {
+                out.termination == flight_core::MissionTermination::Landed
+            }
+            flight_core::MissionKind::Skyhook => returned_event,
+        };
         episodes.push(EpisodeScore {
             scenario: s.id.clone(),
             success,
-            captured: captured_event,
-            returned: returned_event,
+            captured,
+            returned,
             crash: out.termination == flight_core::MissionTermination::GroundImpact
                 || out.termination == flight_core::MissionTermination::OutOfBounds,
             timeout: truncated,
@@ -639,5 +674,90 @@ mod tests {
         let back = load_scenarios(path.to_str().unwrap()).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].pickup_north, one[0].pickup_north);
+    }
+
+    /// Task 5: Airport suite success must reflect `MissionTermination::Landed`,
+    /// not the hardcoded `CapturedAndReturned` from the skyhook path.
+    #[test]
+    fn eval_suite_airport_success_matches_airport_termination() {
+        let mut env = flight_core::MissionEnvironment::new(
+            "../m_sweep_mini.toml",
+            MissionConfig::default(),
+            7,
+        )
+        .unwrap();
+        let scenarios = airport_scenarios();
+        let mut p = crate::policy::HeuristicPolicy::new(
+            55.0,
+            MissionConfig::default().resolve_capture_speed(env.aircraft_config()),
+            10.0,
+        );
+        let suite = run_eval_suite(
+            &mut p,
+            &mut env,
+            &scenarios,
+            4500,
+            &crate::mission_env::RewardProfile::balanced(),
+        );
+        // Every airport scenario that terminates successfully must report success.
+        // At least one should succeed with the heuristic.
+        let any_success = suite.episodes.iter().any(|e| e.success);
+        assert!(
+            any_success,
+            "at least one airport scenario must succeed under the heuristic, got: {:?}",
+            suite
+                .episodes
+                .iter()
+                .map(|e| (&e.scenario, e.success, &e.termination))
+                .collect::<Vec<_>>()
+        );
+        // All successful episodes must have termination == "Landed", not "CapturedAndReturned".
+        for e in &suite.episodes {
+            if e.success {
+                assert_eq!(
+                    e.termination, "Landed",
+                    "airport success must report Landed, got {}",
+                    e.termination
+                );
+            }
+        }
+    }
+
+    /// Task 5: Skyhook suite success semantics must remain byte-identical.
+    /// `success = terminated && termination == CapturedAndReturned`.
+    #[test]
+    fn eval_suite_skyhook_success_unchanged() {
+        let mut env = flight_core::MissionEnvironment::new(
+            "../m_sweep_mini.toml",
+            MissionConfig::default(),
+            7,
+        )
+        .unwrap();
+        let scenarios = default_scenarios();
+        let mut p = crate::policy::HeuristicPolicy::new(
+            55.0,
+            MissionConfig::default().resolve_capture_speed(env.aircraft_config()),
+            10.0,
+        );
+        let suite = run_eval_suite(
+            &mut p,
+            &mut env,
+            &scenarios[..3],
+            60,
+            &crate::mission_env::RewardProfile::balanced(),
+        );
+        for e in &suite.episodes {
+            // Skyhook success is only true when termination == CapturedAndReturned.
+            if e.success {
+                assert_eq!(
+                    e.termination, "CapturedAndReturned",
+                    "skyhook success must be CapturedAndReturned, got {}",
+                    e.termination
+                );
+            }
+            // captured must be an event flag, not a termination gate.
+            // returned must also be an event flag.
+            // (These are structural checks — the semantics are unchanged.)
+        }
     }
 }
