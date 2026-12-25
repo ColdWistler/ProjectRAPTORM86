@@ -20,7 +20,7 @@ const BORDER       := Color(0.137, 0.176, 0.220)
 const BORDER_LIGHT := Color(0.196, 0.251, 0.310)
 
 # App version shown in the nav and About page; keep in step with Cargo.toml.
-const APP_VERSION := "0.4.1"
+const APP_VERSION := "0.5.0"
 
 # Corner-radius scale: 4 for chips/keycaps, 8 for controls/cards/tiles, 12 for
 # page panels; focus rings are control+1 (9).

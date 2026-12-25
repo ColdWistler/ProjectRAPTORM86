@@ -13,7 +13,7 @@
   <a href="https://github.com/ColdWistler/ProjectRAPTORM86/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/ColdWistler/ProjectRAPTORM86"></a>
   <a href="https://rust-lang.org"><img alt="Rust" src="https://img.shields.io/badge/rust-2021%20edition-orange?logo=rust"></a>
   <a href="https://godotengine.org"><img alt="Godot" src="https://img.shields.io/badge/Godot-4.8-blue?logo=godotengine"></a>
-  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.4.1"></a>
+  <a href="https://github.com/ColdWistler/ProjectRAPTORM86/releases"><img alt="Version" src="https://img.shields.io/github/v/release/ColdWistler/ProjectRAPTORM86?label=v0.5.0"></a>
 </p>
 
 ---
@@ -159,7 +159,7 @@ Screenshots from the Flight Lab front-end — launch it with `godot --path godot
 - ✅ **Retro pixelated look** — procedural pixel-texture atlas + splat shader (slope/altitude/moisture → rock, sand, grass, snow), nearest-filtered; pixelated water plane with shoreline foam
 - ✅ **Biome-driven vegetation** — conifers, broadleaf, shrubs, and rocks placed by altitude, moisture, and slope; MultiMesh-instanced per chunk and distance-culled (visual-only)
 - ✅ **Buildings & airports** — sculta-authored prop kit (build-time tool, MIT-clean boundary), deterministically placed on flattened sites and kept clear of runways and mission zones
-- ✅ **Prop collision in Rust** — box/cylinder primitives pushed through the `FlightSimNode` obstacle API; soft-impulse contact resolution with real moment arms
+- ✅ **Prop collision in Rust** — box/cylinder primitives and soft-impulse contact resolution with real moment arms in `flight_core`; collision manifests ship with the prop kit (buildings are visual-only in the sim until the GDExtension push bridge lands)
 - ✅ **Terrain-tab world knobs** — world size, erosion, river density, water level, vegetation density, prop density, and airport-site count, all exposed in the Godot Terrain tab
 
 ### RL Stack

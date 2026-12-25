@@ -10,6 +10,22 @@ and `0.3.0` (2026-12-07) are the tagged builds of the workspace.
 
 ## [Unreleased]
 
+## 0.5.0 — 2026-12-25
+
+Realistic terrain & interactive world: the flat color-banded landscape is replaced by a finite, seeded, eroded landmass with real hydrology and physical water, a retro pixelated look, biome vegetation, deterministic building/airport placement, and an airport approach/landing mission scenario. Everything is generated offline from a seed; the 6-DOF core, RK4 step, and observation contracts are unchanged.
+
+### Added
+
+- **Finite bounded world** — ~40 km square, seeded, origin-centered; domain-warped ridged-multifractal height noise, a tectonic-style world-shape composition stack, and a seeded coarse-grid thermal + hydraulic erosion pass; height mapping now reaches below the water table so basins and coastlines are real depressions; world edges fall away into surrounding ocean with no hard boundary. The 11 world-shape knobs persist across relaunches.
+- **Real hydrology** — Planchon–Darboux depression fill produces honest standing water (ocean and inland lakes); river reaches traced on the filled grid with Chaikin smoothing and deterministic meander; river beds carved along the traced reaches with water-grid recompute.
+- **Physical water** — `WaterGrid` + integrator water-surface floor: contact with ocean, lake, or river ends the flight (ditching). `configure_water` FFI pushes the grid from Godot; a pixelated water plane renders ocean and lakes.
+- **Retro pixelated terrain** — procedural pixel-texture atlas + splat shader blending grass/rock/sand/snow/dirt by slope, altitude, and moisture (nearest filtering, no mip blur), replacing the vertex-color bands.
+- **Biome-driven vegetation** — sculta-generated conifer/broadleaf/shrub/rock meshes placed by altitude, moisture, and slope rules (nothing on steep slopes, above the snow line, or below the water table); MultiMesh-instanced per chunk, distance-culled, visual-only.
+- **Buildings & airports (sculta build-time kit)** — parametric `.sculta` scripts for buildings (house/warehouse/tower/silo) and airports (runway strip, taxiway, hangar, tower, terminal, approach lights, windsock) built by `scripts/build_props.sh` into committed `.glb` + collision manifests; deterministic placement on flattened sites, kept clear of runways and mission zones. sculta remains a build-time-only tool — no GPL code is linked into the MIT workspace.
+- **Prop collision in Rust** — `PropBox`/`PropCylinder` primitives, `check_prop_contacts`, and soft-impulse `resolve_contacts` with real moment arms wired into the integrator (`Simulator::step_6dof_with_props`); the prop kit emits collision manifests. The Godot sim places buildings visual-only for now; the GDExtension push bridge is the remaining wiring.
+- **Airport mission scenario (§7, opt-in)** — `MissionKind::Airport` with `MissionPhase::{Approach, Landing}` on the unchanged 35-channel `mission.v1` contract (no channel or version bump — trained checkpoints and the published 30-scenario exam baseline are intact); runway-aligned gate; touchdown = AGL ≤ threshold + low sink rate + inside the runway footprint, then dwell ⇒ `MissionTermination::Landed`; `airport_scenarios()` + `--mission-suite airport` eval suite with scenario-aware success semantics; heuristic baseline flies the flare and a sink-controlled landing; the headless env runs on deterministic, seed-independent origin terrain.
+- **Terrain-tab world knobs (§8)** — world size, erosion, river density, water level, vegetation density, prop density, and airport-site count exposed in the Godot Terrain tab, with a zoomed-out full-landmass preview.
+
 ## 0.4.1 — 2026-12-20
 
 Stable dashboard/UI refresh for the GPUI `rl_dash` build.
