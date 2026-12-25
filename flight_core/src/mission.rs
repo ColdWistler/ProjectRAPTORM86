@@ -299,6 +299,793 @@ pub fn sample_pickup(config: &MissionConfig, rng: &mut impl Rng) -> (f64, f64, f
     (distance * bearing.cos(), distance * bearing.sin(), altitude)
 }
 
+#[derive(Debug, Clone)]
+pub struct MissionReset {
+    pub avionics: crate::env::AvionicsObservation,
+    pub features: MissionFeatures,
+    pub phase: MissionPhase,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MissionStep {
+    pub avionics: crate::env::AvionicsObservation,
+    pub features: MissionFeatures,
+    pub signals: MissionSignals,
+    pub termination: MissionTermination,
+    pub terminated: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MissionContext {
+    pub phase: MissionPhase,
+    pub step: usize,
+    pub captured: bool,
+    /// Mission pickup north position (m).
+    pub pickup_north: f64,
+    /// Mission pickup east position (m).
+    pub pickup_east: f64,
+    /// Mission pickup altitude (m).
+    pub pickup_altitude: f64,
+    /// Heading-independent home/start north position for this episode (m).
+    pub home_north: f64,
+    /// Heading-independent home/start east position for this episode (m).
+    pub home_east: f64,
+}
+
+use crate::env::{AvionicsAction, AvionicsEnvironment, EnvConfig};
+use rand::SeedableRng;
+
+pub struct MissionEnvironment {
+    inner: AvionicsEnvironment,
+    config: MissionConfig,
+    scenario: MissionScenario,
+    phase: MissionPhase,
+    captured: bool,
+    /// One-shot guards so the terminal bonuses are paid on the transition
+    /// step only, not on every remaining step of the phase.
+    capture_bonus_paid: bool,
+    return_bonus_paid: bool,
+    /// Capture-phase dwell: consecutive steps held inside the pickup zone at
+    /// capture speed. Skyhook only.
+    dwell_steps: usize,
+    /// Airport touchdown dwell: consecutive steps held within the touchdown
+    /// conditions (AGL, sink rate, runway footprint) during `Landing`. Kept
+    /// separate from `dwell_steps` so a scenario that visits both phases cannot
+    /// have the two counters bleed into each other.
+    touchdown_dwell: usize,
+    step_count: usize,
+    capture_attempts: u32,
+    previous_pickup_distance: f64,
+    previous_home_distance: f64,
+    capture_speed: f64,
+    v_stall: f64,
+    rng: rand::rngs::StdRng,
+    last_signals: MissionSignals,
+    termination: MissionTermination,
+    cached_features: MissionFeatures,
+    /// Previous active bearing and the phase it was measured in, used to
+    /// derive the observable bearing-rate feature.
+    prev_bearing: Option<f64>,
+    prev_bearing_phase: Option<MissionPhase>,
+    /// Filtered climb rate and the last baro altitude, used to derive the
+    /// observable climb-rate feature.
+    climb_rate: f64,
+    prev_altitude: Option<f64>,
+    tension: f64,
+    tension_stable_steps: usize,
+    /// Episode home (reset position) north coordinate, captured at reset so the
+    /// stream can draw a return leg even after the aircraft has moved.
+    home_north: f64,
+    /// Episode home east coordinate.
+    home_east: f64,
+    /// Terrain surface used for airport AGL.
+    ///
+    /// Airport scenarios get [`Terrain::airport_origin()`] (currently a flat
+    /// fallback per [`crate::terrain::AIRPORT_TERRAIN_IS_FLAT_FALLBACK`]);
+    /// skyhook scenarios keep [`Terrain::flat()`]. Every AGL read in the
+    /// airport branches goes through [`Self::agl_ms`], so the phase logic
+    /// never touches raw altitude directly.
+    terrain: Terrain,
+}
+
+impl MissionEnvironment {
+    pub fn new(
+        config_path: &str,
+        config: MissionConfig,
+        seed: u64,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::new_with_weather(config_path, config, seed, None)
+    }
+
+    pub fn new_with_weather(
+        config_path: &str,
+        config: MissionConfig,
+        seed: u64,
+        weather_config: Option<crate::weather::WeatherConfig>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let env_config = EnvConfig {
+            target_altitude: config.cruise_altitude,
+            target_airspeed: config.cruise_airspeed,
+            ground_altitude: config.ground_altitude,
+            max_steps: config.max_steps,
+            dt: config.dt,
+            weather_config,
+            ..Default::default()
+        };
+        let avionics = AvionicsEnvironment::with_config(config_path, env_config)?;
+
+        let capture_speed = config.resolve_capture_speed(avionics.aircraft_config());
+        let v_stall = stall_speed(avionics.aircraft_config(), config.cruise_altitude);
+
+        let scenario = MissionScenario {
+            id: "random".into(),
+            pickup_north: 0.0,
+            pickup_east: 0.0,
+            pickup_altitude: 1000.0,
+            initial_phase: MissionPhase::Outbound,
+            initial_north: None,
+            initial_east: None,
+            initial_altitude: None,
+            initial_airspeed: None,
+            kind: MissionKind::Skyhook,
+        };
+
+        Ok(Self {
+            inner: avionics,
+            config,
+            scenario,
+            phase: MissionPhase::Outbound,
+            captured: false,
+            capture_bonus_paid: false,
+            return_bonus_paid: false,
+            dwell_steps: 0,
+            touchdown_dwell: 0,
+            step_count: 0,
+            capture_attempts: 0,
+            previous_pickup_distance: 0.0,
+            previous_home_distance: 0.0,
+            capture_speed,
+            v_stall,
+            rng: rand::rngs::StdRng::seed_from_u64(seed),
+            last_signals: MissionSignals::default(),
+            termination: MissionTermination::None,
+            cached_features: MissionFeatures::default(),
+            prev_bearing: None,
+            prev_bearing_phase: None,
+            climb_rate: 0.0,
+            prev_altitude: None,
+            tension: 0.0,
+            tension_stable_steps: 0,
+            home_north: 0.0,
+            home_east: 0.0,
+            terrain: Terrain::flat(),
+        })
+    }
+
+    pub fn reset(&mut self) -> MissionReset {
+        let (north, east, altitude) = sample_pickup(&self.config, &mut self.rng);
+        let s = MissionScenario {
+            id: "random".into(),
+            pickup_north: north,
+            pickup_east: east,
+            pickup_altitude: altitude,
+            initial_phase: MissionPhase::Outbound,
+            initial_north: Some(0.0),
+            initial_east: Some(0.0),
+            initial_altitude: Some(self.config.cruise_altitude),
+            initial_airspeed: None,
+            kind: MissionKind::Skyhook,
+        };
+        self.reset_with_scenario(&s)
+    }
+
+    pub fn reset_with_scenario(&mut self, scenario: &MissionScenario) -> MissionReset {
+        let start_north = scenario.initial_north.unwrap_or(0.0);
+        let start_east = scenario.initial_east.unwrap_or(0.0);
+        let start_alt = scenario
+            .initial_altitude
+            .unwrap_or(self.config.cruise_altitude);
+        let start_speed = scenario
+            .initial_airspeed
+            .unwrap_or(self.capture_speed)
+            .max(1.0);
+        self.inner.reset_trimmed(start_alt, start_speed);
+        {
+            let sm = self.inner.state_mut();
+            sm.pos_x = start_north;
+            sm.pos_y = start_east;
+            sm.pos_z = -start_alt;
+            sm.u = start_speed;
+            sm.v = 0.0;
+            sm.w = 0.0;
+        }
+        self.scenario = scenario.clone();
+        self.home_north = start_north;
+        self.home_east = start_east;
+        self.phase = scenario.initial_phase;
+        self.captured = self.phase == MissionPhase::Return || self.phase == MissionPhase::Done;
+        // A scenario that starts in Return already earned its capture bonus
+        // before the episode; only pay the return bonus when it completes.
+        self.capture_bonus_paid = self.captured;
+        self.return_bonus_paid = self.phase == MissionPhase::Done;
+        self.dwell_steps = 0;
+        self.touchdown_dwell = 0;
+        self.step_count = 0;
+        self.capture_attempts = 0;
+        self.last_signals = MissionSignals::default();
+        self.termination = MissionTermination::None;
+        {
+            let s = self.inner.aircraft_state();
+            self.previous_pickup_distance = ((s.pos_x - self.scenario.pickup_north).powi(2)
+                + (s.pos_y - self.scenario.pickup_east).powi(2))
+            .sqrt();
+            self.previous_home_distance = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
+        }
+        self.tension = 0.0;
+        self.tension_stable_steps = 0;
+        self.prev_bearing = None;
+        self.prev_bearing_phase = None;
+        self.climb_rate = 0.0;
+        self.prev_altitude = None;
+        // Task 4: Wire airport origin terrain for airport scenarios.
+        // Skyhook scenarios keep the default flat terrain from construction.
+        self.terrain = if scenario.kind == MissionKind::Airport {
+            Terrain::airport_origin()
+        } else {
+            Terrain::flat()
+        };
+        self.cached_features = self.compute_features();
+        MissionReset {
+            avionics: self.inner.observation(),
+            features: self.cached_features,
+            phase: self.phase,
+        }
+    }
+
+    /// Mission features for the current state.
+    ///
+    /// The reset observation used to carry a zeroed feature block, which told
+    /// the agent it was already sitting on the pickup. The reset and every
+    /// step now share this computation, so the features always describe the
+    /// state the observation was taken in.
+    fn compute_features(&mut self) -> MissionFeatures {
+        let s = self.inner.aircraft_state();
+        let heading = s.euler_angles().2;
+        let pickup_bearing = f64::atan2(
+            self.scenario.pickup_east - s.pos_y,
+            self.scenario.pickup_north - s.pos_x,
+        ) - heading;
+        let pickup_bearing = wrap_pi(pickup_bearing);
+        let home_bearing = f64::atan2(-s.pos_y, -s.pos_x) - heading;
+        let home_bearing = wrap_pi(home_bearing);
+        let pickup_distance = ((s.pos_x - self.scenario.pickup_north).powi(2)
+            + (s.pos_y - self.scenario.pickup_east).powi(2))
+        .sqrt();
+
+        // The two rate channels make the hand-tuned controller's memory
+        // observable to a feedforward policy. Both use the same constants as
+        // `HeuristicPolicy` (dt from MissionConfig, climb low-pass α=0.05) so
+        // behaviour cloning can reproduce its commands exactly.
+        let active_bearing = if matches!(self.phase, MissionPhase::Return | MissionPhase::Done) {
+            home_bearing
+        } else {
+            pickup_bearing
+        };
+        let bearing_rate = if self.prev_bearing_phase != Some(self.phase) {
+            self.prev_bearing_phase = Some(self.phase);
+            self.prev_bearing = None;
+            0.0
+        } else {
+            self.prev_bearing
+                .map(|prev| wrap_pi(active_bearing - prev) / self.config.dt)
+                .unwrap_or(0.0)
+        };
+        self.prev_bearing = Some(active_bearing);
+
+        let baro_altitude = self.inner.observation()[10];
+        let climb_rate = match self.prev_altitude {
+            Some(prev) => {
+                let raw = (baro_altitude - prev) / self.config.dt;
+                self.climb_rate += 0.05 * (raw - self.climb_rate);
+                self.climb_rate
+            }
+            None => {
+                self.climb_rate = 0.0;
+                0.0
+            }
+        };
+        self.prev_altitude = Some(baro_altitude);
+
+        MissionFeatures {
+            pickup_distance_norm: pickup_distance / 2500.0,
+            pickup_bearing_sin: pickup_bearing.sin(),
+            pickup_bearing_cos: pickup_bearing.cos(),
+            pickup_altitude_error_norm: (self.scenario.pickup_altitude - s.altitude()) / 500.0,
+            home_distance_norm: (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt()
+                / self.config.home_radius,
+            home_bearing_sin: home_bearing.sin(),
+            home_bearing_cos: home_bearing.cos(),
+            // Unified encoding via [`mission_phase_index`]: skyhook stays
+            // 0/1/2 (Done shares 2); airport-only Approach/Landing carry the
+            // scenario-scoped 3/4 instead of collapsing onto 0.
+            phase: mission_phase_index(self.phase) as f64,
+            speed_margin_norm: (s.airspeed() - self.v_stall) / 10.0,
+            time_remaining_fraction: (1.0
+                - (self.step_count as f64 / self.config.max_steps.max(1) as f64))
+                .clamp(0.0, 1.0),
+            capture_dwell_fraction: self.dwell_steps as f64
+                / self.config.capture_dwell_steps as f64,
+            horizontal_offset_norm: pickup_distance / self.config.pickup_radius.max(1e-6),
+            vertical_offset_norm: (s.altitude() - self.scenario.pickup_altitude).abs()
+                / self.config.pickup_vertical_tolerance.max(1e-6),
+            bearing_rate_norm: (bearing_rate / 2.0).clamp(-5.0, 5.0),
+            climb_rate_norm: (climb_rate / 2.0).clamp(-5.0, 5.0),
+            speed_target_error_norm: {
+                let target = if matches!(self.phase, MissionPhase::Capture)
+                    || (self.phase == MissionPhase::Outbound
+                        && pickup_distance <= 4.0 * self.config.pickup_radius)
+                {
+                    self.capture_speed
+                } else {
+                    self.travel_speed()
+                }
+                .max(1.0);
+                ((s.airspeed() - target) / target).clamp(-5.0, 5.0)
+            },
+        }
+    }
+
+    pub fn step(&mut self, action: AvionicsAction) -> MissionStep {
+        let inner_step = self.inner.step(action);
+        self.step_count += 1;
+        let inner_terminated = inner_step.terminated;
+        let inner_truncated = inner_step.truncated;
+
+        // Snapshot plane geometry up front (NED frame) so later code doesn't hold
+        // an immutable borrow across the mutable cable-force application below.
+        // Also compute home_dist once and reuse it throughout the function.
+        let (pickup_distance, pickup_altitude, current_speed, capture_speed, home_dist) = {
+            let s = self.inner.aircraft_state();
+            (
+                ((s.pos_x - self.scenario.pickup_north).powi(2)
+                    + (s.pos_y - self.scenario.pickup_east).powi(2))
+                .sqrt(),
+                self.scenario.pickup_altitude,
+                s.airspeed(),
+                self.capture_speed,
+                (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt(),
+            )
+        };
+
+        let termination = if inner_terminated
+            || self.inner.aircraft_state().altitude() <= self.config.ground_altitude
+        {
+            self.termination = MissionTermination::GroundImpact;
+            MissionTermination::GroundImpact
+        } else {
+            let s_term = self.inner.aircraft_state();
+            if s_term.pos_x.abs() > self.config.max_range
+                || s_term.pos_y.abs() > self.config.max_range
+            {
+                self.termination = MissionTermination::OutOfBounds;
+                MissionTermination::OutOfBounds
+            } else if inner_truncated {
+                self.termination = MissionTermination::Timeout;
+                MissionTermination::Timeout
+            } else {
+                match self.phase {
+                    MissionPhase::Outbound => {
+                        if self.scenario.kind == MissionKind::Airport {
+                            // Airport flow: Outbound → Approach once the aircraft is
+                            // established on the runway corridor and slow enough to fly
+                            // a descent. No Capture gate: an airport scenario never
+                            // latches a payload, so it skips straight to the approach.
+                            let s = self.inner.aircraft_state();
+                            if self.within_runway_footprint(s) && current_speed < 40.0 {
+                                self.phase = MissionPhase::Approach;
+                            }
+                        } else {
+                            // Skyhook flow: Outbound → Capture when in pickup zone
+                            if pickup_distance <= self.config.pickup_radius {
+                                self.phase = MissionPhase::Capture;
+                                self.capture_attempts += 1;
+                            }
+                        }
+                    }
+                    MissionPhase::Capture => {
+                        // Skyhook only: capture logic with cable tension
+                        let within_capture = pickup_distance <= self.config.pickup_radius
+                            && current_speed <= capture_speed;
+                        if pickup_distance > 2.0 * self.config.pickup_radius {
+                            self.phase = MissionPhase::Outbound;
+                            self.dwell_steps = 0;
+                        } else if within_capture {
+                            self.dwell_steps += 1;
+                        } else {
+                            self.dwell_steps = 0;
+                        }
+                    }
+                    MissionPhase::Approach => {
+                        // Airport only: glide-slope descent toward the origin apron.
+                        // Hand over to Landing once the aircraft is low, settled and
+                        // over the runway — the same predicate Landing gates on.
+                        if self.scenario.kind == MissionKind::Airport {
+                            let s = self.inner.aircraft_state();
+                            if self.touchdown_conditions_met(s) {
+                                self.phase = MissionPhase::Landing;
+                            }
+                        }
+                    }
+                    MissionPhase::Landing => {
+                        if self.scenario.kind == MissionKind::Airport {
+                            // Airport touchdown: hold the AGL / sink / footprint
+                            // conditions for `touchdown_dwell_steps` consecutive steps,
+                            // then the mission is Done + Landed. Any step that breaks a
+                            // condition resets the dwell, so a bounce or a drift off the
+                            // runway never completes the landing.
+                            let s = self.inner.aircraft_state();
+                            if self.touchdown_conditions_met(s) {
+                                self.touchdown_dwell += 1;
+                                if self.touchdown_dwell >= self.config.touchdown_dwell_steps {
+                                    self.phase = MissionPhase::Done;
+                                    self.termination = MissionTermination::Landed;
+                                }
+                            } else {
+                                self.touchdown_dwell = 0;
+                            }
+                        } else {
+                            // Skyhook: Landing is not part of the skyhook flow, but a
+                            // legacy scenario may still name it. Treat it as Return.
+                            let s = self.inner.aircraft_state();
+                            if home_dist <= self.config.home_radius
+                                && (s.altitude() - self.config.cruise_altitude).abs()
+                                    <= self.config.home_vertical_tolerance
+                            {
+                                self.phase = MissionPhase::Return;
+                            }
+                        }
+                    }
+                    MissionPhase::Return => {
+                        // Skyhook only: return home
+                        let s = self.inner.aircraft_state();
+                        if home_dist <= self.config.home_radius
+                            && (s.altitude() - self.config.cruise_altitude).abs()
+                                <= self.config.home_vertical_tolerance
+                        {
+                            self.phase = MissionPhase::Done;
+                            self.termination = MissionTermination::CapturedAndReturned;
+                        }
+                    }
+                    MissionPhase::Done => {}
+                }
+
+                self.termination
+            }
+        };
+
+        // Cable-tension physics, driven by SkyhookConfig fields taken from
+        // `m_sweep_mini.toml` [skyhook]: stiffness 1000, damping 65,
+        // breakaway 2200 N. Applied as a force when inside the pickup zone
+        // during Capture phase; capture fires only once the tension has been
+        // stable for the full dwell window. If the tension exceeds the
+        // breakaway load the mission terminates with a crash.
+        if self.phase == MissionPhase::Capture {
+            let skyhook = self.aircraft_config().skyhook.as_ref();
+            if let Some(cfg) = skyhook {
+                let rest_length = cfg.cable_length_max;
+                let stiffness = cfg.cable_stiffness;
+                let damping = cfg.cable_damping;
+                let breakaway = cfg.tension_breakaway;
+                let s = self.inner.aircraft_state();
+                let within_zone = pickup_distance <= self.config.pickup_radius;
+                let pickup_alt = self.scenario.pickup_altitude;
+                if within_zone
+                    && (s.altitude() - pickup_alt).abs() <= self.config.pickup_vertical_tolerance
+                    && current_speed <= capture_speed
+                {
+                    let cable_vec = Vector3::new(
+                        self.scenario.pickup_north - s.pos_x,
+                        self.scenario.pickup_east - s.pos_y,
+                        -(pickup_alt - s.altitude()),
+                    );
+                    let d = cable_vec.norm();
+                    if d > 1e-6 && rest_length > 0.0 {
+                        let cable_dir = cable_vec / d;
+                        let extension = d - rest_length;
+                        let vel_along = s.velocity_ned().dot(&cable_dir);
+                        let tension = (stiffness * extension - damping * vel_along).max(0.0);
+                        self.tension = tension;
+                        // Apply the tension as an acceleration over dt into the
+                        // body-frame velocity.
+                        let tension_force = cable_dir * tension;
+                        let force_body = s
+                            .rotation_earth_to_body()
+                            .inverse()
+                            .transform_vector(&tension_force);
+                        let dt = self.config.dt;
+                        let mass = self.aircraft_config().mass.max(1e-6);
+                        self.inner.state_mut().u += force_body.x * dt / mass;
+                        self.inner.state_mut().v += force_body.y * dt / mass;
+                        self.inner.state_mut().w += force_body.z * dt / mass;
+                        if tension > breakaway {
+                            self.termination = MissionTermination::GroundImpact;
+                        }
+                        if tension > 10.0 {
+                            self.tension_stable_steps += 1;
+                        } else {
+                            self.tension_stable_steps = 0;
+                        }
+                    }
+                }
+            }
+            // Transition to Return requires stable tension AND dwell completion.
+            let stable = self.tension_stable_steps >= self.config.capture_dwell_steps
+                || (self.tension == 0.0 && self.dwell_steps > 0);
+            if self.dwell_steps >= self.config.capture_dwell_steps && stable {
+                self.phase = MissionPhase::Return;
+                // Latch the capture: `MissionContext.captured` reports it for
+                // the rest of the episode (telemetry and gating both rely on
+                // this being true after the capture transition).
+                self.captured = true;
+            }
+        } else if self.phase == MissionPhase::Return {
+            let s = self.inner.aircraft_state();
+            let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
+            if home_dist <= self.config.home_radius
+                && (s.altitude() - self.config.cruise_altitude).abs()
+                    <= self.config.home_vertical_tolerance
+            {
+                self.phase = MissionPhase::Done;
+                self.termination = MissionTermination::CapturedAndReturned;
+            }
+        }
+
+        let s = self.inner.aircraft_state();
+        let home_distance = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
+        let airspeed = s.airspeed();
+        let altitude = s.altitude();
+
+        // Outbound shaping applies only while the pickup is still the goal.
+        // Paying it during Return would subtract a metre for every metre flown
+        // away from the pickup — i.e. punish the entire home leg.
+        let travelling_to_pickup =
+            matches!(self.phase, MissionPhase::Outbound | MissionPhase::Capture);
+        let progress_outbound = if travelling_to_pickup {
+            self.previous_pickup_distance.max(0.0) - pickup_distance.max(0.0)
+        } else {
+            0.0
+        };
+
+        // Return is the mirror image: decreasing home distance is progress.
+        let heading_home = matches!(self.phase, MissionPhase::Return | MissionPhase::Done);
+        let progress_inbound = if heading_home {
+            self.previous_home_distance.max(0.0) - home_distance.max(0.0)
+        } else {
+            0.0
+        };
+
+        // The altitude setpoint follows the active gate: line up with the
+        // pickup on the way out, with the home gate on the way back.
+        let target_altitude = if heading_home {
+            self.config.cruise_altitude
+        } else {
+            pickup_altitude
+        };
+        let altitude_error = (target_altitude - altitude).abs() / 500.0;
+
+        // Capture is speed-sensitive; transit legs only punish being too slow
+        // (faster is never penalised, so the agent can outrun the exam clock).
+        // Close to the pickup on Outbound the target ramps to capture speed.
+        let travel_speed = self.travel_speed().max(1.0);
+        let (target_speed, two_sided) = if self.phase == MissionPhase::Capture
+            || (self.phase == MissionPhase::Outbound
+                && pickup_distance <= 4.0 * self.config.pickup_radius)
+        {
+            (capture_speed, true)
+        } else {
+            (travel_speed, false)
+        };
+        let speed_error = if two_sided {
+            (airspeed - target_speed).abs() / target_speed.max(1.0)
+        } else {
+            (target_speed - airspeed).max(0.0) / target_speed
+        };
+
+        let dwell_fraction = (self.dwell_steps as f64
+            / self.config.capture_dwell_steps.max(1) as f64)
+            .clamp(0.0, 1.0);
+        let misalignment = if pickup_distance > self.config.pickup_radius {
+            0.0
+        } else {
+            ((pickup_distance - self.config.pickup_radius).max(0.0) / self.config.pickup_radius)
+                + ((airspeed - capture_speed).max(0.0) / capture_speed)
+        };
+        let dwell_penalty = if self.phase == MissionPhase::Capture {
+            1.0 - dwell_fraction
+        } else {
+            0.0
+        };
+
+        // Terminal bonuses fire on the transition step only. `captured` stays
+        // latched in MissionContext for telemetry and gating.
+        let captured_event = self.captured && !self.capture_bonus_paid;
+        let returned_event = self.phase == MissionPhase::Done && !self.return_bonus_paid;
+        self.capture_bonus_paid |= captured_event;
+        self.return_bonus_paid |= returned_event;
+
+        let signals = MissionSignals {
+            progress_outbound,
+            progress_inbound,
+            altitude_error,
+            speed_error,
+            capture_alignment: misalignment + dwell_penalty,
+            dwell_fraction,
+            time_penalty: 1.0,
+            energy_penalty: action.throttle.clamp(0.0, 1.0),
+            crash: matches!(
+                termination,
+                MissionTermination::GroundImpact | MissionTermination::OutOfBounds
+            ),
+            captured: captured_event,
+            returned: returned_event,
+        };
+
+        let features = self.compute_features();
+        self.previous_pickup_distance = pickup_distance;
+        self.previous_home_distance = home_distance;
+        self.cached_features = features;
+        self.last_signals = signals;
+        MissionStep {
+            avionics: self.inner.observation(),
+            features,
+            signals,
+            termination,
+            // Both mission completions end the episode: the skyhook
+            // payload return and the airport runway touchdown.
+            terminated: matches!(
+                termination,
+                MissionTermination::GroundImpact
+                    | MissionTermination::OutOfBounds
+                    | MissionTermination::CapturedAndReturned
+                    | MissionTermination::Landed
+            ),
+            truncated: termination == MissionTermination::Timeout,
+        }
+    }
+
+    pub fn phase(&self) -> MissionPhase {
+        self.phase
+    }
+    pub fn capture_attempts(&self) -> u32 {
+        self.capture_attempts
+    }
+    pub fn capture_speed(&self) -> f64 {
+        self.capture_speed
+    }
+
+    /// Practical fast-transit airspeed used for outbound/return shaping.
+    ///
+    /// The config's nominal `cruise_airspeed` (55 m/s) is a design target,
+    /// not something this airframe's controller sustains in the exam. Using a
+    /// multiple of the physically derived capture speed keeps the shaping
+    /// achievable while still giving the agent room to fly faster than the
+    /// heuristic's 18 m/s cruise and finish the 1.5/2 km legs in time.
+    fn travel_speed(&self) -> f64 {
+        2.5 * self.capture_speed
+    }
+
+    /// Height above the ground surface (metres) at the aircraft's current
+    /// position.
+    ///
+    /// This is the **single** AGL seam for the airport branches: `Approach`
+    /// and `Landing` both call it, so they can never disagree about what "AGL"
+    /// means. The surface height comes from [`Self::terrain`], which is
+    /// [`Terrain::airport_origin()`] for airport scenarios and [`Terrain::flat()`]
+    /// for skyhook. With the flat fallback (current default), this equals
+    /// `altitude - ground_altitude` when `ground_altitude` is 0; with a
+    /// non-zero `ground_altitude` or a real terrain grid, the terrain surface
+    /// takes precedence over the config constant.
+    fn agl_ms(&self, s: &crate::state::AircraftState) -> f64 {
+        self.terrain
+            .altitude_above_ground(s.pos_x, s.pos_y, s.altitude())
+    }
+
+    /// Is the aircraft inside the runway footprint — the rectangle swept by
+    /// `runway_half_length_m` along `runway_bearing_rad` and
+    /// `runway_half_width_m` across it, centred on the origin apron?
+    ///
+    /// Projects the NED position onto the runway axis (`along`) and its
+    /// perpendicular (`cross`). Shared by the `Outbound` gate and both the
+    /// `Approach` and `Landing` touchdown checks so all three agree.
+    fn within_runway_footprint(&self, s: &crate::state::AircraftState) -> bool {
+        let bearing = self.config.runway_bearing_rad;
+        // Unit vector along the runway (north, east) and its perpendicular.
+        let (along_dir_n, along_dir_e) = (bearing.cos(), bearing.sin());
+        let along = s.pos_x * along_dir_n + s.pos_y * along_dir_e;
+        let cross = (-s.pos_x * along_dir_e + s.pos_y * along_dir_n).abs();
+        cross <= self.config.runway_half_width_m && along.abs() <= self.config.runway_half_length_m
+    }
+
+    /// Downward vertical speed (m/s, positive = descending) in the NED frame.
+    ///
+    /// `AircraftState::velocity_ned` rotates the body velocity by the current
+    /// attitude, so this is the true earth-frame sink rate rather than the
+    /// body `w` component alone.
+    fn sink_rate_ms(&self, s: &crate::state::AircraftState) -> f64 {
+        s.velocity_ned().z
+    }
+
+    /// Do the three touchdown conditions hold: AGL at or below the threshold,
+    /// sink rate at or below the limit, and inside the runway footprint?
+    ///
+    /// `Approach` uses this to decide when to enter `Landing`; `Landing` uses
+    /// it to decide whether the dwell counter advances. Sharing the predicate
+    /// is what keeps the two phases consistent.
+    fn touchdown_conditions_met(&self, s: &crate::state::AircraftState) -> bool {
+        self.agl_ms(s) <= self.config.touchdown_agl_m
+            && self.sink_rate_ms(s).abs() <= self.config.touchdown_max_sink_ms
+            && self.within_runway_footprint(s)
+    }
+
+    pub fn aircraft_config(&self) -> &AircraftConfig {
+        self.inner.aircraft_config()
+    }
+    pub fn mission_config(&self) -> &MissionConfig {
+        &self.config
+    }
+    pub fn scenario(&self) -> &MissionScenario {
+        &self.scenario
+    }
+    pub fn pickup(&self) -> (f64, f64, f64) {
+        let s = self.inner.aircraft_state();
+        (s.pos_x, s.pos_y, s.pos_z)
+    }
+    pub fn signals(&self) -> MissionSignals {
+        self.last_signals
+    }
+    pub fn termination(&self) -> MissionTermination {
+        self.termination
+    }
+    pub fn context(&self) -> MissionContext {
+        MissionContext {
+            phase: self.phase,
+            step: self.step_count,
+            captured: self.captured,
+            pickup_north: self.scenario.pickup_north,
+            pickup_east: self.scenario.pickup_east,
+            pickup_altitude: self.scenario.pickup_altitude,
+            home_north: self.home_north,
+            home_east: self.home_east,
+        }
+    }
+    pub fn features(&self) -> MissionFeatures {
+        self.cached_features
+    }
+    pub fn step_count(&self) -> usize {
+        self.step_count
+    }
+    pub fn state(&self) -> &crate::state::AircraftState {
+        self.inner.aircraft_state()
+    }
+    pub fn state_mut(&mut self) -> &mut crate::state::AircraftState {
+        self.inner.state_mut()
+    }
+    /// Terrain surface used for airport AGL queries.
+    pub fn terrain(&self) -> &Terrain {
+        &self.terrain
+    }
+    /// Ground-truth flight frame for the current step.
+    ///
+    /// Delegates to the inner avionics environment so mission runs stream the
+    /// same true-state telemetry (position, attitude, G-load, AGL) as ordinary
+    /// avionics runs. Mission-specific geometry rides on
+    /// [`Self::context`] instead.
+    pub fn frame(&self) -> crate::frame::FlightFrame {
+        self.inner.frame()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1165,6 +1952,7 @@ mod tests {
     /// Per spec §7, airport headless terrain must be fixed and seed-independent.
     /// This test verifies two `MissionEnvironment` instances with `MissionKind::Airport`
     /// report identical terrain heights at sample origin points.
+    #[expect(clippy::assertions_on_constants)]
     #[test]
     fn airport_env_uses_deterministic_origin_terrain() {
         // Per spec §7 line 131, the committed precomputed coarse origin grid is preferred.
@@ -1273,792 +2061,5 @@ mod tests {
                 north, east
             );
         }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct MissionReset {
-    pub avionics: crate::env::AvionicsObservation,
-    pub features: MissionFeatures,
-    pub phase: MissionPhase,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct MissionStep {
-    pub avionics: crate::env::AvionicsObservation,
-    pub features: MissionFeatures,
-    pub signals: MissionSignals,
-    pub termination: MissionTermination,
-    pub terminated: bool,
-    pub truncated: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MissionContext {
-    pub phase: MissionPhase,
-    pub step: usize,
-    pub captured: bool,
-    /// Mission pickup north position (m).
-    pub pickup_north: f64,
-    /// Mission pickup east position (m).
-    pub pickup_east: f64,
-    /// Mission pickup altitude (m).
-    pub pickup_altitude: f64,
-    /// Heading-independent home/start north position for this episode (m).
-    pub home_north: f64,
-    /// Heading-independent home/start east position for this episode (m).
-    pub home_east: f64,
-}
-
-use crate::env::{AvionicsAction, AvionicsEnvironment, EnvConfig};
-use rand::SeedableRng;
-
-pub struct MissionEnvironment {
-    inner: AvionicsEnvironment,
-    config: MissionConfig,
-    scenario: MissionScenario,
-    phase: MissionPhase,
-    captured: bool,
-    /// One-shot guards so the terminal bonuses are paid on the transition
-    /// step only, not on every remaining step of the phase.
-    capture_bonus_paid: bool,
-    return_bonus_paid: bool,
-    /// Capture-phase dwell: consecutive steps held inside the pickup zone at
-    /// capture speed. Skyhook only.
-    dwell_steps: usize,
-    /// Airport touchdown dwell: consecutive steps held within the touchdown
-    /// conditions (AGL, sink rate, runway footprint) during `Landing`. Kept
-    /// separate from `dwell_steps` so a scenario that visits both phases cannot
-    /// have the two counters bleed into each other.
-    touchdown_dwell: usize,
-    step_count: usize,
-    capture_attempts: u32,
-    previous_pickup_distance: f64,
-    previous_home_distance: f64,
-    capture_speed: f64,
-    v_stall: f64,
-    rng: rand::rngs::StdRng,
-    last_signals: MissionSignals,
-    termination: MissionTermination,
-    cached_features: MissionFeatures,
-    /// Previous active bearing and the phase it was measured in, used to
-    /// derive the observable bearing-rate feature.
-    prev_bearing: Option<f64>,
-    prev_bearing_phase: Option<MissionPhase>,
-    /// Filtered climb rate and the last baro altitude, used to derive the
-    /// observable climb-rate feature.
-    climb_rate: f64,
-    prev_altitude: Option<f64>,
-    tension: f64,
-    tension_stable_steps: usize,
-    /// Episode home (reset position) north coordinate, captured at reset so the
-    /// stream can draw a return leg even after the aircraft has moved.
-    home_north: f64,
-    /// Episode home east coordinate.
-    home_east: f64,
-    /// Terrain surface used for airport AGL.
-    ///
-    /// Airport scenarios get [`Terrain::airport_origin()`] (currently a flat
-    /// fallback per [`crate::terrain::AIRPORT_TERRAIN_IS_FLAT_FALLBACK`]);
-    /// skyhook scenarios keep [`Terrain::flat()`]. Every AGL read in the
-    /// airport branches goes through [`Self::agl_ms`], so the phase logic
-    /// never touches raw altitude directly.
-    terrain: Terrain,
-}
-
-impl MissionEnvironment {
-    pub fn new(
-        config_path: &str,
-        config: MissionConfig,
-        seed: u64,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::new_with_weather(config_path, config, seed, None)
-    }
-
-    pub fn new_with_weather(
-        config_path: &str,
-        config: MissionConfig,
-        seed: u64,
-        weather_config: Option<crate::weather::WeatherConfig>,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
-        let env_config = EnvConfig {
-            target_altitude: config.cruise_altitude,
-            target_airspeed: config.cruise_airspeed,
-            ground_altitude: config.ground_altitude,
-            max_steps: config.max_steps,
-            dt: config.dt,
-            weather_config,
-            ..Default::default()
-        };
-        let avionics = AvionicsEnvironment::with_config(config_path, env_config)?;
-
-        let capture_speed = config.resolve_capture_speed(avionics.aircraft_config());
-        let v_stall = stall_speed(avionics.aircraft_config(), config.cruise_altitude);
-
-        let scenario = MissionScenario {
-            id: "random".into(),
-            pickup_north: 0.0,
-            pickup_east: 0.0,
-            pickup_altitude: 1000.0,
-            initial_phase: MissionPhase::Outbound,
-            initial_north: None,
-            initial_east: None,
-            initial_altitude: None,
-            initial_airspeed: None,
-            kind: MissionKind::Skyhook,
-        };
-
-        Ok(Self {
-            inner: avionics,
-            config,
-            scenario,
-            phase: MissionPhase::Outbound,
-            captured: false,
-            capture_bonus_paid: false,
-            return_bonus_paid: false,
-            dwell_steps: 0,
-            touchdown_dwell: 0,
-            step_count: 0,
-            capture_attempts: 0,
-            previous_pickup_distance: 0.0,
-            previous_home_distance: 0.0,
-            capture_speed,
-            v_stall,
-            rng: rand::rngs::StdRng::seed_from_u64(seed),
-            last_signals: MissionSignals::default(),
-            termination: MissionTermination::None,
-            cached_features: MissionFeatures::default(),
-            prev_bearing: None,
-            prev_bearing_phase: None,
-            climb_rate: 0.0,
-            prev_altitude: None,
-            tension: 0.0,
-            tension_stable_steps: 0,
-            home_north: 0.0,
-            home_east: 0.0,
-            terrain: Terrain::flat(),
-        })
-    }
-
-    pub fn reset(&mut self) -> MissionReset {
-        let (north, east, altitude) = sample_pickup(&self.config, &mut self.rng);
-        let s = MissionScenario {
-            id: "random".into(),
-            pickup_north: north,
-            pickup_east: east,
-            pickup_altitude: altitude,
-            initial_phase: MissionPhase::Outbound,
-            initial_north: Some(0.0),
-            initial_east: Some(0.0),
-            initial_altitude: Some(self.config.cruise_altitude),
-            initial_airspeed: None,
-            kind: MissionKind::Skyhook,
-        };
-        self.reset_with_scenario(&s)
-    }
-
-    pub fn reset_with_scenario(&mut self, scenario: &MissionScenario) -> MissionReset {
-        let start_north = scenario.initial_north.unwrap_or(0.0);
-        let start_east = scenario.initial_east.unwrap_or(0.0);
-        let start_alt = scenario
-            .initial_altitude
-            .unwrap_or(self.config.cruise_altitude);
-        let start_speed = scenario
-            .initial_airspeed
-            .unwrap_or(self.capture_speed)
-            .max(1.0);
-        self.inner.reset_trimmed(start_alt, start_speed);
-        {
-            let sm = self.inner.state_mut();
-            sm.pos_x = start_north;
-            sm.pos_y = start_east;
-            sm.pos_z = -start_alt;
-            sm.u = start_speed;
-            sm.v = 0.0;
-            sm.w = 0.0;
-        }
-        self.scenario = scenario.clone();
-        self.home_north = start_north;
-        self.home_east = start_east;
-        self.phase = scenario.initial_phase;
-        self.captured = self.phase == MissionPhase::Return || self.phase == MissionPhase::Done;
-        // A scenario that starts in Return already earned its capture bonus
-        // before the episode; only pay the return bonus when it completes.
-        self.capture_bonus_paid = self.captured;
-        self.return_bonus_paid = self.phase == MissionPhase::Done;
-        self.dwell_steps = 0;
-        self.touchdown_dwell = 0;
-        self.step_count = 0;
-        self.capture_attempts = 0;
-        self.last_signals = MissionSignals::default();
-        self.termination = MissionTermination::None;
-        {
-            let s = self.inner.aircraft_state();
-            self.previous_pickup_distance = ((s.pos_x - self.scenario.pickup_north).powi(2)
-                + (s.pos_y - self.scenario.pickup_east).powi(2))
-            .sqrt();
-            self.previous_home_distance = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
-        }
-        self.tension = 0.0;
-        self.tension_stable_steps = 0;
-        self.prev_bearing = None;
-        self.prev_bearing_phase = None;
-        self.climb_rate = 0.0;
-        self.prev_altitude = None;
-        // Task 4: Wire airport origin terrain for airport scenarios.
-        // Skyhook scenarios keep the default flat terrain from construction.
-        self.terrain = if scenario.kind == MissionKind::Airport {
-            Terrain::airport_origin()
-        } else {
-            Terrain::flat()
-        };
-        self.cached_features = self.compute_features();
-        MissionReset {
-            avionics: self.inner.observation(),
-            features: self.cached_features,
-            phase: self.phase,
-        }
-    }
-
-    /// Mission features for the current state.
-    ///
-    /// The reset observation used to carry a zeroed feature block, which told
-    /// the agent it was already sitting on the pickup. The reset and every
-    /// step now share this computation, so the features always describe the
-    /// state the observation was taken in.
-    fn compute_features(&mut self) -> MissionFeatures {
-        let s = self.inner.aircraft_state();
-        let heading = s.euler_angles().2;
-        let pickup_bearing = f64::atan2(
-            self.scenario.pickup_east - s.pos_y,
-            self.scenario.pickup_north - s.pos_x,
-        ) - heading;
-        let pickup_bearing = wrap_pi(pickup_bearing);
-        let home_bearing = f64::atan2(-s.pos_y, -s.pos_x) - heading;
-        let home_bearing = wrap_pi(home_bearing);
-        let pickup_distance = ((s.pos_x - self.scenario.pickup_north).powi(2)
-            + (s.pos_y - self.scenario.pickup_east).powi(2))
-        .sqrt();
-
-        // The two rate channels make the hand-tuned controller's memory
-        // observable to a feedforward policy. Both use the same constants as
-        // `HeuristicPolicy` (dt from MissionConfig, climb low-pass α=0.05) so
-        // behaviour cloning can reproduce its commands exactly.
-        let active_bearing = if matches!(self.phase, MissionPhase::Return | MissionPhase::Done) {
-            home_bearing
-        } else {
-            pickup_bearing
-        };
-        let bearing_rate = if self.prev_bearing_phase != Some(self.phase) {
-            self.prev_bearing_phase = Some(self.phase);
-            self.prev_bearing = None;
-            0.0
-        } else {
-            self.prev_bearing
-                .map(|prev| wrap_pi(active_bearing - prev) / self.config.dt)
-                .unwrap_or(0.0)
-        };
-        self.prev_bearing = Some(active_bearing);
-
-        let baro_altitude = self.inner.observation()[10];
-        let climb_rate = match self.prev_altitude {
-            Some(prev) => {
-                let raw = (baro_altitude - prev) / self.config.dt;
-                self.climb_rate += 0.05 * (raw - self.climb_rate);
-                self.climb_rate
-            }
-            None => {
-                self.climb_rate = 0.0;
-                0.0
-            }
-        };
-        self.prev_altitude = Some(baro_altitude);
-
-        MissionFeatures {
-            pickup_distance_norm: pickup_distance / 2500.0,
-            pickup_bearing_sin: pickup_bearing.sin(),
-            pickup_bearing_cos: pickup_bearing.cos(),
-            pickup_altitude_error_norm: (self.scenario.pickup_altitude - s.altitude()) / 500.0,
-            home_distance_norm: (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt()
-                / self.config.home_radius,
-            home_bearing_sin: home_bearing.sin(),
-            home_bearing_cos: home_bearing.cos(),
-            // Unified encoding via [`mission_phase_index`]: skyhook stays
-            // 0/1/2 (Done shares 2); airport-only Approach/Landing carry the
-            // scenario-scoped 3/4 instead of collapsing onto 0.
-            phase: mission_phase_index(self.phase) as f64,
-            speed_margin_norm: (s.airspeed() - self.v_stall) / 10.0,
-            time_remaining_fraction: (1.0
-                - (self.step_count as f64 / self.config.max_steps.max(1) as f64))
-                .clamp(0.0, 1.0),
-            capture_dwell_fraction: self.dwell_steps as f64
-                / self.config.capture_dwell_steps as f64,
-            horizontal_offset_norm: pickup_distance / self.config.pickup_radius.max(1e-6),
-            vertical_offset_norm: (s.altitude() - self.scenario.pickup_altitude).abs()
-                / self.config.pickup_vertical_tolerance.max(1e-6),
-            bearing_rate_norm: (bearing_rate / 2.0).clamp(-5.0, 5.0),
-            climb_rate_norm: (climb_rate / 2.0).clamp(-5.0, 5.0),
-            speed_target_error_norm: {
-                let target = if matches!(self.phase, MissionPhase::Capture)
-                    || (self.phase == MissionPhase::Outbound
-                        && pickup_distance <= 4.0 * self.config.pickup_radius)
-                {
-                    self.capture_speed
-                } else {
-                    self.travel_speed()
-                }
-                .max(1.0);
-                ((s.airspeed() - target) / target).clamp(-5.0, 5.0)
-            },
-        }
-    }
-
-    pub fn step(&mut self, action: AvionicsAction) -> MissionStep {
-        let inner_step = self.inner.step(action);
-        self.step_count += 1;
-        let inner_terminated = inner_step.terminated;
-        let inner_truncated = inner_step.truncated;
-
-        // Snapshot plane geometry up front (NED frame) so later code doesn't hold
-        // an immutable borrow across the mutable cable-force application below.
-        // Also compute home_dist once and reuse it throughout the function.
-        let (pickup_distance, pickup_altitude, current_speed, capture_speed, home_dist) = {
-            let s = self.inner.aircraft_state();
-            (
-                ((s.pos_x - self.scenario.pickup_north).powi(2)
-                    + (s.pos_y - self.scenario.pickup_east).powi(2))
-                .sqrt(),
-                self.scenario.pickup_altitude,
-                s.airspeed(),
-                self.capture_speed,
-                (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt(),
-            )
-        };
-
-        let termination = if inner_terminated
-            || self.inner.aircraft_state().altitude() <= self.config.ground_altitude
-        {
-            self.termination = MissionTermination::GroundImpact;
-            MissionTermination::GroundImpact
-        } else {
-            let s_term = self.inner.aircraft_state();
-            if s_term.pos_x.abs() > self.config.max_range
-                || s_term.pos_y.abs() > self.config.max_range
-            {
-                self.termination = MissionTermination::OutOfBounds;
-                MissionTermination::OutOfBounds
-            } else if inner_truncated {
-                self.termination = MissionTermination::Timeout;
-                MissionTermination::Timeout
-            } else {
-                match self.phase {
-                    MissionPhase::Outbound => {
-                        if self.scenario.kind == MissionKind::Airport {
-                            // Airport flow: Outbound → Approach once the aircraft is
-                            // established on the runway corridor and slow enough to fly
-                            // a descent. No Capture gate: an airport scenario never
-                            // latches a payload, so it skips straight to the approach.
-                            let s = self.inner.aircraft_state();
-                            if self.within_runway_footprint(s) && current_speed < 40.0 {
-                                self.phase = MissionPhase::Approach;
-                            }
-                        } else {
-                            // Skyhook flow: Outbound → Capture when in pickup zone
-                            if pickup_distance <= self.config.pickup_radius {
-                                self.phase = MissionPhase::Capture;
-                                self.capture_attempts += 1;
-                            }
-                        }
-                    }
-                    MissionPhase::Capture => {
-                        // Skyhook only: capture logic with cable tension
-                        let within_capture = pickup_distance <= self.config.pickup_radius
-                            && current_speed <= capture_speed;
-                        if pickup_distance > 2.0 * self.config.pickup_radius {
-                            self.phase = MissionPhase::Outbound;
-                            self.dwell_steps = 0;
-                        } else if within_capture {
-                            self.dwell_steps += 1;
-                        } else {
-                            self.dwell_steps = 0;
-                        }
-                    }
-                    MissionPhase::Approach => {
-                        // Airport only: glide-slope descent toward the origin apron.
-                        // Hand over to Landing once the aircraft is low, settled and
-                        // over the runway — the same predicate Landing gates on.
-                        if self.scenario.kind == MissionKind::Airport {
-                            let s = self.inner.aircraft_state();
-                            if self.touchdown_conditions_met(s) {
-                                self.phase = MissionPhase::Landing;
-                            }
-                        }
-                    }
-                    MissionPhase::Landing => {
-                        if self.scenario.kind == MissionKind::Airport {
-                            // Airport touchdown: hold the AGL / sink / footprint
-                            // conditions for `touchdown_dwell_steps` consecutive steps,
-                            // then the mission is Done + Landed. Any step that breaks a
-                            // condition resets the dwell, so a bounce or a drift off the
-                            // runway never completes the landing.
-                            let s = self.inner.aircraft_state();
-                            if self.touchdown_conditions_met(s) {
-                                self.touchdown_dwell += 1;
-                                if self.touchdown_dwell >= self.config.touchdown_dwell_steps {
-                                    self.phase = MissionPhase::Done;
-                                    self.termination = MissionTermination::Landed;
-                                }
-                            } else {
-                                self.touchdown_dwell = 0;
-                            }
-                        } else {
-                            // Skyhook: Landing is not part of the skyhook flow, but a
-                            // legacy scenario may still name it. Treat it as Return.
-                            let s = self.inner.aircraft_state();
-                            if home_dist <= self.config.home_radius
-                                && (s.altitude() - self.config.cruise_altitude).abs()
-                                    <= self.config.home_vertical_tolerance
-                            {
-                                self.phase = MissionPhase::Return;
-                            }
-                        }
-                    }
-                    MissionPhase::Return => {
-                        // Skyhook only: return home
-                        let s = self.inner.aircraft_state();
-                        if home_dist <= self.config.home_radius
-                            && (s.altitude() - self.config.cruise_altitude).abs()
-                                <= self.config.home_vertical_tolerance
-                        {
-                            self.phase = MissionPhase::Done;
-                            self.termination = MissionTermination::CapturedAndReturned;
-                        }
-                    }
-                    MissionPhase::Done => {}
-                }
-
-                self.termination
-            }
-        };
-
-        // Cable-tension physics, driven by SkyhookConfig fields taken from
-        // `m_sweep_mini.toml` [skyhook]: stiffness 1000, damping 65,
-        // breakaway 2200 N. Applied as a force when inside the pickup zone
-        // during Capture phase; capture fires only once the tension has been
-        // stable for the full dwell window. If the tension exceeds the
-        // breakaway load the mission terminates with a crash.
-        if self.phase == MissionPhase::Capture {
-            let skyhook = self.aircraft_config().skyhook.as_ref();
-            if let Some(cfg) = skyhook {
-                let rest_length = cfg.cable_length_max;
-                let stiffness = cfg.cable_stiffness;
-                let damping = cfg.cable_damping;
-                let breakaway = cfg.tension_breakaway;
-                let s = self.inner.aircraft_state();
-                let within_zone = pickup_distance <= self.config.pickup_radius;
-                let pickup_alt = self.scenario.pickup_altitude;
-                if within_zone
-                    && (s.altitude() - pickup_alt).abs() <= self.config.pickup_vertical_tolerance
-                    && current_speed <= capture_speed
-                {
-                    let cable_vec = Vector3::new(
-                        self.scenario.pickup_north - s.pos_x,
-                        self.scenario.pickup_east - s.pos_y,
-                        -(pickup_alt - s.altitude()),
-                    );
-                    let d = cable_vec.norm();
-                    if d > 1e-6 && rest_length > 0.0 {
-                        let cable_dir = cable_vec / d;
-                        let extension = d - rest_length;
-                        let vel_along = s.velocity_ned().dot(&cable_dir);
-                        let tension = (stiffness * extension - damping * vel_along).max(0.0);
-                        self.tension = tension;
-                        // Apply the tension as an acceleration over dt into the
-                        // body-frame velocity.
-                        let tension_force = cable_dir * tension;
-                        let force_body = s
-                            .rotation_earth_to_body()
-                            .inverse()
-                            .transform_vector(&tension_force);
-                        let dt = self.config.dt;
-                        let mass = self.aircraft_config().mass.max(1e-6);
-                        self.inner.state_mut().u += force_body.x * dt / mass;
-                        self.inner.state_mut().v += force_body.y * dt / mass;
-                        self.inner.state_mut().w += force_body.z * dt / mass;
-                        if tension > breakaway {
-                            self.termination = MissionTermination::GroundImpact;
-                        }
-                        if tension > 10.0 {
-                            self.tension_stable_steps += 1;
-                        } else {
-                            self.tension_stable_steps = 0;
-                        }
-                    }
-                }
-            }
-            // Transition to Return requires stable tension AND dwell completion.
-            let stable = self.tension_stable_steps >= self.config.capture_dwell_steps
-                || (self.tension == 0.0 && self.dwell_steps > 0);
-            if self.dwell_steps >= self.config.capture_dwell_steps && stable {
-                self.phase = MissionPhase::Return;
-                // Latch the capture: `MissionContext.captured` reports it for
-                // the rest of the episode (telemetry and gating both rely on
-                // this being true after the capture transition).
-                self.captured = true;
-            }
-        } else if self.phase == MissionPhase::Return {
-            let s = self.inner.aircraft_state();
-            let home_dist = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
-            if home_dist <= self.config.home_radius
-                && (s.altitude() - self.config.cruise_altitude).abs()
-                    <= self.config.home_vertical_tolerance
-            {
-                self.phase = MissionPhase::Done;
-                self.termination = MissionTermination::CapturedAndReturned;
-            }
-        }
-
-        let s = self.inner.aircraft_state();
-        let home_distance = (s.pos_x * s.pos_x + s.pos_y * s.pos_y).sqrt();
-        let airspeed = s.airspeed();
-        let altitude = s.altitude();
-
-        // Outbound shaping applies only while the pickup is still the goal.
-        // Paying it during Return would subtract a metre for every metre flown
-        // away from the pickup — i.e. punish the entire home leg.
-        let travelling_to_pickup =
-            matches!(self.phase, MissionPhase::Outbound | MissionPhase::Capture);
-        let progress_outbound = if travelling_to_pickup {
-            self.previous_pickup_distance.max(0.0) - pickup_distance.max(0.0)
-        } else {
-            0.0
-        };
-
-        // Return is the mirror image: decreasing home distance is progress.
-        let heading_home = matches!(self.phase, MissionPhase::Return | MissionPhase::Done);
-        let progress_inbound = if heading_home {
-            self.previous_home_distance.max(0.0) - home_distance.max(0.0)
-        } else {
-            0.0
-        };
-
-        // The altitude setpoint follows the active gate: line up with the
-        // pickup on the way out, with the home gate on the way back.
-        let target_altitude = if heading_home {
-            self.config.cruise_altitude
-        } else {
-            pickup_altitude
-        };
-        let altitude_error = (target_altitude - altitude).abs() / 500.0;
-
-        // Capture is speed-sensitive; transit legs only punish being too slow
-        // (faster is never penalised, so the agent can outrun the exam clock).
-        // Close to the pickup on Outbound the target ramps to capture speed.
-        let travel_speed = self.travel_speed().max(1.0);
-        let (target_speed, two_sided) = if self.phase == MissionPhase::Capture
-            || (self.phase == MissionPhase::Outbound
-                && pickup_distance <= 4.0 * self.config.pickup_radius)
-        {
-            (capture_speed, true)
-        } else {
-            (travel_speed, false)
-        };
-        let speed_error = if two_sided {
-            (airspeed - target_speed).abs() / target_speed.max(1.0)
-        } else {
-            (target_speed - airspeed).max(0.0) / target_speed
-        };
-
-        let dwell_fraction = (self.dwell_steps as f64
-            / self.config.capture_dwell_steps.max(1) as f64)
-            .clamp(0.0, 1.0);
-        let misalignment = if pickup_distance > self.config.pickup_radius {
-            0.0
-        } else {
-            ((pickup_distance - self.config.pickup_radius).max(0.0) / self.config.pickup_radius)
-                + ((airspeed - capture_speed).max(0.0) / capture_speed)
-        };
-        let dwell_penalty = if self.phase == MissionPhase::Capture {
-            1.0 - dwell_fraction
-        } else {
-            0.0
-        };
-
-        // Terminal bonuses fire on the transition step only. `captured` stays
-        // latched in MissionContext for telemetry and gating.
-        let captured_event = self.captured && !self.capture_bonus_paid;
-        let returned_event = self.phase == MissionPhase::Done && !self.return_bonus_paid;
-        self.capture_bonus_paid |= captured_event;
-        self.return_bonus_paid |= returned_event;
-
-        let signals = MissionSignals {
-            progress_outbound,
-            progress_inbound,
-            altitude_error,
-            speed_error,
-            capture_alignment: misalignment + dwell_penalty,
-            dwell_fraction,
-            time_penalty: 1.0,
-            energy_penalty: action.throttle.clamp(0.0, 1.0),
-            crash: matches!(
-                termination,
-                MissionTermination::GroundImpact | MissionTermination::OutOfBounds
-            ),
-            captured: captured_event,
-            returned: returned_event,
-        };
-
-        let features = self.compute_features();
-        self.previous_pickup_distance = pickup_distance;
-        self.previous_home_distance = home_distance;
-        self.cached_features = features;
-        self.last_signals = signals;
-        MissionStep {
-            avionics: self.inner.observation(),
-            features,
-            signals,
-            termination,
-            // Both mission completions end the episode: the skyhook
-            // payload return and the airport runway touchdown.
-            terminated: matches!(
-                termination,
-                MissionTermination::GroundImpact
-                    | MissionTermination::OutOfBounds
-                    | MissionTermination::CapturedAndReturned
-                    | MissionTermination::Landed
-            ),
-            truncated: termination == MissionTermination::Timeout,
-        }
-    }
-
-    pub fn phase(&self) -> MissionPhase {
-        self.phase
-    }
-    pub fn capture_attempts(&self) -> u32 {
-        self.capture_attempts
-    }
-    pub fn capture_speed(&self) -> f64 {
-        self.capture_speed
-    }
-
-    /// Practical fast-transit airspeed used for outbound/return shaping.
-    ///
-    /// The config's nominal `cruise_airspeed` (55 m/s) is a design target,
-    /// not something this airframe's controller sustains in the exam. Using a
-    /// multiple of the physically derived capture speed keeps the shaping
-    /// achievable while still giving the agent room to fly faster than the
-    /// heuristic's 18 m/s cruise and finish the 1.5/2 km legs in time.
-    fn travel_speed(&self) -> f64 {
-        2.5 * self.capture_speed
-    }
-
-    /// Height above the ground surface (metres) at the aircraft's current
-    /// position.
-    ///
-    /// This is the **single** AGL seam for the airport branches: `Approach`
-    /// and `Landing` both call it, so they can never disagree about what "AGL"
-    /// means. The surface height comes from [`Self::terrain`], which is
-    /// [`Terrain::airport_origin()`] for airport scenarios and [`Terrain::flat()`]
-    /// for skyhook. With the flat fallback (current default), this equals
-    /// `altitude - ground_altitude` when `ground_altitude` is 0; with a
-    /// non-zero `ground_altitude` or a real terrain grid, the terrain surface
-    /// takes precedence over the config constant.
-    fn agl_ms(&self, s: &crate::state::AircraftState) -> f64 {
-        self.terrain
-            .altitude_above_ground(s.pos_x, s.pos_y, s.altitude())
-    }
-
-    /// Is the aircraft inside the runway footprint — the rectangle swept by
-    /// `runway_half_length_m` along `runway_bearing_rad` and
-    /// `runway_half_width_m` across it, centred on the origin apron?
-    ///
-    /// Projects the NED position onto the runway axis (`along`) and its
-    /// perpendicular (`cross`). Shared by the `Outbound` gate and both the
-    /// `Approach` and `Landing` touchdown checks so all three agree.
-    fn within_runway_footprint(&self, s: &crate::state::AircraftState) -> bool {
-        let bearing = self.config.runway_bearing_rad;
-        // Unit vector along the runway (north, east) and its perpendicular.
-        let (along_dir_n, along_dir_e) = (bearing.cos(), bearing.sin());
-        let along = s.pos_x * along_dir_n + s.pos_y * along_dir_e;
-        let cross = (-s.pos_x * along_dir_e + s.pos_y * along_dir_n).abs();
-        cross <= self.config.runway_half_width_m && along.abs() <= self.config.runway_half_length_m
-    }
-
-    /// Downward vertical speed (m/s, positive = descending) in the NED frame.
-    ///
-    /// `AircraftState::velocity_ned` rotates the body velocity by the current
-    /// attitude, so this is the true earth-frame sink rate rather than the
-    /// body `w` component alone.
-    fn sink_rate_ms(&self, s: &crate::state::AircraftState) -> f64 {
-        s.velocity_ned().z
-    }
-
-    /// Do the three touchdown conditions hold: AGL at or below the threshold,
-    /// sink rate at or below the limit, and inside the runway footprint?
-    ///
-    /// `Approach` uses this to decide when to enter `Landing`; `Landing` uses
-    /// it to decide whether the dwell counter advances. Sharing the predicate
-    /// is what keeps the two phases consistent.
-    fn touchdown_conditions_met(&self, s: &crate::state::AircraftState) -> bool {
-        self.agl_ms(s) <= self.config.touchdown_agl_m
-            && self.sink_rate_ms(s).abs() <= self.config.touchdown_max_sink_ms
-            && self.within_runway_footprint(s)
-    }
-
-    pub fn aircraft_config(&self) -> &AircraftConfig {
-        self.inner.aircraft_config()
-    }
-    pub fn mission_config(&self) -> &MissionConfig {
-        &self.config
-    }
-    pub fn scenario(&self) -> &MissionScenario {
-        &self.scenario
-    }
-    pub fn pickup(&self) -> (f64, f64, f64) {
-        let s = self.inner.aircraft_state();
-        (s.pos_x, s.pos_y, s.pos_z)
-    }
-    pub fn signals(&self) -> MissionSignals {
-        self.last_signals
-    }
-    pub fn termination(&self) -> MissionTermination {
-        self.termination
-    }
-    pub fn context(&self) -> MissionContext {
-        MissionContext {
-            phase: self.phase,
-            step: self.step_count,
-            captured: self.captured,
-            pickup_north: self.scenario.pickup_north,
-            pickup_east: self.scenario.pickup_east,
-            pickup_altitude: self.scenario.pickup_altitude,
-            home_north: self.home_north,
-            home_east: self.home_east,
-        }
-    }
-    pub fn features(&self) -> MissionFeatures {
-        self.cached_features
-    }
-    pub fn step_count(&self) -> usize {
-        self.step_count
-    }
-    pub fn state(&self) -> &crate::state::AircraftState {
-        self.inner.aircraft_state()
-    }
-    pub fn state_mut(&mut self) -> &mut crate::state::AircraftState {
-        self.inner.state_mut()
-    }
-    /// Terrain surface used for airport AGL queries.
-    pub fn terrain(&self) -> &Terrain {
-        &self.terrain
-    }
-    /// Ground-truth flight frame for the current step.
-    ///
-    /// Delegates to the inner avionics environment so mission runs stream the
-    /// same true-state telemetry (position, attitude, G-load, AGL) as ordinary
-    /// avionics runs. Mission-specific geometry rides on
-    /// [`Self::context`] instead.
-    pub fn frame(&self) -> crate::frame::FlightFrame {
-        self.inner.frame()
     }
 }

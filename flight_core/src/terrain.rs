@@ -397,6 +397,7 @@ mod tests {
     /// Task 4: Verify that the airport origin terrain is deterministic (flat
     /// fallback) and consistent across instances. This test documents the flat
     /// terrain fallback for headless airport scenarios.
+    #[expect(clippy::assertions_on_constants)]
     #[test]
     fn airport_origin_terrain_is_flat_fallback() {
         // Per spec §7 line 131, the committed precomputed coarse origin grid

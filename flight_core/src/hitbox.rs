@@ -122,9 +122,6 @@ mod tests {
     #[test]
     fn resolve_contacts_sums_forces_and_zero_moment_at_cg() {
         let mut state = AircraftState::default();
-        state.pos_x = 0.0;
-        state.pos_y = 0.0;
-        state.pos_z = 0.0;
         // A contact exactly at the CG produces force but no moment (zero arm).
         let contacts = vec![contact_at(
             Vector3::zeros(),
@@ -140,9 +137,6 @@ mod tests {
     #[test]
     fn resolve_contacts_moment_uses_offset_arm() {
         let mut state = AircraftState::default();
-        state.pos_x = 0.0;
-        state.pos_y = 0.0;
-        state.pos_z = 0.0;
         // Contact 1 m north (+x) of the CG, pushing up (-z), impulse 100.
         // arm = (1,0,0), force = (0,0,-100); moment = arm x force = (0* -100 - 0*0,
         // 0*0 - 1*(-100), 1*0 - 0*0) = (0, 100, 0).

@@ -268,10 +268,7 @@ mod tests {
     #[test]
     fn check_prop_contacts_reports_penetrating_panel() {
         // Level, unrotated aircraft at the origin; a single panel at the CG.
-        let mut state = AircraftState::default();
-        state.pos_x = 0.0;
-        state.pos_y = 0.0;
-        state.pos_z = 0.0;
+        let state = AircraftState::default();
         let panel = CollisionPanel {
             area: 1.0,
             normal: [0.0, 0.0, -1.0],
