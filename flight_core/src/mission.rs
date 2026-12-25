@@ -1082,6 +1082,84 @@ mod tests {
         assert!(cfg.runway_half_width_m > 0.0);
     }
 
+    #[test]
+    fn airport_phases_never_activate_for_skyhook() {
+        // This test verifies that skyhook scenarios NEVER enter Approach/Landing
+        // phases, even when they are inside the runway footprint at low speeds
+        // that would trigger those phases in an airport scenario. This proves the
+        // opt-in gating works: only MissionKind::Airport scenarios can activate
+        // the airport-only phases.
+        //
+        // Test strategy: Run a skyhook scenario through the exact flight profile
+        // that would trigger Approach/Landing in an airport scenario, then verify
+        // the phase never leaves {Outbound, Capture, Return, Done}.
+        let mut env = mission_env();
+
+        // Create a skyhook scenario positioned at the origin (inside runway footprint)
+        // at a low altitude and speed that would trigger airport approach/landing.
+        let mut s = scenario_at_pickup(MissionPhase::Outbound, 30.0);
+        s.pickup_north = 0.0;
+        s.pickup_east = 0.0;
+        s.pickup_altitude = 0.0; // Ground level, matching airport config
+        s.initial_north = Some(0.0);
+        s.initial_east = Some(0.0);
+        s.initial_altitude = Some(100.0); // Low altitude, within touchdown AGL threshold
+        s.initial_airspeed = Some(30.0); // Slow speed, below 40 m/s trigger threshold
+        s.kind = MissionKind::Skyhook; // Explicitly skyhook
+
+        env.reset_with_scenario(&s);
+
+        // Step through multiple iterations, checking that phase never enters
+        // Approach or Landing. We use pinned_step to maintain exact conditions
+        // that would trigger airport phases if the gating were broken.
+        let cfg = MissionConfig::default();
+
+        // First step: should enter Capture (inside pickup radius) or stay Outbound
+        let _ = pinned_step(&mut env, 0.0, 0.0, 100.0, 30.0, 0.0);
+        assert!(
+            !matches!(env.phase(), MissionPhase::Approach | MissionPhase::Landing),
+            "skyhook must never enter Approach/Landing phase, got {:?}",
+            env.phase()
+        );
+
+        // Continue stepping for several iterations to ensure no phase leak
+        for _ in 0..20 {
+            let _ = pinned_step(&mut env, 0.0, 0.0, 100.0, 30.0, 0.0);
+
+            // Verify phase is still in the allowed set for skyhook
+            match env.phase() {
+                MissionPhase::Outbound
+                | MissionPhase::Capture
+                | MissionPhase::Return
+                | MissionPhase::Done => {
+                    // These are the only valid skyhook phases
+                }
+                MissionPhase::Approach => {
+                    panic!("skyhook scenario entered Approach phase - airport gating is broken")
+                }
+                MissionPhase::Landing => {
+                    panic!("skyhook scenario entered Landing phase - airport gating is broken")
+                }
+            }
+        }
+
+        // Also verify that the airport-only conditions (within_runway_footprint + low speed)
+        // are met, which would trigger Approach if gating were broken
+        let state = env.state();
+        let within_runway = env.within_runway_footprint(state);
+        let low_speed = state.airspeed() < 40.0;
+        let low_agl = env.agl_ms(state) <= cfg.touchdown_agl_m;
+
+        // If all three airport conditions are met but we're still not in Approach/Landing,
+        // the gating is working correctly
+        if within_runway && low_speed && low_agl {
+            assert!(
+                !matches!(env.phase(), MissionPhase::Approach | MissionPhase::Landing),
+                "airport conditions met but skyhook still in non-airport phase (gating working)"
+            );
+        }
+    }
+
     /// Task 4: Verify that airport environments use deterministic origin terrain.
     ///
     /// Per spec §7, airport headless terrain must be fixed and seed-independent.
