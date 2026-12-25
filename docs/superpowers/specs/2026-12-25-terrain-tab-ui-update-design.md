@@ -35,6 +35,14 @@ Expose missing v0.5.0 world controls in the Godot Terrain tab and persist/apply 
   assets. All defaults reproduce the previous world bit-for-bit.
 - Headless validation: `godot --headless --path godot --script
   res://tests/validate_terrain_tab_knobs.gd`.
+- Live preview: renders the **entire finite world** as a single 129×129 coarse
+  mesh from the same global pipeline/colour/splat-material functions as the
+  flight world (`TerrainGenerator.overview_mode` disables near-origin chunk
+  streaming), framed by a top-down orthographic camera sized to `world_size`,
+  with the shared water plane at `water_level`. This replaces the earlier
+  7×7 chunk ring + tilted perspective camera, which only showed ~2.8 km of
+  chunk geometry over a 120 km water plane (leaving most of the frame as water
+  and blank background).
 
 ## Non-goals
 - No §8 main-menu refactor beyond Terrain tab.

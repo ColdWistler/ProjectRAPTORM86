@@ -193,6 +193,23 @@ func _test_main_menu_terrain_settings() -> void:
 		"live preview generator wired with new knobs")
 	menu._switch_page("Terrain")
 	await process_frame
-	var dist: float = (menu._terrain_viewport_cam as Camera3D).global_position.length()
-	_check(dist > 4500.0, "Terrain preview camera zoomed out (dist=%.0f m)" % dist)
+	var cam: Camera3D = menu._terrain_viewport_cam
+	var overview = menu.get("_terrain_preview_overview")
+	_check(overview != null and overview.mesh != null, "full-world overview mesh exists")
+	if overview != null and overview.mesh != null:
+		var aabb: AABB = overview.mesh.get_aabb()
+		var world_size: float = float(menu._terrain_settings["world_size"])
+		_check(aabb.size.x >= world_size * 0.99 and aabb.size.z >= world_size * 0.99,
+			"overview covers full world (%.0f x %.0f m)" % [aabb.size.x, aabb.size.z])
+	_check(cam.projection == Camera3D.PROJECTION_ORTHOGONAL
+		and cam.size >= float(menu._terrain_settings["world_size"])
+		and -cam.global_transform.basis.z.y < -0.95,
+		"top-down orthographic camera frames the whole landmass")
+	# Changing world size must resize both the overview mesh and the camera.
+	menu._set_terrain_setting("world_size", 16000.0)
+	menu._terrain_preview_gen._build_pipeline()
+	menu._refresh_terrain_preview_overview()
+	var aabb2: AABB = menu._terrain_preview_overview.mesh.get_aabb()
+	_check(aabb2.size.x >= 15800.0 and cam.size >= 16000.0,
+		"overview + camera follow world_size (%.0f m, cam %.0f)" % [aabb2.size.x, cam.size])
 	menu.queue_free()

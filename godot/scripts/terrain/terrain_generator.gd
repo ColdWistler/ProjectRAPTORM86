@@ -50,6 +50,9 @@ const CONT_GAIN := 2.5
 	set(v):
 		resolution = clampi(v, 4, 64)
 		_schedule_rebuild()
+## Full-world overview mode (Terrain-tab preview): build only the debounced
+## global pipeline grid and water plane; skip near-origin chunk streaming.
+@export var overview_mode := false
 @export_range(2, 16, 1) var view_chunks := 12:
 	set(v):
 		view_chunks = clampi(v, 2, 16)
@@ -364,6 +367,9 @@ func _process(_delta: float) -> void:
 		_pipeline_idle += _delta
 		if _pipeline_idle >= PIPELINE_DEBOUNCE:
 			_build_pipeline()
+	if overview_mode:
+		_sync_water()
+		return
 	if _rebuild_pending:
 		_rebuild_pending = false
 		_rebuild_all()
