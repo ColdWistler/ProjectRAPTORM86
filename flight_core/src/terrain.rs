@@ -26,6 +26,19 @@
 
 use nalgebra::{Vector2, Vector3};
 
+/// Documented constant: airport headless terrain uses the flat fallback.
+///
+/// Per spec §7 line 131, the preferred approach is a "committed, precomputed
+/// coarse grid for the origin region — a build-time export, like the prop
+/// manifests." However, for the current milestone, airport scenarios use
+/// `Terrain::flat()` as a documented fallback. The terrain-faithful approach
+/// (with real elevation data) lives only in the visual simulator; the headless
+/// RL environment uses flat ground for determinism and seed-independence.
+///
+/// When a committed terrain asset is added, this constant will be set to
+/// `false` and `airport_origin()` will load the real grid.
+pub const AIRPORT_TERRAIN_IS_FLAT_FALLBACK: bool = true;
+
 /// One smooth Gaussian mountain or valley centred on `(cx, cy)`.
 ///
 /// Positive `amplitude` is a mountain peak rising `amplitude` metres above the
@@ -167,6 +180,26 @@ impl Terrain {
             hills: Vec::new(),
             grid: None,
         }
+    }
+
+    /// Terrain for airport origin-region scenarios (headless RL).
+    ///
+    /// Per spec §7 line 131, the preferred implementation is a committed,
+    /// precomputed coarse grid exported at build time. However, for the current
+    /// milestone, this returns [`Terrain::flat()`] as a **documented fallback**.
+    ///
+    /// The flat fallback means:
+    /// - Airport headless terrain is seed-independent and deterministic.
+    /// - All ground elevations are 0 m (sea-level datum).
+    /// - AGL measurements via [`Self::altitude_above_ground`] reduce to
+    ///   `altitude - ground_altitude`, matching the previous behaviour.
+    ///
+    /// The constant [`AIRPORT_TERRAIN_IS_FLAT_FALLBACK`] is `true` to document
+    /// this state. When a real terrain asset is committed, this method will load
+    /// it and the constant will be set to `false`.
+    pub fn airport_origin() -> Self {
+        // Flat fallback: see AIRPORT_TERRAIN_IS_FLAT_FALLBACK doc comment.
+        Terrain::flat()
     }
 
     /// Build a terrain from a list of smooth hills / valleys.
@@ -359,5 +392,39 @@ mod tests {
             g.x
         );
         assert!(g.y.abs() < 1e-9, "dh/deast should be 0");
+    }
+
+    /// Task 4: Verify that the airport origin terrain is deterministic (flat
+    /// fallback) and consistent across instances. This test documents the flat
+    /// terrain fallback for headless airport scenarios.
+    #[test]
+    fn airport_origin_terrain_is_flat_fallback() {
+        // Per spec §7 line 131, the committed precomputed coarse origin grid
+        // is preferred. However, for now we use the flat fallback with an
+        // explicit constant. When a real terrain asset is added, this test will
+        // be updated to verify non-uniform heights.
+        assert!(
+            crate::terrain::AIRPORT_TERRAIN_IS_FLAT_FALLBACK,
+            "airport terrain must document that it is the flat fallback"
+        );
+
+        // Two instances of airport_origin() should produce identical terrain.
+        let t1 = Terrain::airport_origin();
+        let t2 = Terrain::airport_origin();
+
+        // Sample a few origin points.
+        let points = [(0.0, 0.0), (100.0, -50.0), (-75.0, 200.0)];
+        for &(north, east) in points.iter() {
+            let h1 = t1.height(north, east);
+            let h2 = t2.height(north, east);
+            assert_eq!(h1, h2, "airport_origin terrain must be deterministic");
+
+            // Flat fallback: all heights should be 0.
+            assert_eq!(
+                h1, 0.0,
+                "flat fallback: height at ({}, {}) should be 0",
+                north, east
+            );
+        }
     }
 }

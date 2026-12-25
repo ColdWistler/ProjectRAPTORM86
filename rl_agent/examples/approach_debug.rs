@@ -43,6 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial_east: None,
         initial_altitude: None,
         initial_airspeed: None,
+        kind: flight_core::MissionKind::Skyhook,
     };
     let r = env.reset_with_scenario(&scenario);
     let mut obs = mission_observation(&r.avionics, &r.features).to_vec();
@@ -60,6 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 flight_core::MissionPhase::Return | flight_core::MissionPhase::Done
             ),
             features: Some(features),
+            airport: false,
         };
         let obsf: Vec<f32> = obs.iter().map(|&v| v as f32).collect();
         let a = policy.deterministic_action(&obsf, &ctx);

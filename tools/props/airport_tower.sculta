@@ -1,0 +1,5 @@
+# airport_tower.sculta - control tower (Z-up)
+shaft = box(3, 3, 10) | move(0, 0, 5) | color(0.75, 0.75, 0.72)
+cab = box(4.2, 4.2, 2.2) | move(0, 0, 11.1) | color(0.35, 0.55, 0.72)
+roof = box(4.6, 4.6, 0.5) | move(0, 0, 12.45) | color(0.30, 0.30, 0.32)
+tower = shaft | add(cab) | add(roof) | flat()

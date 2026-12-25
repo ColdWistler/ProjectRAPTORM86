@@ -87,6 +87,7 @@ pub fn collect_heuristic_demos(
                 step: context.step,
                 captured: context.captured,
                 features: None,
+                airport: false,
             };
             let physical = policy.act(&obs, &ctx);
             let mut target = avionics_to_action(&flight_core::AvionicsAction {
@@ -153,6 +154,7 @@ where
                 step: context.step,
                 captured: context.captured,
                 features: None,
+                airport: false,
             };
             // Label first: the expert's memory advances on the same sequence
             // of observations the student sees.

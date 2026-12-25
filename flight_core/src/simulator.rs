@@ -2,9 +2,11 @@
 
 use crate::aero::ControlInputs;
 use crate::config::{load_config, AircraftConfig};
-use crate::integrator::step;
+use crate::integrator::step_with_props;
+use crate::props::PropPrimitive;
 use crate::state::AircraftState;
 use crate::terrain::Terrain;
+use crate::water::WaterGrid;
 
 /// A high-level convenience wrapper bundling the aircraft configuration
 /// with its current dynamic state and providing the primary integration
@@ -65,6 +67,41 @@ impl Simulator {
         wind_earth: Option<&nalgebra::Vector3<f64>>,
         dt: f64,
         terrain: Option<&Terrain>,
+        water: Option<&WaterGrid>,
+    ) -> [f64; 12] {
+        self.step_6dof_with_props(
+            elevator,
+            aileron,
+            rudder,
+            throttle,
+            flaps,
+            wing_sweep,
+            wind_earth,
+            dt,
+            terrain,
+            water,
+            &[],
+        )
+    }
+
+    /// Advance one 6-DOF step with a list of static prop primitives (placed
+    /// buildings / airport props, v0.5.0 §6). Prop contacts are resolved as a
+    /// soft impulse after the ground/water clamp (which is re-applied as the
+    /// net). An empty `props` slice reduces exactly to [`step_6dof`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_6dof_with_props(
+        &mut self,
+        elevator: f64,
+        aileron: f64,
+        rudder: f64,
+        throttle: f64,
+        flaps: f64,
+        wing_sweep: f64,
+        wind_earth: Option<&nalgebra::Vector3<f64>>,
+        dt: f64,
+        terrain: Option<&Terrain>,
+        water: Option<&WaterGrid>,
+        props: &[PropPrimitive],
     ) -> [f64; 12] {
         let controls = ControlInputs {
             elevator,
@@ -74,13 +111,15 @@ impl Simulator {
             flap: flaps,
             wing_sweep,
         };
-        self.last_specific_force_body = step(
+        self.last_specific_force_body = step_with_props(
             &mut self.state,
             &self.config,
             controls,
             wind_earth,
             dt,
             terrain,
+            water,
+            props,
         );
         self.state.to_observation_array()
     }

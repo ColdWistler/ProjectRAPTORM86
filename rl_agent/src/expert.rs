@@ -107,6 +107,7 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         let action = reg.get_mut("expert_a").unwrap().act(&[], &ctx);
         assert_eq!(action, vec![1.0; 4]);

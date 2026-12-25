@@ -55,6 +55,7 @@ fn heuristic_actions_stay_inside_the_contract_bounds() {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         let a = p.act(&obs, &ctx);
         assert_eq!(a.len(), 4);
@@ -75,6 +76,7 @@ fn heuristic_starts_bleeding_speed_before_the_pickup() {
         step: 0,
         captured: false,
         features: None,
+        airport: false,
     };
 
     // Compare at the same airspeed: the difference must come from the distance
@@ -121,6 +123,7 @@ fn heuristic_completes_at_least_one_of_the_first_three_exam_scenarios() {
                 step: 0,
                 captured: false,
                 features: None,
+                airport: false,
             };
             let a = p.act(&obs, &ctx);
             let out = env.step_physical(&a);

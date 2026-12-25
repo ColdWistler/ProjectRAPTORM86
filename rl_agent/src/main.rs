@@ -134,11 +134,17 @@ EVAL MODE:
   episodes and reports altitude/airspeed error and crash rate.
 
 EVAL-SUITE MODE:
-  rl_agent --mode eval-suite [--checkpoint DIR] [--scenarios FILE] [--out DIR]
+  rl_agent --mode eval-suite [--checkpoint DIR] [--scenarios FILE]
+      [--mission-suite default|airport] [--out DIR]
       runs the 30-scenario mission exam through any policy loaded from DIR
       and writes `eval.json` + `eval.csv` into the chosen output directory.
   The heuristic policy (`--model heuristic`) skips the checkpoint entirely
   and evaluates that way; learned policies need `--checkpoint`.
+
+  --mission-suite default|airport
+                        built-in scenario suite (default: default, the
+                        30-scenario skyhook exam; airport: the opt-in §7
+                        airport suite). Mutually exclusive with --scenarios.
 
   Hybrid selector (`--algo hybrid`, eval-suite only):
     --hysteresis N        steps a phase must hold before switching  (default 3)
@@ -221,6 +227,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "max-grad-norm",
     "minibatch",
     "mission",
+    "mission-suite",
     "mode",
     "model",
     "name",
@@ -510,10 +517,7 @@ fn exec<B: AutodiffBackend<FloatElem = f32>>(
                     card,
                 ))
             };
-            let scenarios = match args.get("scenarios") {
-                Some(path) => rl_agent::eval::load_scenarios(path)?,
-                None => rl_agent::eval::default_scenarios(),
-            };
+            let scenarios = select_eval_scenarios(args)?;
             let suite = rl_agent::eval::run_eval_suite(
                 &mut *policy,
                 &mut env,
@@ -886,6 +890,33 @@ fn build_mission_config(
     Ok(cfg)
 }
 
+/// Resolve the eval-suite scenario list from `--mission-suite` / `--scenarios`.
+///
+/// `--mission-suite` selects a built-in suite — `default` is the published
+/// 30-scenario skyhook exam, `airport` the opt-in §7 airport suite — while
+/// `--scenarios FILE` loads a user-authored file. The two selection mechanisms
+/// are mutually exclusive: combining them is a loud error rather than a
+/// silent precedence rule, matching this binary's fail-loudly flag policy.
+fn select_eval_scenarios(
+    args: &HashMap<String, String>,
+) -> Result<Vec<flight_core::MissionScenario>, Box<dyn std::error::Error>> {
+    let suite = args.get("mission-suite").map(String::as_str);
+    let file = args.get("scenarios").map(String::as_str);
+    match (suite, file) {
+        (Some(_), Some(path)) => Err(format!(
+            "--mission-suite and --scenarios are mutually exclusive (got --scenarios `{path}`)"
+        )
+        .into()),
+        (None, Some(path)) => Ok(rl_agent::eval::load_scenarios(path)?),
+        (Some("default"), None) => Ok(rl_agent::eval::default_scenarios()),
+        (Some("airport"), None) => Ok(rl_agent::eval::airport_scenarios()),
+        (Some(other), None) => {
+            Err(format!("--mission-suite must be `default` or `airport`, got `{other}`").into())
+        }
+        (None, None) => Ok(rl_agent::eval::default_scenarios()),
+    }
+}
+
 #[cfg(test)]
 mod cli_tests {
     use super::*;
@@ -933,5 +964,41 @@ mod cli_tests {
         assert!(USAGE.contains("--no-trace"));
         assert!(USAGE.contains("--trace-samples"));
         assert!(USAGE.contains("--trace-top-k"));
+    }
+
+    #[test]
+    fn mission_suite_selects_the_requested_scenario_set() {
+        // The flag is documented in USAGE.
+        assert!(USAGE.contains("--mission-suite"));
+
+        // No flag => the published 30-scenario skyhook exam.
+        let default = select_eval_scenarios(&args(&[])).unwrap();
+        assert_eq!(default.len(), rl_agent::eval::EXAM_SCENARIOS);
+        assert!(default
+            .iter()
+            .all(|s| s.kind == flight_core::MissionKind::Skyhook));
+
+        // Explicit `default` behaves identically.
+        let explicit = select_eval_scenarios(&args(&[("mission-suite", "default")])).unwrap();
+        assert_eq!(explicit.len(), rl_agent::eval::EXAM_SCENARIOS);
+
+        // `airport` opts into the typed airport suite.
+        let airport = select_eval_scenarios(&args(&[("mission-suite", "airport")])).unwrap();
+        assert!(!airport.is_empty());
+        assert!(airport
+            .iter()
+            .all(|s| s.kind == flight_core::MissionKind::Airport));
+
+        // Unknown suites fail loudly instead of being silently ignored.
+        let bad = select_eval_scenarios(&args(&[("mission-suite", "runway")])).unwrap_err();
+        assert!(bad.to_string().contains("runway"));
+
+        // A built-in suite and a user scenario file are mutually exclusive.
+        let conflict = select_eval_scenarios(&args(&[
+            ("mission-suite", "airport"),
+            ("scenarios", "custom.json"),
+        ]))
+        .unwrap_err();
+        assert!(conflict.to_string().contains("--scenarios"));
     }
 }

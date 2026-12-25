@@ -1,0 +1,21 @@
+{
+  "name": "windsock",
+  "source": "tools/props/windsock.sculta",
+  "units": "m",
+  "axis": "Z-up",
+  "primitives": [
+    {
+      "type": "box",
+      "center": [
+        0.7900000251829624,
+        0.0,
+        2.625
+      ],
+      "half_extents": [
+        0.9100000225007534,
+        0.44999998807907104,
+        2.625
+      ]
+    }
+  ]
+}

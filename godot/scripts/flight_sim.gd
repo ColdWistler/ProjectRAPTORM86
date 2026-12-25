@@ -36,6 +36,7 @@ const _AircraftViewScript := preload("res://scripts/aircraft_view.gd")
 const _HudScript := preload("res://scripts/hud.gd")
 const _WeatherMenuScript := preload("res://scripts/weather_menu.gd")
 const _TerrainGeneratorScript := preload("res://scripts/terrain/terrain_generator.gd")
+const _WorldPropsScript := preload("res://scripts/terrain/world_props.gd")
 const _TerrainSettingsMeta := "raptor_terrain_settings"
 const _TerrainSettingKeys := [
 	"noise_seed",
@@ -52,6 +53,30 @@ const _TerrainSettingKeys := [
 	"physics_grid_enabled",
 	"wind_speed",
 	"wind_direction",
+	# World-shape knobs (filling Task 4 persistence): the continentalness /
+	# islands / deep-ocean / mountain-range / coast controls, so the flight
+	# world keeps the exact shape the Terrain preview tuned.
+	"ocean_offset",
+	"continents_scale",
+	"deep_ocean_threshold",
+	"deep_ocean_depth",
+	"islands_enabled",
+	"islands_scale",
+	"islands_multiplier",
+	"islands_offset",
+	"range_scale",
+	"range_boost",
+	"coastal_easing",
+	# §4 vegetation (visual-only biome scatter).
+	"vegetation_enabled",
+	"vegetation_density",
+	# v0.5.0 world / hydrology / props (§8, Terrain tab)
+	"world_size",
+	"water_level",
+	"erosion_strength",
+	"river_density",
+	"prop_density",
+	"airport_site_count",
 ]
 
 ## Fly over the generated FBM-Perlin world (Sebastian Lague style) instead of
@@ -59,6 +84,13 @@ const _TerrainSettingKeys := [
 ## with [N]. The generator feeds the Rust ground grid so collision, ground
 ## effect and orographic wind follow the generated mountains.
 @export var procedural_terrain := true
+
+## Physical water: the integrator floors the aircraft on the water surface
+## (ocean/lakes/rivers) — the physical half of crash-on-contact (physical-water
+## plan). Feature-flagged per the spec so it can be disabled if it ever
+## destabilizes the integrator. The water grid rides the procedural world's
+## physics push; the imported-GLB path has no water.
+@export var water_collision_enabled := true
 
 ## Trim (altitude m, airspeed m/s) each mode re-trims to on load/reset. ENGINE
 ## MODE is the fast long-range jet: it starts at high-altitude fast cruise so
@@ -82,6 +114,7 @@ var _telemetry := PackedFloat64Array()
 var _hud_timer := 0.0
 var _aircraft_btn: Button = null
 var _terrain_generator = null
+var _world_props = null
 var _terrain_settings := {}
 
 ## Control path: true = fly through the avionics stack (attitude commands to
@@ -260,11 +293,15 @@ func _setup_procedural_terrain() -> void:
 	_terrain_generator = gen
 	_save_terrain_settings()
 	_physics.set_terrain_enabled(false)
+	_spawn_world_props(gen)
 	print("procedural terrain: chunk world following the aircraft")
 
 ## Remove the generated world and go back to the imported GLB landscape, then
 ## re-sample its ground grid into the Rust physics.
 func _teardown_procedural_terrain() -> void:
+	if _world_props:
+		_world_props.queue_free()
+		_world_props = null
 	if _terrain_generator:
 		_terrain_generator.queue_free()
 		_terrain_generator = null
@@ -272,6 +309,10 @@ func _teardown_procedural_terrain() -> void:
 	if glb:
 		glb.visible = true
 	_physics.set_terrain_enabled(false)
+	# GLB mode has no water: disable the floor so a stale procedural depth grid
+	# can't pin the aircraft at a phantom surface over the imported terrain
+	# (physical-water review Important #1).
+	_physics.set_water_enabled(false)
 	_sample_terrain_grid.call_deferred()
 
 ## The generator re-rolls the world seed and rebuilds chunks around the plane.
@@ -279,10 +320,11 @@ func _regenerate_procedural_terrain() -> void:
 	if _terrain_generator:
 		_terrain_generator.regenerate()
 		_save_terrain_settings()
+		_spawn_world_props(_terrain_generator)
 		print("procedural terrain: regenerated")
 
-## Sink for the generator's coarse height grid; also (re)enables the physics
-## terrain once a grid has actually arrived.
+## Sink for the generator's coarse height + water-depth grids; also
+## (re)enables the physics terrain + water floor once a grid has arrived.
 func _push_physics_terrain(
 	north0: float,
 	east0: float,
@@ -290,11 +332,40 @@ func _push_physics_terrain(
 	nx: int,
 	nz: int,
 	heights: PackedFloat64Array,
+	depths: PackedFloat64Array,
 ) -> void:
 	if _physics == null:
 		return
 	_physics.configure_terrain(north0, east0, spacing, nx, nz, heights)
 	_physics.set_terrain_enabled(true)
+	# Physical water: the depth grid rides the same push (physical-water Task 3).
+	_physics.configure_water(north0, east0, spacing, nx, nz, depths)
+	_physics.set_water_enabled(water_collision_enabled)
+
+
+## Spawn deterministic world props (origin airport + buildings) once per
+## terrain config. Collision is wired in §6; this places visuals + manifests.
+func _spawn_world_props(gen) -> void:
+	if _world_props:
+		_world_props.queue_free()
+		_world_props = null
+	if gen == null:
+		return
+	var props = _WorldPropsScript.new()
+	props.name = "WorldProps"
+	props.world_size = float(gen.world_size)
+	props.water_level = float(gen.water_level)
+	props.seed = int(gen.noise_seed)
+	# WorldProps applies prop_density to building_count (single scaling point).
+	props.prop_density = clampf(float(_terrain_settings.get("prop_density", 1.0)), 0.0, 3.0)
+	props.building_count = 18
+	props.airport_site_count = maxi(1, int(_terrain_settings.get("airport_site_count", 1)))
+	props.sample_height_fn = Callable(gen, "sample_height")
+	props.is_land_fn = Callable(gen, "is_land")
+	add_child(props)
+	props.rebuild()
+	_world_props = props
+	print("world props: placed %d" % props.get_placed().size())
 
 ## Sample the imported terrain mesh into a uniform height grid and hand it to
 ## the Rust physics so the mountains are the real ground (collision + ground
@@ -374,6 +445,9 @@ func _sample_terrain_grid() -> void:
 
 	_physics.configure_terrain(minx, minz, spacing, nx, nz, heights)
 	_physics.set_terrain_enabled(true)
+	# The imported-GLB path has no water grid: keep the water floor disabled
+	# (defensive — covers startup in GLB mode and any non-procedural entry).
+	_physics.set_water_enabled(false)
 	print("terrain grid configured: ", nx, "x", nz, " @ ", spacing, " m (", minx, "..", maxx, " , ", minz, "..", maxz, " , y ", miny, "..", maxy, " m)")
 
 ## Depth-first collect every `MeshInstance3D` under `n` into `out`.

@@ -1,0 +1,5 @@
+# building_warehouse.sculta - low-poly warehouse (Z-up)
+body = box(14, 8, 5) | move(0, 0, 2.5) | color(0.62, 0.60, 0.56)
+roof = box(14.6, 8.6, 0.6) | move(0, 0, 5.3) | color(0.40, 0.40, 0.42)
+door = box(3.0, 0.3, 3.0) | move(0, -4.0, 1.5) | color(0.30, 0.30, 0.32)
+warehouse = body | add(roof) | add(door) | flat()

@@ -18,9 +18,12 @@ use nalgebra::{UnitQuaternion, Vector3};
 use crate::aero::aero_flow;
 use crate::aero::ControlInputs;
 use crate::config::AircraftConfig;
+use crate::hitbox::resolve_contacts;
+use crate::props::{check_prop_contacts, PropPrimitive};
 use crate::shape::compute_shape_wind;
 use crate::state::AircraftState;
 use crate::terrain::Terrain;
+use crate::water::WaterGrid;
 
 // ---------------------------------------------------------------------------
 // Integrator tuning constants
@@ -194,6 +197,13 @@ fn derivatives(
 /// `terrain` (optional) enables terrain ground collision, ground-effect force
 /// augmentation and orographic (terrain-induced) vertical wind. With `None`
 /// the aircraft flies over a flat infinite plane at the reference datum.
+/// `water` (optional) is a depth grid: where it reports depth > 0 the water
+/// surface (`terrain_height + depth`) becomes the collision floor, so the
+/// aircraft can no longer sink below it over ocean/lakes/rivers (physical water
+/// — the "invisible seafloor" fix). Water affects only the clamp, not aero.
+///
+/// Terrain/water-only convenience wrapper: delegates to [`step_with_props`] with
+/// an empty prop list, so terrain-only callers are unchanged (v0.5.0 §6).
 pub fn step(
     state: &mut AircraftState,
     config: &AircraftConfig,
@@ -201,6 +211,29 @@ pub fn step(
     wind_earth: Option<&Vector3<f64>>,
     dt: f64,
     terrain: Option<&Terrain>,
+    water: Option<&WaterGrid>,
+) -> Vector3<f64> {
+    step_with_props(state, config, controls, wind_earth, dt, terrain, water, &[])
+}
+
+/// Advance the aircraft state by `dt` seconds using RK4, additionally testing
+/// the aircraft against a list of static [`PropPrimitive`]s (placed buildings /
+/// airport props, v0.5.0 §6). Prop contacts are resolved as a **soft impulse**
+/// after the ground/water clamp (positional de-penetration + inward-velocity
+/// cancellation + a clamped angular impulse from the contact moment); the
+/// ground/water clamp is re-applied afterwards so it remains the net. An empty
+/// `props` slice is a no-op for the prop path, so this reduces exactly to
+/// [`step`]. No crash-and-respawn or damage model in 0.5.0.
+#[allow(clippy::too_many_arguments)]
+pub fn step_with_props(
+    state: &mut AircraftState,
+    config: &AircraftConfig,
+    controls: ControlInputs,
+    wind_earth: Option<&Vector3<f64>>,
+    dt: f64,
+    terrain: Option<&Terrain>,
+    water: Option<&WaterGrid>,
+    props: &[PropPrimitive],
 ) -> Vector3<f64> {
     let s0 = DynState::from(&*state);
     let half = dt * 0.5;
@@ -240,16 +273,49 @@ pub fn step(
     *state = next.into_state();
     state.normalize_quaternion();
 
-    // --- Ground-plane collision ------------------------------------------
-    // NED frame: altitude = -pos_z. Without a terrain the ground is a flat
-    // plane at the reference datum (pos_z = 0). With terrain supplied the
-    // ground follows the elevation surface `h(pos_x, pos_y)`, i.e. the aircraft
-    // rests on pos_z = -h. In both cases clamp the position to the surface and
-    // kill the descent so the aircraft "lands" rather than passing through.
-    let ground_z_ned = match terrain {
-        Some(t) => -t.height(state.pos_x, state.pos_y),
+    // --- Ground-plane collision (the net) --------------------------------
+    clamp_to_ground(state, terrain, water);
+
+    // --- Prop collision (v0.5.0 §6, soft impulse) ------------------------
+    // Resolved after the ground clamp; the clamp is re-applied so the
+    // ground/water surface remains the net. A no-op when `props` is empty.
+    if !props.is_empty() {
+        resolve_prop_contacts(state, config, controls, props, dt);
+        clamp_to_ground(state, terrain, water);
+    }
+
+    // Specific force at the start of the step: the value the frame captured
+    // right after this step will report (one 1/30 s step behind the state).
+    k1.1
+}
+
+/// Clamp the aircraft to the ground/water surface (the collision "net").
+///
+/// NED frame: altitude = -pos_z. Without a terrain the ground is a flat plane
+/// at the reference datum (pos_z = 0). With terrain supplied the ground follows
+/// the elevation surface `h(pos_x, pos_y)`, i.e. the aircraft rests on
+/// pos_z = -h. Physical water lifts the floor: where the water grid reports
+/// depth > 0 the water surface (`terrain + depth`) is the floor, so the
+/// aircraft can no longer sink below it. On contact the position is clamped to
+/// the surface, the downward velocity is projected out, and the body angular
+/// rates are killed so the aircraft settles instead of tumbling/skipping.
+fn clamp_to_ground(
+    state: &mut AircraftState,
+    terrain: Option<&Terrain>,
+    water: Option<&WaterGrid>,
+) {
+    let terrain_h = match terrain {
+        Some(t) => t.height(state.pos_x, state.pos_y),
         None => 0.0,
     };
+    let mut ground_h = terrain_h;
+    if let Some(w) = water {
+        let d = w.depth(state.pos_x, state.pos_y);
+        if d > 0.0 {
+            ground_h += d;
+        }
+    }
+    let ground_z_ned = -ground_h;
     if state.pos_z > ground_z_ned {
         state.pos_z = ground_z_ned;
         // Project out the downward component of the earth-frame velocity by
@@ -274,10 +340,84 @@ pub fn step(
         state.q = 0.0;
         state.r = 0.0;
     }
+}
 
-    // Specific force at the start of the step: the value the frame captured
-    // right after this step will report (one 1/30 s step behind the state).
-    k1.1
+/// Upper bound on the angular-rate change from a single prop-contact impulse
+/// (rad/s). Keeps the soft-impulse moment term from blowing the attitude up if
+/// a panel is deeply embedded; the ground clamp remains the net.
+const PROP_MAX_RATE_DELTA: f64 = 4.0;
+
+/// Resolve aircraft-vs-prop contacts as a soft impulse (v0.5.0 §6).
+///
+/// 1. **De-penetrate:** push the position out along the deepest contact normal.
+/// 2. **Soft stop:** project out the velocity component directed into each
+///    penetrating surface (no bounce, no damage).
+/// 3. **Moment:** apply the contact-offset torque (from [`resolve_contacts`],
+///    `position_ned` vs CG) as a body-frame angular-rate impulse, clamped to
+///    [`PROP_MAX_RATE_DELTA`] per axis.
+///
+/// The caller re-applies [`clamp_to_ground`] afterwards so the ground/water
+/// surface remains the net. No-op when there are no contacts.
+fn resolve_prop_contacts(
+    state: &mut AircraftState,
+    config: &AircraftConfig,
+    controls: ControlInputs,
+    props: &[PropPrimitive],
+    dt: f64,
+) {
+    let panels = config.effective_collision_panels(config.sweep_rad(controls.wing_sweep));
+    let contacts = check_prop_contacts(state, &panels, props);
+    if contacts.is_empty() {
+        return;
+    }
+
+    // Contact-offset moment about the (pre-correction) CG, computed before any
+    // state mutation so the arm is consistent with the detected contacts.
+    // (resolve_contacts only reads the CG; the mutable reborrow ends here.)
+    let (_, moment) = resolve_contacts(state, &contacts, dt);
+
+    // 1. De-penetrate along the deepest contact normal.
+    let mut deepest = 0usize;
+    for i in 1..contacts.len() {
+        if contacts[i].penetration > contacts[deepest].penetration {
+            deepest = i;
+        }
+    }
+    let dc = &contacts[deepest];
+    if dc.penetration > 0.0 {
+        state.pos_x += dc.normal_ned.x * dc.penetration;
+        state.pos_y += dc.normal_ned.y * dc.penetration;
+        state.pos_z += dc.normal_ned.z * dc.penetration;
+    }
+
+    // 2. Soft stop: cancel velocity directed into each penetrating surface.
+    let rot_earth_to_body = UnitQuaternion::new_normalize(nalgebra::Quaternion::new(
+        state.q0, state.q1, state.q2, state.q3,
+    ));
+    let rot_body_to_earth = rot_earth_to_body.inverse();
+    let mut vel_ned = rot_body_to_earth.transform_vector(&Vector3::new(state.u, state.v, state.w));
+    for c in contacts.iter() {
+        if c.penetration > 0.0 {
+            let vn = vel_ned.dot(&c.normal_ned);
+            if vn < 0.0 {
+                vel_ned -= c.normal_ned * vn;
+            }
+        }
+    }
+    let vel_body = rot_earth_to_body.transform_vector(&vel_ned);
+    state.u = vel_body.x;
+    state.v = vel_body.y;
+    state.w = vel_body.z;
+
+    // 3. Contact-offset moment -> clamped body-frame angular-rate impulse.
+    let moment_body = rot_earth_to_body.transform_vector(&moment);
+    let ixx = config.ixx.max(1e-6);
+    let iyy = config.iyy.max(1e-6);
+    let izz = config.izz.max(1e-6);
+    let clamp = PROP_MAX_RATE_DELTA;
+    state.p = (state.p + moment_body.x / ixx * dt).clamp(-clamp, clamp);
+    state.q = (state.q + moment_body.y / iyy * dt).clamp(-clamp, clamp);
+    state.r = (state.r + moment_body.z / izz * dt).clamp(-clamp, clamp);
 }
 
 /// `a + b * scale` element-wise, used for RK4 stage construction.
@@ -342,7 +482,7 @@ mod tests {
             wing_sweep: 0.0,
         };
 
-        let specific_force = step(&mut state, &config, controls, None, 0.01, None);
+        let specific_force = step(&mut state, &config, controls, None, 0.01, None, None);
         // Body +Z points down, so a positive normal load is upward specific
         // force, i.e. the negative body-Z component.
         let load = -specific_force.z / G;

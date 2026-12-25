@@ -17,6 +17,7 @@ fn scenario() -> MissionScenario {
         initial_east: None,
         initial_altitude: None,
         initial_airspeed: None,
+        kind: flight_core::MissionKind::Skyhook,
     }
 }
 
@@ -59,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 flight_core::MissionPhase::Return | flight_core::MissionPhase::Done
             ),
             features: Some(features),
+            airport: false,
         };
         let obsf: Vec<f32> = obs.iter().map(|&v| v as f32).collect();
         let a = learned.deterministic_action(&obsf, &ctx);

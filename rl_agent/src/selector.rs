@@ -15,7 +15,8 @@ use std::collections::{HashMap, HashSet};
 
 fn phase_feature_array(p: MissionPhase) -> [f32; MISSION_FEATURE_DIM] {
     let mut f = [0.0f32; MISSION_FEATURE_DIM];
-    f[7] = crate::learned_gate::idx_from_phase(p) as f32;
+    // Same unified encoding the environment writes into feature channel 7.
+    f[7] = flight_core::mission_phase_index(p) as f32;
     f
 }
 
@@ -26,6 +27,8 @@ fn phase_key(p: MissionPhase) -> String {
         MissionPhase::Capture => "capture".into(),
         MissionPhase::Return => "return".into(),
         MissionPhase::Done => "done".into(),
+        MissionPhase::Approach => "approach".into(),
+        MissionPhase::Landing => "landing".into(),
     }
 }
 
@@ -299,6 +302,7 @@ impl Policy for PhaseSelector {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         });
     }
 
@@ -356,6 +360,7 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         }
     }
 
@@ -392,6 +397,7 @@ mod tests {
             step: 1,
             captured: false,
             features: None,
+            airport: false,
         };
         let l2 = sel.select_policy(&ctx);
         assert_eq!(l2, "heuristic");
@@ -401,6 +407,7 @@ mod tests {
             step: 2,
             captured: false,
             features: None,
+            airport: false,
         };
         let l3 = sel.select_policy(&ctx3);
         assert_eq!(l3, "sac_capture");
@@ -514,6 +521,7 @@ mod tests {
             step: 0,
             captured: false,
             features: Some(features),
+            airport: false,
         };
 
         let mut cfg_off = SelectorConfig::new();

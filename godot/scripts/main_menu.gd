@@ -95,6 +95,7 @@ const MODEL_ALIGN := {
 const _EngineFactoryScript := preload("res://scripts/engine_factory.gd")
 const _MSweepFactoryScript := preload("res://scripts/m_sweep_factory.gd")
 const _TerrainGeneratorScript := preload("res://scripts/terrain/terrain_generator.gd")
+const _MeshGeneratorScript := preload("res://scripts/terrain/mesh_generator.gd")
 const _RlTrainerScript := preload("res://scripts/rl_trainer.gd")
 
 const TABS := ["Home", "Aircraft", "Terrain", "RL", "About"]
@@ -115,6 +116,15 @@ const TERRAIN_SETTING_KEYS := [
 	"physics_grid_enabled",
 	"wind_speed",
 	"wind_direction",
+	# v0.5.0 world / hydrology / props (§8)
+	"world_size",
+	"water_level",
+	"erosion_strength",
+	"river_density",
+	"vegetation_enabled",
+	"vegetation_density",
+	"prop_density",
+	"airport_site_count",
 ]
 const TERRAIN_DEFAULTS := {
 	"procedural_terrain": true,
@@ -132,15 +142,23 @@ const TERRAIN_DEFAULTS := {
 	"physics_grid_enabled": true,
 	"wind_speed": 0.0,
 	"wind_direction": 0.0,
+	"world_size": 40000.0,
+	"water_level": 0.0,
+	"erosion_strength": 1.0,
+	"river_density": 1.0,
+	"vegetation_enabled": true,
+	"vegetation_density": 1.0,
+	"prop_density": 1.0,
+	"airport_site_count": 1,
 }
 const TERRAIN_RESOLUTIONS := [17, 25, 33, 49]
 
-## Live-preview recipe: the terrain tab renders a compact chunk ring (not the
-## full in-flight world) so the sliders update in real time. It mirrors the
-## noise + height + colour regions exactly; only the chop is coarser.
-const PREVIEW_CHUNK_SIZE := 400.0
-const PREVIEW_RESOLUTION := 17
-const PREVIEW_VIEW_CHUNKS := 3
+## Live-preview recipe: the terrain tab renders ONE coarse mesh spanning the
+## entire `world_size`, built from the same global pipeline/colour functions as
+## the flight world. A top-down orthographic camera frames the whole landmass
+## (no horizon or blank sky) and the water plane sits at `water_level`.
+const PREVIEW_OVERVIEW_RES := 129
+const PREVIEW_CAMERA_ALTITUDE := 12000.0
 const PREVIEW_GEN_KEYS := [
 	"noise_seed",
 	"noise_scale",
@@ -149,6 +167,12 @@ const PREVIEW_GEN_KEYS := [
 	"lacunarity",
 	"height_multiplier",
 	"height_exponent",
+	"world_size",
+	"water_level",
+	"erosion_strength",
+	"river_density",
+	"vegetation_enabled",
+	"vegetation_density",
 ]
 
 const AVIONICS := {
@@ -181,9 +205,10 @@ var _home_wind_value: Label = null
 var _terrain_viewport: SubViewport = null
 var _terrain_viewport_cam: Camera3D = null
 var _terrain_preview_gen = null
+var _terrain_preview_overview: MeshInstance3D = null
+var _terrain_preview_build_count := -1
 var _terrain_preview_arrow: Node3D = null
 var _terrain_wind_label: Label = null
-var _terrain_preview_yaw := -0.9
 
 # ── 3D viewport state ────────────────────────────────────────────────
 var _ac_containers: Dictionary = {}   # name → SubViewportContainer
@@ -206,7 +231,8 @@ func _ready() -> void:
 		_home_primary_btn.grab_focus()
 
 ## Drive the animated 3D previews: spin the aircraft turntables on the Aircraft
-## page and gently orbit + refresh the terrain preview on the Terrain page.
+## page and refresh the Terrain-tab full-world overview after its debounced
+## pipeline rebuild.
 func _process(delta: float) -> void:
 	if _current_page == "Home":
 		var home_root: Node3D = _ac_spin_root.get("home")
@@ -221,7 +247,7 @@ func _process(delta: float) -> void:
 				root.rotation.y += speed
 		return
 	if _current_page == "Terrain":
-		_update_terrain_preview_camera(delta)
+		_refresh_terrain_preview_overview()
 
 ## Home-screen shortcuts. They only act on the Home tab so they cannot fire
 ## while a text field or another page has focus.
@@ -1254,7 +1280,7 @@ func _build_terrain_page() -> Control:
 	vbox.add_child(heading)
 
 	var sub := Label.new()
-	sub.text = "Configure the procedural landmass used by the flight simulator, or keep the imported landscape. Launching applies these settings to the flight scene."
+	sub.text = "Configure the procedural world used by the flight simulator, or keep the imported landscape. Launching applies these settings to the flight scene."
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.add_theme_font_size_override("font_size", 15)
 	sub.add_theme_color_override("font_color", TEXT_MID)
@@ -1292,6 +1318,13 @@ func _build_terrain_page() -> Control:
 	_add_slider_setting(shape_inner, "Mountain height", 100.0, 1800.0, 25.0, float(_terrain_settings["height_multiplier"]), "%.0f m", "height_multiplier")
 	_add_slider_setting(shape_inner, "Ruggedness", 0.6, 1.6, 0.05, float(_terrain_settings["height_exponent"]), "%.2f", "height_exponent")
 
+	var world_card := _make_settings_card()
+	vbox.add_child(world_card[0])
+	var world_inner: VBoxContainer = world_card[1]
+	world_inner.add_child(_make_settings_heading("World & water"))
+	_add_slider_setting(world_inner, "World size", 16.0, 64.0, 1.0, float(_terrain_settings["world_size"]) / 1000.0, "%.0f km", "world_size", true, 1000.0)
+	_add_slider_setting(world_inner, "Water level", -50.0, 4.0, 1.0, float(_terrain_settings["water_level"]), "%.0f m", "water_level")
+
 	var detail_card := _make_settings_card()
 	vbox.add_child(detail_card[0])
 	var detail_inner: VBoxContainer = detail_card[1]
@@ -1303,6 +1336,23 @@ func _build_terrain_page() -> Control:
 	detail_inner.add_child(_make_resolution_row())
 	detail_inner.add_child(_make_check_setting("Terrain collision", "collision_enabled"))
 	detail_inner.add_child(_make_check_setting("Physics height grid", "physics_grid_enabled"))
+
+	var hydro_card := _make_settings_card()
+	vbox.add_child(hydro_card[0])
+	var hydro_inner: VBoxContainer = hydro_card[1]
+	hydro_inner.add_child(_make_settings_heading("Erosion & rivers"))
+	_add_slider_setting(hydro_inner, "Erosion strength", 0.0, 2.0, 0.05, float(_terrain_settings["erosion_strength"]), "%.2f", "erosion_strength")
+	_add_slider_setting(hydro_inner, "River density", 0.0, 3.0, 0.05, float(_terrain_settings["river_density"]), "%.2f", "river_density")
+
+	var props_card := _make_settings_card()
+	vbox.add_child(props_card[0])
+	var props_inner: VBoxContainer = props_card[1]
+	props_inner.add_child(_make_settings_heading("Vegetation & props"))
+	props_inner.add_child(_make_check_setting("Vegetation enabled", "vegetation_enabled"))
+	_add_slider_setting(props_inner, "Vegetation density", 0.0, 3.0, 0.05, float(_terrain_settings["vegetation_density"]), "%.2f", "vegetation_density")
+	_add_slider_setting(props_inner, "Prop/building density", 0.0, 3.0, 0.05, float(_terrain_settings["prop_density"]), "%.2f", "prop_density")
+	_add_slider_setting(props_inner, "Airport sites", 1.0, 4.0, 1.0, float(_terrain_settings["airport_site_count"]), "%.0f", "airport_site_count")
+	props_inner.add_child(_make_settings_label_note("Extra airport sites are visual marker clusters on flat dry land; the origin airport remains the real/flattened mission runway."))
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 12)
@@ -1452,28 +1502,22 @@ func _build_preview_viewport() -> Control:
 	fill.light_color = Color(0.55, 0.65, 0.85)
 	vp.add_child(fill)
 
-	# Terrain generator — coarse, collisionless. The apron flatten stays on
-	# (matching the flight world) so the preview shows the airport valley the
-	# aircraft actually spawns into, not raw landmass over the runway.
+	# Terrain generator in overview_mode: builds the debounced global pipeline
+	# and water plane, but skips near-origin chunk streaming — the preview draws
+	# the whole world as one coarse mesh instead of a small chunk ring.
 	var gen = _TerrainGeneratorScript.new()
 	gen.name = "PreviewTerrain"
 	vp.add_child(gen)
 	gen.collision_enabled = false
 	gen.physics_grid_enabled = false
-	gen.chunk_size = PREVIEW_CHUNK_SIZE
-	gen.resolution = PREVIEW_RESOLUTION
-	gen.view_chunks = PREVIEW_VIEW_CHUNKS
-	# A fixed origin probe lets the chunk ring build around the world origin
-	# (the generator's own _process will populate it once the tab is active).
-	var anchor := Node3D.new()
-	anchor.name = "PreviewAnchor"
-	vp.add_child(anchor)
-	gen.set_target_node(anchor)
+	gen.overview_mode = true
 	_terrain_preview_gen = gen
 
-	# Camera — slow orbit around the origin, tilted down onto the relief.
+	# Camera — top-down orthographic map of the entire finite world.
 	var cam := Camera3D.new()
-	cam.fov = 60.0
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.near = 1.0
+	cam.far = PREVIEW_CAMERA_ALTITUDE * 3.0
 	cam.current = true
 	vp.add_child(cam)
 	_terrain_viewport_cam = cam
@@ -1495,7 +1539,9 @@ func _build_preview_viewport() -> Control:
 	_terrain_wind_label = wind_lbl
 
 	_apply_terrain_preview_settings()
-	_update_terrain_wind_arrow()
+	# Build the initial overview synchronously so the tab opens on a full map.
+	gen._build_pipeline()
+	_refresh_terrain_preview_overview()
 
 	return frame
 
@@ -1508,14 +1554,14 @@ func _make_settings_label_note(text: String) -> Label:
 	return lbl
 
 ## Build an unlit amber arrow pointing along +X (world north), sized relative
-## to the preview footprint. Its parent node is rotated about Y to steer it
-## toward the configured wind bearing.
+## to the full world. Its parent node is rotated about Y to steer it toward the
+## configured wind bearing.
 func _make_wind_arrow() -> Node3D:
 	var root := Node3D.new()
 	root.name = "WindArrow"
-	var footprint := PREVIEW_CHUNK_SIZE * float(PREVIEW_VIEW_CHUNKS * 2 + 1)
-	var shaft_len := footprint * 0.42
-	var shaft_r := footprint * 0.015
+	# Unit geometry; _update_terrain_wind_arrow scales it with world_size.
+	var shaft_len := 1.0
+	var shaft_r := 0.036
 	var head_len := shaft_len * 0.28
 	var head_r := shaft_r * 2.8
 
@@ -1555,53 +1601,75 @@ func _make_wind_arrow() -> Node3D:
 	return root
 
 ## Push the current setting values into the live preview: regen the noise/height
-## keys, steer the wind arrow and refresh the overlay readout.
+## keys (debounced by the generator), frame the whole world, steer the wind
+## arrow and refresh the overlay readout.
 func _apply_terrain_preview_settings() -> void:
 	if _terrain_preview_gen == null:
 		return
 	for key: String in PREVIEW_GEN_KEYS:
 		_terrain_preview_gen.set(key, _terrain_settings[key])
+	_sync_terrain_preview_camera()
 	_update_terrain_wind_arrow()
+
+## Rebuild the single full-world overview mesh once the generator's global
+## pipeline has been (re)built. Uses the same height/colour/splat-material
+## functions as the flight world, just decimated to PREVIEW_OVERVIEW_RES.
+func _refresh_terrain_preview_overview() -> void:
+	var gen = _terrain_preview_gen
+	if gen == null or not gen._pipeline_built:
+		return
+	if int(gen._pipeline_build_count) == _terrain_preview_build_count:
+		return
+	_terrain_preview_build_count = int(gen._pipeline_build_count)
+	var res := PREVIEW_OVERVIEW_RES
+	var half := float(gen.world_size) * 0.5
+	var vertex_spacing := 2.0 * half / float(res - 1)
+	var positions := PackedVector3Array()
+	var colors := PackedColorArray()
+	positions.resize(res * res)
+	colors.resize(res * res)
+	for iz in res:
+		var z := -half + 2.0 * half * float(iz) / float(res - 1)
+		for ix in res:
+			var x := -half + 2.0 * half * float(ix) / float(res - 1)
+			var idx := iz * res + ix
+			positions[idx] = Vector3(x, gen.sample_height(x, z), z)
+			colors[idx] = gen.sample_colour(x, z)
+	var mesh_inst := MeshInstance3D.new()
+	mesh_inst.name = "PreviewOverview"
+	mesh_inst.material_override = gen._material
+	mesh_inst.mesh = _MeshGeneratorScript.build_mesh(positions, colors, res, 0, vertex_spacing, 10.0)
+	if _terrain_viewport != null:
+		if _terrain_preview_overview != null and is_instance_valid(_terrain_preview_overview):
+			_terrain_preview_overview.queue_free()
+		_terrain_viewport.add_child(mesh_inst)
+	_terrain_preview_overview = mesh_inst
+	_sync_terrain_preview_camera()
+	_update_terrain_wind_arrow()
+
+## Frame the entire finite world from above — no horizon, no blank upper half.
+func _sync_terrain_preview_camera() -> void:
+	if _terrain_viewport_cam == null:
+		return
+	_terrain_viewport_cam.size = float(_terrain_settings["world_size"]) * 1.04
+	# -90° about X: camera forward (-Z) points straight down, screen up is -Z
+	# (north). Set rotation directly so this works before the tree is entered.
+	_terrain_viewport_cam.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	_terrain_viewport_cam.position = Vector3(0.0, PREVIEW_CAMERA_ALTITUDE, 0.0)
 
 func _update_terrain_wind_arrow() -> void:
 	if _terrain_preview_arrow != null:
 		var dir := float(_terrain_settings["wind_direction"])
 		_terrain_preview_arrow.rotation.y = -deg_to_rad(dir)
-		if _terrain_preview_gen != null:
-			var peak := _sample_preview_peak()
-			_terrain_preview_arrow.position.y = peak + PREVIEW_CHUNK_SIZE * 0.08
+		var world_size := float(_terrain_settings["world_size"])
+		_terrain_preview_arrow.scale = Vector3.ONE * (world_size * 0.14)
+		# Hover in the top-left map corner so the origin airfield stays clear.
+		_terrain_preview_arrow.position = Vector3(
+			-world_size * 0.36, float(_terrain_settings["water_level"]) + 900.0, -world_size * 0.36)
 	if _terrain_wind_label != null:
 		var dir := float(_terrain_settings["wind_direction"])
 		var speed := float(_terrain_settings["wind_speed"])
 		_terrain_wind_label.text = "WIND  %5.1f m/s  %3d°" % [speed, roundi(dir)]
-
-## Highest terrain in the preview footprint — the arrow hovers just above it so
-## it stays visible no matter how the relief is sculpted.
-func _sample_preview_peak() -> float:
-	var half := PREVIEW_CHUNK_SIZE * float(PREVIEW_VIEW_CHUNKS) * 0.5
-	var peak := 0.0
-	var steps := 10
-	for iz in steps + 1:
-		for ix in steps + 1:
-			var x := -half + 2.0 * half * ix / steps
-			var z := -half + 2.0 * half * iz / steps
-			peak = maxf(peak, _terrain_preview_gen.sample_height(x, z))
-	return peak
-
-## Slow turntable orbit for the preview camera while the Terrain tab is open.
-func _update_terrain_preview_camera(delta: float) -> void:
-	if _terrain_viewport_cam == null:
-		return
-	_terrain_preview_yaw += delta * 0.18
-	var footprint := PREVIEW_CHUNK_SIZE * float(PREVIEW_VIEW_CHUNKS * 2 + 1)
-	var dist := footprint * 1.15
-	var pitch := 0.52
-	var cp := cos(pitch)
-	var sp := sin(pitch)
-	var pos := Vector3(dist * cp * cos(_terrain_preview_yaw), dist * sp, dist * cp * sin(_terrain_preview_yaw))
-	var peak := _sample_preview_peak()
-	_terrain_viewport_cam.global_position = pos + Vector3(0.0, peak * 0.35, 0.0)
-	_terrain_viewport_cam.look_at(Vector3(0.0, peak * 0.35, 0.0), Vector3.UP)
 
 func _make_settings_card() -> Array:
 	var panel := PanelContainer.new()
@@ -1644,7 +1712,7 @@ func _make_settings_label(text: String) -> Label:
 	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	return label
 
-func _add_slider_setting(parent: VBoxContainer, label_text: String, minimum: float, maximum: float, step: float, value: float, format: String, key: String, is_procedural: bool = true) -> HSlider:
+func _add_slider_setting(parent: VBoxContainer, label_text: String, minimum: float, maximum: float, step: float, value: float, format: String, key: String, is_procedural: bool = true, store_scale: float = 1.0) -> HSlider:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
@@ -1663,10 +1731,10 @@ func _add_slider_setting(parent: VBoxContainer, label_text: String, minimum: flo
 	readout.add_theme_color_override("font_color", TEXT_SPEC)
 	readout.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(readout)
-	readout.text = format % _terrain_settings[key]
+	readout.text = format % value
 	slider.value_changed.connect(func(new_value: float) -> void:
-		_set_terrain_setting(key, new_value)
-		readout.text = format % _terrain_settings[key]
+		_set_terrain_setting(key, new_value * store_scale)
+		readout.text = format % new_value
 	)
 	if is_procedural:
 		_terrain_procedural_controls.append(slider)
@@ -1726,6 +1794,8 @@ func _refresh_terrain_page() -> void:
 	_terrain_viewport = null
 	_terrain_viewport_cam = null
 	_terrain_preview_gen = null
+	_terrain_preview_overview = null
+	_terrain_preview_build_count = -1
 	_terrain_preview_arrow = null
 	_terrain_wind_label = null
 	parent.remove_child(page)
@@ -1802,6 +1872,19 @@ func _sanitize_terrain_setting(key: String, value: Variant) -> Variant:
 			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 0.0, 30.0)
 		"wind_direction":
 			return fmod(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 360.0)
+		"world_size":
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 16000.0, 64000.0)
+		"water_level":
+			# Must stay below apron_elevation (default 5.0) so the airfield never drowns.
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), -50.0, 4.0)
+		"erosion_strength":
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 0.0, 2.0)
+		"river_density", "vegetation_density", "prop_density":
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 0.0, 3.0)
+		"vegetation_enabled":
+			return _terrain_bool(value, bool(TERRAIN_DEFAULTS[key]))
+		"airport_site_count":
+			return clampi(_terrain_int(value, int(TERRAIN_DEFAULTS[key])), 1, 4)
 	return value
 
 func _terrain_bool(value: Variant, fallback: bool) -> bool:
@@ -1856,7 +1939,13 @@ func _update_terrain_summary() -> void:
 	var octaves: int = int(_terrain_settings["octaves"])
 	var resolution: int = int(_terrain_settings["resolution"])
 	var chunks: int = int(_terrain_settings["view_chunks"])
-	_terrain_summary.text = "Ready to generate: seed %d, %d m mountains, scale %d, %d octaves, %d-vertex chunks across %d chunks." % [seed, height, noise_scale, octaves, resolution, chunks]
+	var world_km := int(round(float(_terrain_settings["world_size"]) / 1000.0))
+	var water := int(round(float(_terrain_settings["water_level"])))
+	var erosion := float(_terrain_settings["erosion_strength"])
+	var rivers := float(_terrain_settings["river_density"])
+	var props := float(_terrain_settings["prop_density"])
+	var airports := int(_terrain_settings["airport_site_count"])
+	_terrain_summary.text = "Ready to generate: seed %d, %d km world, water %d m, %d m mountains, scale %d, %d octaves, %d-vertex chunks x%d, erosion %.2f, rivers %.2f, props %.2f, airports %d." % [seed, world_km, water, height, noise_scale, octaves, resolution, chunks, erosion, rivers, props, airports]
 
 # ── RL PAGE ──────────────────────────────────────────────────────────
 ## The RL trainer is a self-contained control panel (`rl_trainer.gd`) that

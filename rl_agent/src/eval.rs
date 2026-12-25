@@ -1,6 +1,6 @@
 //! Evaluation framework for mission scenarios (Task 10 interface).
 
-use flight_core::{MissionEnvironment, MissionScenario};
+use flight_core::{MissionEnvironment, MissionKind, MissionPhase, MissionScenario};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -30,11 +30,60 @@ pub fn default_scenarios() -> Vec<MissionScenario> {
             pickup_north: dist * bearing.cos(),
             pickup_east: dist * bearing.sin(),
             pickup_altitude: alt,
-            initial_phase: flight_core::MissionPhase::Outbound,
+            initial_phase: MissionPhase::Outbound,
             initial_north: None,
             initial_east: None,
             initial_altitude: None,
             initial_airspeed: None,
+            kind: MissionKind::Skyhook,
+        });
+    }
+    s
+}
+
+/// Opt-in airport scenario suite (v0.5.0 §7), selected with
+/// `--mission-suite airport`.
+///
+/// Every gate sits on the extended runway centreline through the origin apron:
+/// the physical runway runs north–south at the world origin (the physics-grid
+/// apron carve is |north| < 650 m, |east| < 90 m — see `flight_sim.gd`), so
+/// each gate has `pickup_east == 0.0` and a south-of-field `pickup_north`,
+/// at one of three distances × three approach altitudes (mirroring the exam's
+/// spread logic). Episodes start over the apron (`initial_*: None` ⇒ home =
+/// origin), fly the gate outbound, then glide back for a runway touchdown.
+///
+/// These scenarios are **never** part of [`default_scenarios()`]: the
+/// published 30-scenario skyhook exam and the `imitate.rs` BC dataset stay
+/// untouched.
+pub fn airport_scenarios() -> Vec<MissionScenario> {
+    const AIRPORT_SCENARIOS: usize = 9;
+    let mut s = Vec::with_capacity(AIRPORT_SCENARIOS);
+    for i in 0..AIRPORT_SCENARIOS {
+        let dist = if i % 3 == 0 {
+            1000.0
+        } else if i % 3 == 1 {
+            1500.0
+        } else {
+            2000.0
+        };
+        let alt = if i / 3 == 0 {
+            800.0
+        } else if i / 3 == 1 {
+            1000.0
+        } else {
+            1200.0
+        };
+        s.push(MissionScenario {
+            id: format!("airport_{:03}", i),
+            pickup_north: -dist,
+            pickup_east: 0.0,
+            pickup_altitude: alt,
+            initial_phase: MissionPhase::Outbound,
+            initial_north: None,
+            initial_east: None,
+            initial_altitude: None,
+            initial_airspeed: None,
+            kind: MissionKind::Airport,
         });
     }
     s
@@ -191,6 +240,7 @@ pub fn run_eval_suite(
                 // The learned gate needs the 13 mission features; policies
                 // that do not use them ignore the field.
                 features: Some(features),
+                airport: s.kind == flight_core::MissionKind::Airport,
             };
             let action = policy.act(&obs_vec.iter().map(|v| *v as f32).collect::<Vec<_>>(), &ctx);
             let av_action = flight_core::AvionicsAction {
@@ -229,6 +279,16 @@ pub fn run_eval_suite(
                     inbound_track_sum += cross;
                     inbound_track_n += 1;
                 }
+                // Airport Approach/Landing: track cross-track as inbound
+                // (the aircraft is heading toward the runway/home).
+                flight_core::MissionPhase::Approach if sane => {
+                    inbound_track_sum += cross;
+                    inbound_track_n += 1;
+                }
+                flight_core::MissionPhase::Landing if sane => {
+                    inbound_track_sum += cross;
+                    inbound_track_n += 1;
+                }
                 flight_core::MissionPhase::Capture => {
                     let speed = st.airspeed();
                     if speed.is_finite() {
@@ -248,13 +308,38 @@ pub fn run_eval_suite(
             }
         }
         let out = last_out.as_ref().expect("episode had no steps");
-        let success =
-            terminated && out.termination == flight_core::MissionTermination::CapturedAndReturned;
+        // Scenario-aware success semantics: airport uses Landed, skyhook uses
+        // CapturedAndReturned. The kind is determined by the scenario's typed
+        // `kind` field, so this is a pure match with no runtime guessing.
+        let success = match s.kind {
+            flight_core::MissionKind::Airport => {
+                terminated && out.termination == flight_core::MissionTermination::Landed
+            }
+            flight_core::MissionKind::Skyhook => {
+                terminated
+                    && out.termination == flight_core::MissionTermination::CapturedAndReturned
+            }
+        };
+        // For airport scenarios, `captured` and `returned` map to the landing
+        // event (the airport equivalent of the skyhook capture/return pair).
+        // For skyhook, they remain event flags from the mission signals.
+        let captured = match s.kind {
+            flight_core::MissionKind::Airport => {
+                out.termination == flight_core::MissionTermination::Landed
+            }
+            flight_core::MissionKind::Skyhook => captured_event,
+        };
+        let returned = match s.kind {
+            flight_core::MissionKind::Airport => {
+                out.termination == flight_core::MissionTermination::Landed
+            }
+            flight_core::MissionKind::Skyhook => returned_event,
+        };
         episodes.push(EpisodeScore {
             scenario: s.id.clone(),
             success,
-            captured: captured_event,
-            returned: returned_event,
+            captured,
+            returned,
             crash: out.termination == flight_core::MissionTermination::GroundImpact
                 || out.termination == flight_core::MissionTermination::OutOfBounds,
             timeout: truncated,
@@ -452,6 +537,29 @@ mod tests {
     }
 
     #[test]
+    fn airport_scenarios_are_separate_from_default() {
+        // The opt-in airport suite exists, is typed, and never collides with
+        // the published exam ids.
+        let airport = airport_scenarios();
+        assert!(!airport.is_empty(), "airport suite must not be empty");
+        assert!(airport
+            .iter()
+            .all(|s| s.kind == flight_core::MissionKind::Airport));
+        assert!(airport.iter().all(|s| !s.id.starts_with("exam_")));
+        assert!(airport
+            .iter()
+            .all(|s| s.initial_phase == flight_core::MissionPhase::Outbound));
+
+        // The published exam is untouched: still exactly 30 skyhook scenarios.
+        let default = default_scenarios();
+        assert_eq!(default.len(), EXAM_SCENARIOS);
+        assert!(default
+            .iter()
+            .all(|s| s.kind == flight_core::MissionKind::Skyhook));
+        assert!(default.iter().all(|s| s.id.starts_with("exam_")));
+    }
+
+    #[test]
     fn non_finite_reward_samples_do_not_poison_the_total() {
         let mut total = 10.0;
         add_finite(&mut total, f64::NAN);
@@ -518,11 +626,12 @@ mod tests {
             pickup_north: 1000.0,
             pickup_east: 0.0,
             pickup_altitude: 800.0,
-            initial_phase: flight_core::MissionPhase::Return,
+            initial_phase: MissionPhase::Return,
             initial_north: Some(1000.0),
             initial_east: Some(200.0),
             initial_altitude: Some(800.0),
             initial_airspeed: None,
+            kind: MissionKind::Skyhook,
         };
         let mut p = crate::policy::HeuristicPolicy::new(
             55.0,
@@ -566,5 +675,130 @@ mod tests {
         let back = load_scenarios(path.to_str().unwrap()).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].pickup_north, one[0].pickup_north);
+    }
+
+    /// Task 5: Airport suite success must reflect `MissionTermination::Landed`,
+    /// not the hardcoded `CapturedAndReturned` from the skyhook path.
+    /// This test covers all 9 airport scenarios, including extremes (far gates,
+    /// high altitudes) to ensure the heuristic is not tuned only to scenario[0].
+    #[test]
+    fn eval_suite_airport_success_matches_airport_termination() {
+        let mut env = flight_core::MissionEnvironment::new(
+            "../m_sweep_mini.toml",
+            MissionConfig::default(),
+            7,
+        )
+        .unwrap();
+        let scenarios = airport_scenarios();
+        assert_eq!(scenarios.len(), 9, "airport suite must have 9 scenarios");
+
+        let mut p = crate::policy::HeuristicPolicy::new(
+            55.0,
+            MissionConfig::default().resolve_capture_speed(env.aircraft_config()),
+            10.0,
+        );
+        let suite = run_eval_suite(
+            &mut p,
+            &mut env,
+            &scenarios,
+            4500,
+            &crate::mission_env::RewardProfile::balanced(),
+        );
+
+        // All successful episodes must have termination == "Landed", not "CapturedAndReturned".
+        for e in &suite.episodes {
+            if e.success {
+                assert_eq!(
+                    e.termination, "Landed",
+                    "airport success must report Landed, got {}",
+                    e.termination
+                );
+            }
+        }
+
+        // Assert all 9 scenarios are evaluated.
+        assert_eq!(suite.episodes.len(), 9, "must evaluate all 9 scenarios");
+
+        // Assert that at least the extreme scenarios succeed:
+        // - Closest/lowest: airport_000 (1000m, 800m)
+        // - Farthest/highest: airport_008 (2000m, 1200m)
+        // This ensures the heuristic works across the full range, not just scenario[0].
+        let closest_lowest = &suite.episodes[0];
+        let farthest_highest = &suite.episodes[8];
+
+        assert!(
+            closest_lowest.success,
+            "closest/lowest scenario (airport_000: 1000m, 800m) must succeed. Got: success={}, termination={}, steps={}",
+            closest_lowest.success, closest_lowest.termination, closest_lowest.steps
+        );
+
+        assert!(
+            farthest_highest.success,
+            "farthest/highest scenario (airport_008: 2000m, 1200m) must succeed. Got: success={}, termination={}, steps={}",
+            farthest_highest.success, farthest_highest.termination, farthest_highest.steps
+        );
+
+        // Additionally, at least half the scenarios should succeed to ensure
+        // robustness across the middle range.
+        let success_count = suite.episodes.iter().filter(|e| e.success).count();
+        assert!(
+            success_count >= 5,
+            "at least 5 of 9 airport scenarios must succeed under the heuristic (got {}). Results: {:?}",
+            success_count,
+            suite
+                .episodes
+                .iter()
+                .map(|e| (&e.scenario, e.success, &e.termination, e.steps))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Task 5: Skyhook suite success semantics must remain byte-identical.
+    /// `success = terminated && termination == CapturedAndReturned`.
+    /// This test asserts the invariant directly for every episode, not just
+    /// when success is true (which would be vacuous for short runs).
+    #[test]
+    fn eval_suite_skyhook_success_unchanged() {
+        let mut env = flight_core::MissionEnvironment::new(
+            "../m_sweep_mini.toml",
+            MissionConfig::default(),
+            7,
+        )
+        .unwrap();
+        let scenarios = default_scenarios();
+        let mut p = crate::policy::HeuristicPolicy::new(
+            55.0,
+            MissionConfig::default().resolve_capture_speed(env.aircraft_config()),
+            10.0,
+        );
+        let suite = run_eval_suite(
+            &mut p,
+            &mut env,
+            &scenarios[..3],
+            60,
+            &crate::mission_env::RewardProfile::balanced(),
+        );
+        for e in &suite.episodes {
+            // Assert the skyhook success invariant directly:
+            // success == (termination == "CapturedAndReturned")
+            // This must hold for EVERY episode, not just successful ones.
+            let expected_success = e.termination == "CapturedAndReturned";
+            assert_eq!(
+                e.success, expected_success,
+                "skyhook scenario {}: success {} but termination {} (expected {})",
+                e.scenario, e.success, e.termination, expected_success
+            );
+
+            // For skyhook, captured and returned should map to the termination
+            // or event flags. Since this is a short run that likely doesn't
+            // complete, they should be false unless the episode happened to
+            // terminate successfully.
+            // The key invariant: skyhook success is NOT based on "Landed".
+            assert_ne!(
+                e.termination, "Landed",
+                "skyhook scenario {} must never terminate as Landed",
+                e.scenario
+            );
+        }
     }
 }

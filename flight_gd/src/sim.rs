@@ -16,7 +16,7 @@
 use flight_core::avionics::{standard_stack, AvionicsSystem, FaultFlag};
 use flight_core::{
     nalgebra::Vector3 as NVec3, AircraftConfig, AircraftState, Atmosphere, Simulator, Terrain,
-    TurbulenceIntensity, WindConfig, WindEnvironment,
+    TurbulenceIntensity, WaterGrid, WindConfig, WindEnvironment,
 };
 use godot::builtin::{PackedFloat64Array, Transform3D, Vector2, Vector3};
 use godot::classes::Node3D;
@@ -130,6 +130,12 @@ struct FlightSimNode {
     terrain: Terrain,
     /// Master switch; the airport runway stays flat while the rest bumps.
     terrain_enabled: bool,
+    /// Physical water: a depth grid (physical-water Task 3) the integrator
+    /// samples to floor the aircraft on `terrain_height + depth` where depth > 0.
+    water: Option<WaterGrid>,
+    /// Master switch for the water-surface floor (feature flag — disable if it
+    /// ever destabilizes the integrator). Disabled = the grid is ignored.
+    water_enabled: bool,
     /// External wind override (NED m/s) set by the WeatherSystem plugin via
     /// `set_external_wind`. When present it replaces the self-contained
     /// `WindEnvironment` so the aircraft visibly flies through the weather.
@@ -257,6 +263,11 @@ impl FlightSimNode {
         } else {
             None
         };
+        let water = if self.water_enabled {
+            self.water.as_ref()
+        } else {
+            None
+        };
 
         // Avionics path (main mode): the FC reads the attitude commands, the
         // sensor→controller→actuator→battery chain runs, and the resulting
@@ -279,6 +290,7 @@ impl FlightSimNode {
                     Some(&wind_earth),
                     dt,
                     terrain,
+                    water,
                 );
                 return;
             }
@@ -294,6 +306,7 @@ impl FlightSimNode {
             Some(&wind_earth),
             dt,
             terrain,
+            water,
         );
     }
 
@@ -339,6 +352,46 @@ impl FlightSimNode {
     #[func]
     fn set_terrain_enabled(&mut self, enabled: bool) {
         self.terrain_enabled = enabled;
+    }
+
+    /// Replace the physical water depth grid (row-major `j*nx + i`, metres).
+    /// Mirrors [`configure_terrain`]: a too-short array is rejected (the prior
+    /// grid is kept), so a bad push can never corrupt the water hazard. The
+    /// integrator floors the aircraft on `terrain_height + depth` where depth > 0.
+    #[func]
+    fn configure_water(
+        &mut self,
+        north0: f64,
+        east0: f64,
+        spacing: f64,
+        nx: i64,
+        nz: i64,
+        depths: PackedFloat64Array,
+    ) {
+        let nx = nx.max(2) as usize;
+        let nz = nz.max(2) as usize;
+        if !grid_has_enough(depths.len(), nx, nz) {
+            godot_error!(
+                "configure_water: got {} depths, need {} ({}x{})",
+                depths.len(),
+                nx * nz,
+                nx,
+                nz
+            );
+            return;
+        }
+        let mut d = Vec::with_capacity(nx * nz);
+        for i in 0..nx * nz {
+            d.push(depths.get(i).unwrap_or(0.0));
+        }
+        self.water = Some(WaterGrid::new(north0, east0, spacing, nx, nz, d));
+    }
+
+    /// Enable/disable the water-surface floor (feature flag). Disabled = the
+    /// integrator ignores the water grid (dry-land behaviour).
+    #[func]
+    fn set_water_enabled(&mut self, enabled: bool) {
+        self.water_enabled = enabled;
     }
 
     /// Height of the physical terrain (m above datum) at a NED (north, east)
@@ -821,4 +874,32 @@ pub(crate) fn origin_and_basis(state: &AircraftState) -> Transform3D {
 
     let origin = world(NVec3::new(state.pos_x, state.pos_y, state.pos_z));
     Transform3D::from_cols(fwd, up, right, origin)
+}
+
+/// True when a packed grid array carries at least `nx * nz` samples — the
+/// dimension guard for [`FlightSimNode::configure_water`] (physical-water
+/// Task 3). A free function so the guard is unit-testable headlessly (the
+/// `#[func]` itself needs the Godot runtime to construct).
+fn grid_has_enough(len: usize, nx: usize, nz: usize) -> bool {
+    len >= nx * nz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_has_enough_dimension_guard() {
+        // configure_water rejects a too-short packed grid (physical-water Task
+        // 3). The guard is a free function so it is unit-testable headlessly —
+        // the #[func] itself needs the Godot runtime to construct.
+        assert!(grid_has_enough(9, 3, 3), "exact fit (9 == 3*3) is enough");
+        assert!(
+            grid_has_enough(10, 3, 3),
+            "oversize is enough (extras ignored)"
+        );
+        assert!(!grid_has_enough(5, 3, 3), "too-short (5 < 9) is rejected");
+        assert!(!grid_has_enough(0, 2, 2), "empty is rejected");
+        assert!(grid_has_enough(4, 2, 2), "2x2 minimum exact fit");
+    }
 }

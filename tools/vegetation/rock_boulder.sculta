@@ -1,0 +1,5 @@
+# rock_boulder.sculta — low-poly rock/boulder, retro low-poly.
+# Z-up, metre-scale, origin at base.
+r1 = icosphere(0.9, 1) | move(0, 0, 0.6) | color(0.45, 0.43, 0.40)
+r2 = icosphere(0.55, 1) | move(0.55, 0.2, 0.4) | color(0.40, 0.38, 0.35)
+rock = r1 | add(r2) | flat()

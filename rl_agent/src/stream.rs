@@ -184,7 +184,8 @@ pub struct Frame {
     pub home_north: f32,
     /// Episode home/start east position (m); 0 when the run has no mission.
     pub home_east: f32,
-    /// Mission phase: 0 outbound, 1 capture, 2 return, 3 done,
+    /// Mission phase index per [`flight_core::mission_phase_index`]:
+    /// 0 outbound, 1 capture, 2 return (done shares 2), 3 approach, 4 landing,
     /// [`PHASE_NONE`] when the run has no mission.
     pub phase: u32,
     /// Mission flags: [`MISSION_FLAG_HAS_MISSION`] and
@@ -261,13 +262,9 @@ impl Frame {
     /// Avionics runs never call this, so their frames keep
     /// [`PHASE_NONE`] and [`MISSION_FLAG_HAS_MISSION`] clear.
     pub fn apply_mission(&mut self, ctx: &flight_core::MissionContext) {
-        use flight_core::MissionPhase;
-        self.phase = match ctx.phase {
-            MissionPhase::Outbound => 0,
-            MissionPhase::Capture => 1,
-            MissionPhase::Return => 2,
-            MissionPhase::Done => 3,
-        };
+        // Unified encoding via the core builder: skyhook 0/1/2 with Done
+        // sharing Return's 2; airport-only Approach/Landing carry 3/4.
+        self.phase = flight_core::mission_phase_index(ctx.phase) as u32;
         self.mission_flags =
             MISSION_FLAG_HAS_MISSION | ((ctx.captured as u32) * MISSION_FLAG_CAPTURED);
         self.target_north = ctx.pickup_north as f32;

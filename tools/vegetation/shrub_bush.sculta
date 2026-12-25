@@ -1,0 +1,6 @@
+# shrub_bush.sculta — small shrub/bush, retro low-poly.
+# Z-up, metre-scale, origin at base.
+b1 = icosphere(0.7, 1) | move(0, 0, 0.55) | color(0.22, 0.40, 0.16)
+b2 = icosphere(0.5, 1) | move(0.35, -0.2, 0.75) | color(0.18, 0.36, 0.14)
+b3 = icosphere(0.45, 1) | move(-0.3, 0.25, 0.7) | color(0.20, 0.44, 0.18)
+shrub = b1 | add(b2) | add(b3) | flat()

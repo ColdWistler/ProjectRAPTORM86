@@ -1,0 +1,21 @@
+{
+  "name": "airport_tower",
+  "source": "tools/props/airport_tower.sculta",
+  "units": "m",
+  "axis": "Z-up",
+  "primitives": [
+    {
+      "type": "box",
+      "center": [
+        0.0,
+        0.0,
+        6.349999904632568
+      ],
+      "half_extents": [
+        2.299999952316284,
+        2.299999952316284,
+        6.349999904632568
+      ]
+    }
+  ]
+}

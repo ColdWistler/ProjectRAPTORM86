@@ -1,0 +1,21 @@
+{
+  "name": "building_warehouse",
+  "source": "tools/props/building_warehouse.sculta",
+  "units": "m",
+  "axis": "Z-up",
+  "primitives": [
+    {
+      "type": "box",
+      "center": [
+        0.0,
+        0.0,
+        2.799999952316284
+      ],
+      "half_extents": [
+        7.300000190734863,
+        4.300000190734863,
+        2.799999952316284
+      ]
+    }
+  ]
+}

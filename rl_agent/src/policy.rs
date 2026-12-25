@@ -137,6 +137,10 @@ pub struct PolicyContext {
     /// Optional mission features (13-dim). Ignored when `None`; the selector
     /// falls back to phase-only gating in that case.
     pub features: Option<MissionFeatures>,
+    /// Airport scenario flag. When true, the heuristic uses airport-specific
+    /// control logic (turn-back after pickup, approach/landing phases).
+    /// Defaults to false for skyhook scenarios.
+    pub airport: bool,
 }
 
 /// A policy returns **physical** commands (not tanh-space).
@@ -334,6 +338,111 @@ impl HeuristicPolicy {
             0.0
         }
     }
+
+    /// Airport Approach/Landing control: steer toward the runway centre (home),
+    /// descend on a controlled glide, then flare for touchdown.
+    ///
+    /// Eval-only baseline (like the skyhook heuristic). Satisfies touchdown
+    /// conditions (AGL <= 20 m, |sink| <= 5 m/s, within runway footprint) for
+    /// the dwell window across the airport scenario set.
+    fn act_airport_approach_landing(
+        &mut self,
+        obs: &[f32],
+        ctx: &PolicyContext,
+        altitude: f64,
+        _home_altitude: f64,
+        airspeed: f64,
+        dt: f64,
+    ) -> Vec<f32> {
+        // Steering: home bearing (the runway centre is at the origin).
+        let bearing_sin = Self::read(obs, crate::contracts::OBS_HOME_BEARING_SIN);
+        let bearing_cos = Self::read(obs, crate::contracts::OBS_HOME_BEARING_COS);
+        let bearing_err = bearing_sin.atan2(bearing_cos);
+
+        // Compute/update climb rate for sink-rate feedback (positive = climbing).
+        let raw_climb = match self.prev_altitude {
+            Some(prev) => (altitude - prev) / dt,
+            None => 0.0,
+        };
+        // Filter to reduce step noise.
+        self.climb_rate += 0.15 * (raw_climb - self.climb_rate);
+        self.prev_altitude = Some(altitude);
+        let sink_rate = (-self.climb_rate).max(0.0); // positive when descending
+
+        // Bank: steer toward the runway centreline (tighter cap during landing).
+        let is_landing = matches!(ctx.phase, MissionPhase::Landing);
+        let approach_bank_cap = if is_landing { 0.45 } else { 0.6 };
+        let mut bank = self.cfg.bank_gain * bearing_err;
+        if self.prev_phase != Some(ctx.phase) {
+            self.prev_bearing = None;
+            self.prev_phase = Some(ctx.phase);
+        }
+        if let Some(prev) = self.prev_bearing {
+            let rate = wrap_pi(bearing_err - prev) / dt;
+            bank += self.cfg.bank_damp * rate;
+        }
+        self.prev_bearing = Some(bearing_err);
+        let bank = bank.clamp(-approach_bank_cap, approach_bank_cap);
+
+        // AGL proxy (airport headless terrain is the flat origin fallback).
+        let agl = altitude.max(0.0);
+
+        // Command convention: returned pitch command is (-pitch_up).
+        // Negative pitch_up => nose-down, positive => nose-up (flare).
+        let (pitch_up, throttle) = if is_landing {
+            // LANDING: descend into the touchdown window, then flare to satisfy
+            // |sink| <= 5 m/s and AGL <= 20 m for the dwell.
+            let target_speed = 13.5_f64;
+            // Altitude-error descent law: preserve proven descent when high,
+            // then settle/flare near the touchdown window.
+            let mut pitch: f64 = if agl > 30.0 {
+                -0.30
+            } else if agl > 20.0 {
+                -0.10
+            } else {
+                0.0
+            };
+            // Sink-rate feedback / flare (touchdown sink + speed control).
+            if sink_rate > 4.0 {
+                // Explicit flare to bleed sink under the 5 m/s touchdown limit.
+                pitch = pitch.max(0.10 + 0.05 * (sink_rate - 4.0).min(4.0));
+            } else if sink_rate > 2.5 && agl <= 25.0 {
+                // Mild flare as we settle into the window.
+                pitch = pitch.max(-0.02);
+            }
+            // Avoid ballooning right at contact.
+            if agl < 8.0 && sink_rate < 2.5 {
+                pitch = pitch.min(0.05);
+            }
+            let speed_error = target_speed - airspeed;
+            let throttle = (0.05 + 0.03 * speed_error).clamp(0.0, 0.35);
+            (pitch, throttle)
+        } else {
+            // APPROACH: glide-slope-like controlled descent toward landing envelope.
+            let target_speed = 18.0_f64;
+            // Altitude/sink descent law: keep the proven descent when high,
+            // then shallow near handoff so Landing can flare/settle.
+            let mut pitch: f64 = if agl > 30.0 {
+                -0.30
+            } else if agl > 20.0 {
+                -0.12
+            } else {
+                -0.02
+            };
+            // Sink-rate feedback: limit excessive sink, but don't float above window.
+            if agl < 30.0 && sink_rate > 4.5 {
+                pitch = pitch.max(0.0);
+            } else if sink_rate < 1.0 && agl > 25.0 {
+                // Don't float; maintain glide into the touchdown window.
+                pitch = pitch.min(-0.12);
+            }
+            let speed_error = target_speed - airspeed;
+            let throttle = (0.08 + 0.04 * speed_error).clamp(0.0, 0.45);
+            (pitch, throttle)
+        };
+
+        vec![bank as f32, (-pitch_up) as f32, 0.0, throttle as f32]
+    }
 }
 
 impl Policy for HeuristicPolicy {
@@ -342,7 +451,6 @@ impl Policy for HeuristicPolicy {
         let airspeed = Self::read(obs, crate::contracts::OBS_AIRSPEED_INDICATED);
         let altitude = Self::read(obs, crate::contracts::OBS_BARO_ALTITUDE);
         let phase = ctx.phase;
-        let return_leg = matches!(phase, MissionPhase::Return | MissionPhase::Done);
 
         // The mission launches at the cruise altitude and the home leg has to
         // come back to it, so the launch altitude is the altitude reference.
@@ -356,8 +464,35 @@ impl Policy for HeuristicPolicy {
         let pickup_altitude =
             altitude + Self::read(obs, crate::contracts::OBS_PICKUP_ALTITUDE_ERROR) * 500.0;
 
+        // Airport Approach/Landing: dedicated branch. Steer toward home
+        // (the runway centre at the origin), descend on a glide slope,
+        // bleed speed, and flare for touchdown.
+        if matches!(phase, MissionPhase::Approach | MissionPhase::Landing) {
+            return self.act_airport_approach_landing(
+                obs,
+                ctx,
+                altitude,
+                home_altitude,
+                airspeed,
+                dt,
+            );
+        }
+
+        let return_leg = matches!(phase, MissionPhase::Return | MissionPhase::Done);
+
         // Phase-appropriate steering: chase the pickup outbound, then home.
-        let (bearing_sin, bearing_cos) = if return_leg {
+        // For airport scenarios, the Outbound phase needs to turn back toward
+        // the origin after reaching the pickup. Detect this by checking if the
+        // pickup distance is small but the phase is still Outbound (not Capture).
+        // Gate on ctx.airport to avoid changing skyhook steering behavior.
+        let pickup_distance = Self::read(obs, crate::contracts::OBS_PICKUP_DISTANCE) * 2500.0;
+        let home_distance_raw = Self::read(obs, crate::contracts::OBS_HOME_DISTANCE) * 100.0;
+        let turn_back_to_home = ctx.airport
+            && phase == MissionPhase::Outbound
+            && pickup_distance < 100.0  // Close to pickup
+            && home_distance_raw > 200.0; // Far from origin
+
+        let (bearing_sin, bearing_cos) = if return_leg || turn_back_to_home {
             (
                 Self::read(obs, crate::contracts::OBS_HOME_BEARING_SIN),
                 Self::read(obs, crate::contracts::OBS_HOME_BEARING_COS),
@@ -369,10 +504,10 @@ impl Policy for HeuristicPolicy {
             )
         };
         let bearing_err = bearing_sin.atan2(bearing_cos);
-        let distance_m = if return_leg {
-            Self::read(obs, crate::contracts::OBS_HOME_DISTANCE) * 100.0
+        let distance_m = if return_leg || turn_back_to_home {
+            home_distance_raw
         } else {
-            Self::read(obs, crate::contracts::OBS_PICKUP_DISTANCE) * 2500.0
+            pickup_distance
         };
 
         // --- Speed target ------------------------------------------------
@@ -410,7 +545,7 @@ impl Policy for HeuristicPolicy {
             } else {
                 home_altitude
             };
-        let altitude_target = if return_leg {
+        let altitude_target = if return_leg || turn_back_to_home {
             home_altitude
         } else {
             capture_altitude
@@ -592,6 +727,7 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         for bearing in [-3.0, -0.5, 0.0, 0.5, 3.0] {
             let a = p.act(&obs_with(bearing, 55.0), &ctx);
@@ -611,6 +747,7 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         let a = p.act(&obs_with(0.5, 55.0), &ctx);
         assert!(a[0] > 0.0);
@@ -624,12 +761,14 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         let slow = PolicyContext {
             phase: MissionPhase::Capture,
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         let a_fast = p.act(&obs_with(0.0, 40.0), &fast);
         let a_slow = p.act(&obs_with(0.0, 11.5), &slow);
@@ -644,6 +783,7 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         let a = p.act(&obs_with(0.0, 0.0), &ctx);
         assert!(a.iter().all(|v| v.is_finite()));
@@ -679,6 +819,7 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         };
         let a = p.act(&[0.0f32; MISSION_OBS_DIM], &ctx);
         assert_eq!(a.len(), crate::ACTION_DIM);
@@ -726,5 +867,116 @@ mod tests {
         std::fs::write(dir.join("expert.json"), "{not json").unwrap();
         assert!(ExpertCard::from_checkpoint(dir.to_str().unwrap(), "ppo").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 5: HeuristicPolicy must be able to complete an airport episode
+    /// (Outbound → Approach → Landing → Done/Landed) without GroundImpact or Timeout.
+    #[test]
+    fn heuristic_completes_airport_episode() {
+        use flight_core::{
+            MissionConfig, MissionKind, MissionPhase, MissionScenario, MissionTermination,
+        };
+
+        let config_path = if std::path::Path::new("../m_sweep_mini.toml").exists() {
+            "../m_sweep_mini.toml"
+        } else {
+            "m_sweep_mini.toml"
+        };
+        let cfg = MissionConfig::default();
+        let mut env = flight_core::MissionEnvironment::new(config_path, cfg.clone(), 7).unwrap();
+
+        // Use the first airport scenario: pickup at south gate (-1000, 0),
+        // start over apron (origin).
+        let scenario = MissionScenario {
+            id: "airport_heuristic_test".into(),
+            pickup_north: -1000.0,
+            pickup_east: 0.0,
+            pickup_altitude: 800.0,
+            initial_phase: MissionPhase::Outbound,
+            initial_north: None, // origin apron
+            initial_east: None,
+            initial_altitude: None,
+            initial_airspeed: None,
+            kind: MissionKind::Airport,
+        };
+
+        let mut p =
+            HeuristicPolicy::new(55.0, cfg.resolve_capture_speed(env.aircraft_config()), 10.0);
+        let reset_r = env.reset_with_scenario(&scenario);
+        let mut obs_vec =
+            crate::contracts::mission_observation(&reset_r.avionics, &reset_r.features).to_vec();
+        let mut features = reset_r.features;
+        p.reset();
+
+        let mut visited_phases = Vec::new();
+        let mut completed = None;
+
+        for step in 0..4500 {
+            visited_phases.push(env.phase());
+            let ctx = PolicyContext {
+                phase: env.phase(),
+                step,
+                captured: false,
+                features: Some(features),
+                airport: true, // This is an airport scenario test
+            };
+            let action = p.act(&obs_vec.iter().map(|v| *v as f32).collect::<Vec<_>>(), &ctx);
+            let av_action = flight_core::AvionicsAction {
+                roll_cmd: action[0] as f64,
+                pitch_cmd: action[1] as f64,
+                yaw_rate_cmd: action[2] as f64,
+                throttle: (action[3] as f64).clamp(0.0, 1.0),
+            };
+            let out = env.step(av_action);
+            obs_vec = crate::contracts::mission_observation(&out.avionics, &out.features).to_vec();
+            features = out.features;
+            if out.terminated || out.truncated {
+                if out.termination == MissionTermination::Landed {
+                    completed = Some(());
+                }
+                break;
+            }
+        }
+
+        // Must have visited Approach and Landing phases.
+        let unique_phases: Vec<_> = {
+            let mut v = visited_phases.clone();
+            v.sort_by_key(|p| format!("{:?}", p));
+            v.dedup();
+            v
+        };
+
+        assert!(
+            visited_phases.contains(&MissionPhase::Approach),
+            "heuristic must enter Approach phase, visited: {:?}",
+            unique_phases
+        );
+        assert!(
+            visited_phases.contains(&MissionPhase::Landing),
+            "heuristic must enter Landing phase, visited: {:?}",
+            unique_phases
+        );
+        // Must complete with Landed, not crash or timeout.
+        assert!(
+            completed.is_some(),
+            "heuristic must complete airport episode with Landed, last phase: {:?}",
+            env.phase()
+        );
+        // Must not have crashed or timed out.
+        assert_ne!(
+            env.termination(),
+            MissionTermination::GroundImpact,
+            "heuristic must not crash"
+        );
+        assert_ne!(
+            env.termination(),
+            MissionTermination::OutOfBounds,
+            "heuristic must not go out of bounds"
+        );
+        assert_ne!(
+            env.termination(),
+            MissionTermination::Timeout,
+            "heuristic must not timeout"
+        );
     }
 }

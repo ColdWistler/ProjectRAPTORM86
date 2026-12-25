@@ -6,6 +6,7 @@ use crate::config::{AircraftConfig, Propulsion};
 use crate::integrator::step;
 use crate::state::AircraftState;
 use crate::terrain::{Terrain, TerrainHill};
+use crate::water::WaterGrid;
 use nalgebra::Vector3;
 
 #[test]
@@ -32,6 +33,7 @@ fn level_flight_maintains_altitude_and_velocity() {
             },
             None,
             dt,
+            None,
             None,
         );
     }
@@ -86,6 +88,7 @@ fn throttling_up_climbs_instead_of_diving() {
             None,
             dt,
             None,
+            None,
         );
     }
 
@@ -134,6 +137,7 @@ fn sustained_throttle_climb_stays_bounded() {
             None,
             dt,
             None,
+            None,
         );
         tas_min = tas_min.min(state.airspeed());
         tas_max = tas_max.max(state.airspeed());
@@ -180,6 +184,7 @@ fn pitch_oscillation_damps_out() {
             None,
             dt,
             None,
+            None,
         );
     }
     assert!(
@@ -208,6 +213,7 @@ fn pitch_oscillation_damps_out() {
             },
             None,
             dt,
+            None,
             None,
         );
         q_min = q_min.min(state.q.abs());
@@ -314,6 +320,7 @@ fn positive_aileron_banks_right_and_turns_right() {
             None,
             dt,
             None,
+            None,
         );
     }
 
@@ -356,6 +363,7 @@ fn positive_rudder_yaws_right() {
             None,
             dt,
             None,
+            None,
         );
     }
 
@@ -392,6 +400,7 @@ fn pull_elevator_pitches_up() {
             },
             None,
             dt,
+            None,
             None,
         );
     }
@@ -505,6 +514,7 @@ fn steep_bank_idle_descends_not_climbs() {
             },
             None,
             dt,
+            None,
             None,
         );
     }
@@ -864,6 +874,7 @@ fn engine_mode_trims_to_sustained_fast_cruise() {
             None,
             dt,
             None,
+            None,
         );
         tas = st.airspeed();
     }
@@ -944,6 +955,7 @@ fn terrain_collision_stops_descent_on_a_mountain() {
             None,
             dt,
             Some(&auth),
+            None,
         );
     }
 
@@ -968,6 +980,138 @@ fn terrain_collision_stops_descent_on_a_mountain() {
     assert!(
         bv.dot(&up_body) >= 0.0,
         "descent velocity into the ground was not killed"
+    );
+}
+
+#[test]
+fn water_collision_stops_descent_at_the_surface() {
+    // Flat terrain at 0 with 5 m of water above it: the aircraft must rest at
+    // the WATER SURFACE (altitude 5, pos_z = -5), NOT pierce it to the seafloor
+    // (altitude 0, pos_z = 0) — the spec's "invisible seafloor" fix.
+    let config = aircraft_default();
+    let terrain = Terrain::flat(); // height 0 everywhere
+    let water = WaterGrid::new(-50.0, -50.0, 10.0, 11, 11, vec![5.0; 121]); // 5 m depth over the origin
+    let mut state = AircraftState {
+        pos_x: 0.0,
+        pos_y: 0.0,
+        pos_z: -15.0, // altitude 15 m (10 m above the water surface at 5)
+        w: 40.0,      // 40 m/s down
+        ..AircraftState::default()
+    };
+    let dt = 1.0 / 120.0;
+    for _ in 0..120 {
+        step(
+            &mut state,
+            &config,
+            ControlInputs {
+                elevator: 0.0,
+                aileron: 0.0,
+                rudder: 0.0,
+                throttle: 0.0,
+                flap: 0.0,
+                wing_sweep: 0.0,
+            },
+            None,
+            dt,
+            Some(&terrain),
+            Some(&water),
+        );
+    }
+    let surface_ned =
+        -(terrain.height(state.pos_x, state.pos_y) + water.depth(state.pos_x, state.pos_y));
+    assert!(
+        (state.pos_z - surface_ned).abs() < 1.0,
+        "aircraft must rest on the water surface: pos_z {:.1} vs surface {:.1}",
+        state.pos_z,
+        surface_ned
+    );
+    assert!(
+        state.pos_z < -4.0,
+        "aircraft pierced the water to the seafloor: pos_z {:.1} (want < -4)",
+        state.pos_z
+    );
+}
+
+#[test]
+fn water_floor_inert_without_water() {
+    // The same descent with water=None rests on the TERRAIN (flat at 0) — the
+    // historical behaviour, pinned so wiring water never changes the dry case.
+    let config = aircraft_default();
+    let terrain = Terrain::flat();
+    let mut state = AircraftState {
+        pos_x: 0.0,
+        pos_y: 0.0,
+        pos_z: -5.0, // altitude 5 m
+        w: 40.0,
+        ..AircraftState::default()
+    };
+    let dt = 1.0 / 120.0;
+    for _ in 0..120 {
+        step(
+            &mut state,
+            &config,
+            ControlInputs {
+                elevator: 0.0,
+                aileron: 0.0,
+                rudder: 0.0,
+                throttle: 0.0,
+                flap: 0.0,
+                wing_sweep: 0.0,
+            },
+            None,
+            dt,
+            Some(&terrain),
+            None,
+        );
+    }
+    let ground_ned = -terrain.height(state.pos_x, state.pos_y);
+    assert!(
+        (state.pos_z - ground_ned).abs() < 1.0,
+        "no water: rest on terrain, pos_z {:.1} vs ground {:.1}",
+        state.pos_z,
+        ground_ned
+    );
+}
+
+#[test]
+fn water_floor_inert_when_depth_zero() {
+    // Water present but depth 0: the water floor is inert (the terrain clamp at
+    // 0 wins) — a dry riverbed / zero-depth cell must not lift the aircraft.
+    let config = aircraft_default();
+    let terrain = Terrain::flat();
+    let water = WaterGrid::new(-50.0, -50.0, 10.0, 11, 11, vec![0.0; 121]);
+    let mut state = AircraftState {
+        pos_x: 0.0,
+        pos_y: 0.0,
+        pos_z: -5.0,
+        w: 40.0,
+        ..AircraftState::default()
+    };
+    let dt = 1.0 / 120.0;
+    for _ in 0..120 {
+        step(
+            &mut state,
+            &config,
+            ControlInputs {
+                elevator: 0.0,
+                aileron: 0.0,
+                rudder: 0.0,
+                throttle: 0.0,
+                flap: 0.0,
+                wing_sweep: 0.0,
+            },
+            None,
+            dt,
+            Some(&terrain),
+            Some(&water),
+        );
+    }
+    let ground_ned = -terrain.height(state.pos_x, state.pos_y);
+    assert!(
+        (state.pos_z - ground_ned).abs() < 1.0,
+        "depth 0: water floor inert, rest on terrain, pos_z {:.1} vs ground {:.1}",
+        state.pos_z,
+        ground_ned
     );
 }
 
@@ -997,6 +1141,7 @@ fn flat_terrain_keeps_historical_sea_level_floor() {
             None,
             dt,
             Some(&auth),
+            None,
         );
     }
     assert!(
@@ -1042,6 +1187,7 @@ fn grid_terrain_collision_stops_descent_on_a_ridge() {
             None,
             dt,
             Some(&auth),
+            None,
         );
     }
 
@@ -1245,7 +1391,7 @@ fn banked_attitude_kinematics_match_euler_rates() {
         flap: 0.0,
         wing_sweep: 0.0,
     };
-    step(&mut state, &config, controls, None, dt, None);
+    step(&mut state, &config, controls, None, dt, None, None);
 
     let (phi1, theta1, _psi1) = state.euler_angles();
     let wrap = |a: f64| {
