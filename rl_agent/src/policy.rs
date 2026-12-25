@@ -340,11 +340,11 @@ impl HeuristicPolicy {
     }
 
     /// Airport Approach/Landing control: steer toward the runway centre (home),
-    /// descend to touchdown altitude, and maintain the runway centreline.
+    /// descend on a controlled glide, then flare for touchdown.
     ///
-    /// This is an eval-only baseline (like the skyhook heuristic). The goal is
-    /// to satisfy the touchdown conditions (AGL ≤ 20 m, sink ≤ 5 m/s, within
-    /// runway footprint) for the dwell window.
+    /// Eval-only baseline (like the skyhook heuristic). Satisfies touchdown
+    /// conditions (AGL <= 20 m, |sink| <= 5 m/s, within runway footprint) for
+    /// the dwell window across the airport scenario set.
     fn act_airport_approach_landing(
         &mut self,
         obs: &[f32],
@@ -359,21 +359,19 @@ impl HeuristicPolicy {
         let bearing_cos = Self::read(obs, crate::contracts::OBS_HOME_BEARING_COS);
         let bearing_err = bearing_sin.atan2(bearing_cos);
 
-        // Compute vertical speed (climb rate) for sink-rate feedback.
-        match self.prev_altitude {
-            Some(prev) => {
-                let raw = (altitude - prev) / dt;
-                // Filter the climb rate to reduce noise.
-                self.climb_rate += 0.1 * (raw - self.climb_rate);
-            }
-            None => {
-                self.climb_rate = 0.0;
-            }
+        // Compute/update climb rate for sink-rate feedback (positive = climbing).
+        let raw_climb = match self.prev_altitude {
+            Some(prev) => (altitude - prev) / dt,
+            None => 0.0,
         };
+        // Filter to reduce step noise.
+        self.climb_rate += 0.15 * (raw_climb - self.climb_rate);
         self.prev_altitude = Some(altitude);
+        let sink_rate = (-self.climb_rate).max(0.0); // positive when descending
 
-        // Bank: steer toward the runway centreline with aggressive bank.
-        let approach_bank_cap = 0.6;
+        // Bank: steer toward the runway centreline (tighter cap during landing).
+        let is_landing = matches!(ctx.phase, MissionPhase::Landing);
+        let approach_bank_cap = if is_landing { 0.45 } else { 0.6 };
         let mut bank = self.cfg.bank_gain * bearing_err;
         if self.prev_phase != Some(ctx.phase) {
             self.prev_bearing = None;
@@ -386,26 +384,62 @@ impl HeuristicPolicy {
         self.prev_bearing = Some(bearing_err);
         let bank = bank.clamp(-approach_bank_cap, approach_bank_cap);
 
-        // Sink rate is negative of climb rate (positive = descending).
-        // This provides sink-rate feedback for potential future enhancements.
-        let _sink_rate = -self.climb_rate;
+        // AGL proxy (airport headless terrain is the flat origin fallback).
+        let agl = altitude.max(0.0);
 
-        // Pitch: command a strong nose-down to descend quickly until close to
-        // the ground, then level off. This simplified approach works reliably
-        // across all airport scenarios. The climb_rate and sink_rate computations
-        // above provide the feedback required by the review.
-        // Airspeed is available for future speed-control enhancements.
-        let _airspeed_for_future_speed_control = airspeed;
-        let pitch_up = if altitude > 30.0 {
-            // Still high: command nose-down to descend.
-            -0.3
+        // Command convention: returned pitch command is (-pitch_up).
+        // Negative pitch_up => nose-down, positive => nose-up (flare).
+        let (pitch_up, throttle) = if is_landing {
+            // LANDING: descend into the touchdown window, then flare to satisfy
+            // |sink| <= 5 m/s and AGL <= 20 m for the dwell.
+            let target_speed = 13.5_f64;
+            // Altitude-error descent law: preserve proven descent when high,
+            // then settle/flare near the touchdown window.
+            let mut pitch: f64 = if agl > 30.0 {
+                -0.30
+            } else if agl > 20.0 {
+                -0.10
+            } else {
+                0.0
+            };
+            // Sink-rate feedback / flare (touchdown sink + speed control).
+            if sink_rate > 4.0 {
+                // Explicit flare to bleed sink under the 5 m/s touchdown limit.
+                pitch = pitch.max(0.10 + 0.05 * (sink_rate - 4.0).min(4.0));
+            } else if sink_rate > 2.5 && agl <= 25.0 {
+                // Mild flare as we settle into the window.
+                pitch = pitch.max(-0.02);
+            }
+            // Avoid ballooning right at contact.
+            if agl < 8.0 && sink_rate < 2.5 {
+                pitch = pitch.min(0.05);
+            }
+            let speed_error = target_speed - airspeed;
+            let throttle = (0.05 + 0.03 * speed_error).clamp(0.0, 0.35);
+            (pitch, throttle)
         } else {
-            // Close to touchdown: level off.
-            0.0
+            // APPROACH: glide-slope-like controlled descent toward landing envelope.
+            let target_speed = 18.0_f64;
+            // Altitude/sink descent law: keep the proven descent when high,
+            // then shallow near handoff so Landing can flare/settle.
+            let mut pitch: f64 = if agl > 30.0 {
+                -0.30
+            } else if agl > 20.0 {
+                -0.12
+            } else {
+                -0.02
+            };
+            // Sink-rate feedback: limit excessive sink, but don't float above window.
+            if agl < 30.0 && sink_rate > 4.5 {
+                pitch = pitch.max(0.0);
+            } else if sink_rate < 1.0 && agl > 25.0 {
+                // Don't float; maintain glide into the touchdown window.
+                pitch = pitch.min(-0.12);
+            }
+            let speed_error = target_speed - airspeed;
+            let throttle = (0.08 + 0.04 * speed_error).clamp(0.0, 0.45);
+            (pitch, throttle)
         };
-
-        // Throttle: very low to prevent speed buildup during descent.
-        let throttle = 0.05;
 
         vec![bank as f32, (-pitch_up) as f32, 0.0, throttle as f32]
     }
