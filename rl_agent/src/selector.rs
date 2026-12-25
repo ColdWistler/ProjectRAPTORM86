@@ -302,6 +302,7 @@ impl Policy for PhaseSelector {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         });
     }
 
@@ -359,6 +360,7 @@ mod tests {
             step: 0,
             captured: false,
             features: None,
+            airport: false,
         }
     }
 
@@ -395,6 +397,7 @@ mod tests {
             step: 1,
             captured: false,
             features: None,
+            airport: false,
         };
         let l2 = sel.select_policy(&ctx);
         assert_eq!(l2, "heuristic");
@@ -404,6 +407,7 @@ mod tests {
             step: 2,
             captured: false,
             features: None,
+            airport: false,
         };
         let l3 = sel.select_policy(&ctx3);
         assert_eq!(l3, "sac_capture");
@@ -517,6 +521,7 @@ mod tests {
             step: 0,
             captured: false,
             features: Some(features),
+            airport: false,
         };
 
         let mut cfg_off = SelectorConfig::new();

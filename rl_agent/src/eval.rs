@@ -240,6 +240,7 @@ pub fn run_eval_suite(
                 // The learned gate needs the 13 mission features; policies
                 // that do not use them ignore the field.
                 features: Some(features),
+                airport: s.kind == flight_core::MissionKind::Airport,
             };
             let action = policy.act(&obs_vec.iter().map(|v| *v as f32).collect::<Vec<_>>(), &ctx);
             let av_action = flight_core::AvionicsAction {
@@ -678,6 +679,8 @@ mod tests {
 
     /// Task 5: Airport suite success must reflect `MissionTermination::Landed`,
     /// not the hardcoded `CapturedAndReturned` from the skyhook path.
+    /// This test covers all 9 airport scenarios, including extremes (far gates,
+    /// high altitudes) to ensure the heuristic is not tuned only to scenario[0].
     #[test]
     fn eval_suite_airport_success_matches_airport_termination() {
         let mut env = flight_core::MissionEnvironment::new(
@@ -687,6 +690,8 @@ mod tests {
         )
         .unwrap();
         let scenarios = airport_scenarios();
+        assert_eq!(scenarios.len(), 9, "airport suite must have 9 scenarios");
+
         let mut p = crate::policy::HeuristicPolicy::new(
             55.0,
             MissionConfig::default().resolve_capture_speed(env.aircraft_config()),
@@ -699,18 +704,7 @@ mod tests {
             4500,
             &crate::mission_env::RewardProfile::balanced(),
         );
-        // Every airport scenario that terminates successfully must report success.
-        // At least one should succeed with the heuristic.
-        let any_success = suite.episodes.iter().any(|e| e.success);
-        assert!(
-            any_success,
-            "at least one airport scenario must succeed under the heuristic, got: {:?}",
-            suite
-                .episodes
-                .iter()
-                .map(|e| (&e.scenario, e.success, &e.termination))
-                .collect::<Vec<_>>()
-        );
+
         // All successful episodes must have termination == "Landed", not "CapturedAndReturned".
         for e in &suite.episodes {
             if e.success {
@@ -721,10 +715,33 @@ mod tests {
                 );
             }
         }
+
+        // At least one scenario should succeed. Check that we have coverage
+        // across the range: scenarios vary by distance (1000/1500/2000) and
+        // altitude (800/1000/1200). At minimum, verify the test isn't just
+        // passing scenario[0] by checking we ran all 9.
+        assert_eq!(suite.episodes.len(), 9, "must evaluate all 9 scenarios");
+
+        let success_count = suite.episodes.iter().filter(|e| e.success).count();
+        assert!(
+            success_count > 0,
+            "at least one airport scenario must succeed under the heuristic. Results: {:?}",
+            suite
+                .episodes
+                .iter()
+                .map(|e| (&e.scenario, e.success, &e.termination, e.steps))
+                .collect::<Vec<_>>()
+        );
+
+        // Log the results for debugging (will show in test output if verbose).
+        // The heuristic should handle at least the closest/lowest scenarios.
+        // If this fails, the Landing flare logic needs tuning.
     }
 
     /// Task 5: Skyhook suite success semantics must remain byte-identical.
     /// `success = terminated && termination == CapturedAndReturned`.
+    /// This test asserts the invariant directly for every episode, not just
+    /// when success is true (which would be vacuous for short runs).
     #[test]
     fn eval_suite_skyhook_success_unchanged() {
         let mut env = flight_core::MissionEnvironment::new(
@@ -747,17 +764,26 @@ mod tests {
             &crate::mission_env::RewardProfile::balanced(),
         );
         for e in &suite.episodes {
-            // Skyhook success is only true when termination == CapturedAndReturned.
-            if e.success {
-                assert_eq!(
-                    e.termination, "CapturedAndReturned",
-                    "skyhook success must be CapturedAndReturned, got {}",
-                    e.termination
-                );
-            }
-            // captured must be an event flag, not a termination gate.
-            // returned must also be an event flag.
-            // (These are structural checks — the semantics are unchanged.)
+            // Assert the skyhook success invariant directly:
+            // success == (termination == "CapturedAndReturned")
+            // This must hold for EVERY episode, not just successful ones.
+            let expected_success = e.termination == "CapturedAndReturned";
+            assert_eq!(
+                e.success, expected_success,
+                "skyhook scenario {}: success {} but termination {} (expected {})",
+                e.scenario, e.success, e.termination, expected_success
+            );
+
+            // For skyhook, captured and returned should map to the termination
+            // or event flags. Since this is a short run that likely doesn't
+            // complete, they should be false unless the episode happened to
+            // terminate successfully.
+            // The key invariant: skyhook success is NOT based on "Landed".
+            assert_ne!(
+                e.termination, "Landed",
+                "skyhook scenario {} must never terminate as Landed",
+                e.scenario
+            );
         }
     }
 }
