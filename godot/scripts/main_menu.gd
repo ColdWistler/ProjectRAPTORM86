@@ -115,6 +115,15 @@ const TERRAIN_SETTING_KEYS := [
 	"physics_grid_enabled",
 	"wind_speed",
 	"wind_direction",
+	# v0.5.0 world / hydrology / props (§8)
+	"world_size",
+	"water_level",
+	"erosion_strength",
+	"river_density",
+	"vegetation_enabled",
+	"vegetation_density",
+	"prop_density",
+	"airport_site_count",
 ]
 const TERRAIN_DEFAULTS := {
 	"procedural_terrain": true,
@@ -132,6 +141,14 @@ const TERRAIN_DEFAULTS := {
 	"physics_grid_enabled": true,
 	"wind_speed": 0.0,
 	"wind_direction": 0.0,
+	"world_size": 40000.0,
+	"water_level": 0.0,
+	"erosion_strength": 1.0,
+	"river_density": 1.0,
+	"vegetation_enabled": true,
+	"vegetation_density": 1.0,
+	"prop_density": 1.0,
+	"airport_site_count": 1,
 }
 const TERRAIN_RESOLUTIONS := [17, 25, 33, 49]
 
@@ -149,6 +166,12 @@ const PREVIEW_GEN_KEYS := [
 	"lacunarity",
 	"height_multiplier",
 	"height_exponent",
+	"world_size",
+	"water_level",
+	"erosion_strength",
+	"river_density",
+	"vegetation_enabled",
+	"vegetation_density",
 ]
 
 const AVIONICS := {
@@ -1254,7 +1277,7 @@ func _build_terrain_page() -> Control:
 	vbox.add_child(heading)
 
 	var sub := Label.new()
-	sub.text = "Configure the procedural landmass used by the flight simulator, or keep the imported landscape. Launching applies these settings to the flight scene."
+	sub.text = "Configure the procedural world used by the flight simulator, or keep the imported landscape. Launching applies these settings to the flight scene."
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.add_theme_font_size_override("font_size", 15)
 	sub.add_theme_color_override("font_color", TEXT_MID)
@@ -1292,6 +1315,13 @@ func _build_terrain_page() -> Control:
 	_add_slider_setting(shape_inner, "Mountain height", 100.0, 1800.0, 25.0, float(_terrain_settings["height_multiplier"]), "%.0f m", "height_multiplier")
 	_add_slider_setting(shape_inner, "Ruggedness", 0.6, 1.6, 0.05, float(_terrain_settings["height_exponent"]), "%.2f", "height_exponent")
 
+	var world_card := _make_settings_card()
+	vbox.add_child(world_card[0])
+	var world_inner: VBoxContainer = world_card[1]
+	world_inner.add_child(_make_settings_heading("World & water"))
+	_add_slider_setting(world_inner, "World size", 16.0, 64.0, 1.0, float(_terrain_settings["world_size"]) / 1000.0, "%.0f km", "world_size", true, 1000.0)
+	_add_slider_setting(world_inner, "Water level", -50.0, 4.0, 1.0, float(_terrain_settings["water_level"]), "%.0f m", "water_level")
+
 	var detail_card := _make_settings_card()
 	vbox.add_child(detail_card[0])
 	var detail_inner: VBoxContainer = detail_card[1]
@@ -1303,6 +1333,23 @@ func _build_terrain_page() -> Control:
 	detail_inner.add_child(_make_resolution_row())
 	detail_inner.add_child(_make_check_setting("Terrain collision", "collision_enabled"))
 	detail_inner.add_child(_make_check_setting("Physics height grid", "physics_grid_enabled"))
+
+	var hydro_card := _make_settings_card()
+	vbox.add_child(hydro_card[0])
+	var hydro_inner: VBoxContainer = hydro_card[1]
+	hydro_inner.add_child(_make_settings_heading("Erosion & rivers"))
+	_add_slider_setting(hydro_inner, "Erosion strength", 0.0, 2.0, 0.05, float(_terrain_settings["erosion_strength"]), "%.2f", "erosion_strength")
+	_add_slider_setting(hydro_inner, "River density", 0.0, 3.0, 0.05, float(_terrain_settings["river_density"]), "%.2f", "river_density")
+
+	var props_card := _make_settings_card()
+	vbox.add_child(props_card[0])
+	var props_inner: VBoxContainer = props_card[1]
+	props_inner.add_child(_make_settings_heading("Vegetation & props"))
+	props_inner.add_child(_make_check_setting("Vegetation enabled", "vegetation_enabled"))
+	_add_slider_setting(props_inner, "Vegetation density", 0.0, 3.0, 0.05, float(_terrain_settings["vegetation_density"]), "%.2f", "vegetation_density")
+	_add_slider_setting(props_inner, "Prop/building density", 0.0, 3.0, 0.05, float(_terrain_settings["prop_density"]), "%.2f", "prop_density")
+	_add_slider_setting(props_inner, "Airport sites", 1.0, 4.0, 1.0, float(_terrain_settings["airport_site_count"]), "%.0f", "airport_site_count")
+	props_inner.add_child(_make_settings_label_note("Extra airport sites are visual marker clusters on flat dry land; the origin airport remains the real/flattened mission runway."))
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 12)
@@ -1644,7 +1691,7 @@ func _make_settings_label(text: String) -> Label:
 	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	return label
 
-func _add_slider_setting(parent: VBoxContainer, label_text: String, minimum: float, maximum: float, step: float, value: float, format: String, key: String, is_procedural: bool = true) -> HSlider:
+func _add_slider_setting(parent: VBoxContainer, label_text: String, minimum: float, maximum: float, step: float, value: float, format: String, key: String, is_procedural: bool = true, store_scale: float = 1.0) -> HSlider:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	parent.add_child(row)
@@ -1663,10 +1710,10 @@ func _add_slider_setting(parent: VBoxContainer, label_text: String, minimum: flo
 	readout.add_theme_color_override("font_color", TEXT_SPEC)
 	readout.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(readout)
-	readout.text = format % _terrain_settings[key]
+	readout.text = format % value
 	slider.value_changed.connect(func(new_value: float) -> void:
-		_set_terrain_setting(key, new_value)
-		readout.text = format % _terrain_settings[key]
+		_set_terrain_setting(key, new_value * store_scale)
+		readout.text = format % new_value
 	)
 	if is_procedural:
 		_terrain_procedural_controls.append(slider)
@@ -1802,6 +1849,19 @@ func _sanitize_terrain_setting(key: String, value: Variant) -> Variant:
 			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 0.0, 30.0)
 		"wind_direction":
 			return fmod(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 360.0)
+		"world_size":
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 16000.0, 64000.0)
+		"water_level":
+			# Must stay below apron_elevation (default 5.0) so the airfield never drowns.
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), -50.0, 4.0)
+		"erosion_strength":
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 0.0, 2.0)
+		"river_density", "vegetation_density", "prop_density":
+			return clampf(_terrain_float(value, float(TERRAIN_DEFAULTS[key])), 0.0, 3.0)
+		"vegetation_enabled":
+			return _terrain_bool(value, bool(TERRAIN_DEFAULTS[key]))
+		"airport_site_count":
+			return clampi(_terrain_int(value, int(TERRAIN_DEFAULTS[key])), 1, 4)
 	return value
 
 func _terrain_bool(value: Variant, fallback: bool) -> bool:
@@ -1856,7 +1916,13 @@ func _update_terrain_summary() -> void:
 	var octaves: int = int(_terrain_settings["octaves"])
 	var resolution: int = int(_terrain_settings["resolution"])
 	var chunks: int = int(_terrain_settings["view_chunks"])
-	_terrain_summary.text = "Ready to generate: seed %d, %d m mountains, scale %d, %d octaves, %d-vertex chunks across %d chunks." % [seed, height, noise_scale, octaves, resolution, chunks]
+	var world_km := int(round(float(_terrain_settings["world_size"]) / 1000.0))
+	var water := int(round(float(_terrain_settings["water_level"])))
+	var erosion := float(_terrain_settings["erosion_strength"])
+	var rivers := float(_terrain_settings["river_density"])
+	var props := float(_terrain_settings["prop_density"])
+	var airports := int(_terrain_settings["airport_site_count"])
+	_terrain_summary.text = "Ready to generate: seed %d, %d km world, water %d m, %d m mountains, scale %d, %d octaves, %d-vertex chunks x%d, erosion %.2f, rivers %.2f, props %.2f, airports %d." % [seed, world_km, water, height, noise_scale, octaves, resolution, chunks, erosion, rivers, props, airports]
 
 # ── RL PAGE ──────────────────────────────────────────────────────────
 ## The RL trainer is a self-contained control panel (`rl_trainer.gd`) that

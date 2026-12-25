@@ -9,10 +9,10 @@ extends RefCounted
 
 ## Erode an `res x res` grid of heights (metres); returns a new grid.
 ## `params` (all optional): talus, thermal_rate, thermal_iters,
-## hydraulic_rate, hydraulic_iters. `rng` is a seeded RandomNumberGenerator —
-## accepted for API parity / future stochastic sediment, but the passes below
-## are fully deterministic (no global RNG, no rng draws), so the same input
-## always yields the same output.
+## hydraulic_rate, hydraulic_iters, strength. `rng` is a seeded
+## RandomNumberGenerator — accepted for API parity / future stochastic
+## sediment, but the passes below are fully deterministic (no global RNG, no
+## rng draws), so the same input always yields the same output.
 static func erode(
 	heights: PackedFloat32Array,
 	res: int,
@@ -20,11 +20,14 @@ static func erode(
 	params: Dictionary,
 	_rng: RandomNumberGenerator,
 ) -> PackedFloat32Array:
+	var strength := clampf(float(params.get("strength", 1.0)), 0.0, 3.0)
+	if strength <= 0.0:
+		return heights.duplicate()
 	var talus := float(params.get("talus", 0.0))
-	var thermal_rate := float(params.get("thermal_rate", 0.25))
-	var thermal_iters := int(params.get("thermal_iters", 3))
-	var hydraulic_rate := float(params.get("hydraulic_rate", 0.05))
-	var hydraulic_iters := int(params.get("hydraulic_iters", 2))
+	var thermal_rate := float(params.get("thermal_rate", 0.25)) * clampf(strength, 0.0, 1.5)
+	var thermal_iters := maxi(1, int(round(float(params.get("thermal_iters", 3)) * strength)))
+	var hydraulic_rate := float(params.get("hydraulic_rate", 0.05)) * clampf(strength, 0.0, 1.5)
+	var hydraulic_iters := maxi(1, int(round(float(params.get("hydraulic_iters", 2)) * strength)))
 	var h := _thermal(heights, res, talus, thermal_rate, thermal_iters)
 	h = _hydraulic(h, res, hydraulic_rate, hydraulic_iters)
 	return h

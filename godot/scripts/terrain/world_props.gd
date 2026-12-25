@@ -16,6 +16,9 @@ var water_level := 0.0
 var seed := 1337
 var building_count := 18
 var prop_density := 1.0
+## Total airport sites to place (including origin). 1 = origin only.
+## Extra sites are visual-only marker clusters (no terrain flattening, no mission runway).
+var airport_site_count := 1
 ## Callables into TerrainGenerator (set by flight_sim).
 var sample_height_fn: Callable
 var is_land_fn: Callable
@@ -38,24 +41,86 @@ func rebuild() -> void:
 	if not sample_height_fn.is_valid():
 		return
 	_place_airport_origin()
+	_place_extra_airport_sites()
 	_place_buildings()
 
 
 func _place_airport_origin() -> void:
 	# Origin airport sits on the already-flattened apron (runway_zone in
 	# TerrainGenerator). Place assets around the runway centreline (z axis).
-	var cy := _ground_y(0.0, 0.0)
-	# Runway threshold markers along the centreline (visual; runway is the flat apron).
+	_spawn_airport_site(Vector3(0.0, 0.0, 0.0), 0.0)
+
+
+## Place one airport marker cluster. The origin site is the real/flattened
+## mission runway (flattening owned by TerrainGenerator); extra sites are
+## visual-only marker clusters on natural ground.
+func _spawn_airport_site(center: Vector3, yaw: float) -> void:
+	var cx := center.x
+	var cz := center.z
+	# Runway threshold markers along a local centreline.
 	for i in range(-4, 5):
+		var lx := 0.0
+		var lz := float(i) * 120.0
+		var wx := cx + lx * cos(yaw) - lz * sin(yaw)
+		var wz := cz + lx * sin(yaw) + lz * cos(yaw)
 		_spawn_prop("airport_runway_marker", "res://assets/props/airport_runway_marker.glb",
-			Vector3(0.0, cy, float(i) * 120.0), 0.0)
-	# Hangar/tower/windsock off to the side, clear of the runway centre.
-	_spawn_prop("airport_hangar", "res://assets/props/airport_hangar.glb",
-		Vector3(90.0, _ground_y(90.0, -120.0), -120.0), 0.0)
-	_spawn_prop("airport_tower", "res://assets/props/airport_tower.glb",
-		Vector3(-80.0, _ground_y(-80.0, -200.0), -200.0), 0.0)
-	_spawn_prop("windsock", "res://assets/props/windsock.glb",
-		Vector3(60.0, _ground_y(60.0, 40.0), 40.0), 0.0)
+			Vector3(wx, _ground_y(wx, wz), wz), yaw)
+	# Hangar/tower/windsock offset from the centreline.
+	var offsets := [
+		["airport_hangar", "res://assets/props/airport_hangar.glb", 90.0, -120.0],
+		["airport_tower", "res://assets/props/airport_tower.glb", -80.0, -200.0],
+		["windsock", "res://assets/props/windsock.glb", 60.0, 40.0],
+	]
+	for o in offsets:
+		var ox := float(o[2])
+		var oz := float(o[3])
+		var wx := cx + ox * cos(yaw) - oz * sin(yaw)
+		var wz := cz + ox * sin(yaw) + oz * cos(yaw)
+		_spawn_prop(String(o[0]), String(o[1]), Vector3(wx, _ground_y(wx, wz), wz), yaw)
+
+
+func _place_extra_airport_sites() -> void:
+	var extra := maxi(0, airport_site_count - 1)
+	if extra <= 0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(seed) ^ 0xA1B207
+	var placed_n := 0
+	var tries := 0
+	var limit := world_size * 0.5 - 1400.0
+	while placed_n < extra and tries < extra * 80:
+		tries += 1
+		var x := rng.randf_range(-limit, limit)
+		var z := rng.randf_range(-limit, limit)
+		# Clear of origin mission runway/apron.
+		if absf(x) < 1400.0 and absf(z) < 900.0:
+			continue
+		if not _is_airport_site_buildable(x, z):
+			continue
+		var yaw := rng.randf() * TAU
+		_spawn_airport_site(Vector3(x, 0.0, z), yaw)
+		placed_n += 1
+
+
+func _is_airport_site_buildable(x: float, z: float) -> bool:
+	# Visual-only extra site: needs dry, gentle ground over a small footprint.
+	if not _is_buildable(x, z):
+		return false
+	var step := 60.0
+	for dx in [-180.0, 0.0, 180.0]:
+		for dz in [-240.0, 0.0, 240.0]:
+			var px: float = x + float(dx)
+			var pz: float = z + float(dz)
+			if is_land_fn.is_valid() and not bool(is_land_fn.call(px, pz)):
+				return false
+			var y := float(sample_height_fn.call(px, pz))
+			if y <= water_level + 2.0:
+				return false
+			var sx := absf(float(sample_height_fn.call(px + step, pz)) - float(sample_height_fn.call(px - step, pz)))
+			var sz := absf(float(sample_height_fn.call(px, pz + step)) - float(sample_height_fn.call(px, pz - step)))
+			if (sx + sz) / (4.0 * step) > 0.12:
+				return false
+	return true
 
 
 func _place_buildings() -> void:

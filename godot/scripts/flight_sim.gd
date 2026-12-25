@@ -70,6 +70,13 @@ const _TerrainSettingKeys := [
 	# §4 vegetation (visual-only biome scatter).
 	"vegetation_enabled",
 	"vegetation_density",
+	# v0.5.0 world / hydrology / props (§8, Terrain tab)
+	"world_size",
+	"water_level",
+	"erosion_strength",
+	"river_density",
+	"prop_density",
+	"airport_site_count",
 ]
 
 ## Fly over the generated FBM-Perlin world (Sebastian Lague style) instead of
@@ -349,8 +356,10 @@ func _spawn_world_props(gen) -> void:
 	props.world_size = float(gen.world_size)
 	props.water_level = float(gen.water_level)
 	props.seed = int(gen.noise_seed)
+	# WorldProps applies prop_density to building_count (single scaling point).
+	props.prop_density = clampf(float(_terrain_settings.get("prop_density", 1.0)), 0.0, 3.0)
 	props.building_count = 18
-	props.prop_density = 1.0
+	props.airport_site_count = maxi(1, int(_terrain_settings.get("airport_site_count", 1)))
 	props.sample_height_fn = Callable(gen, "sample_height")
 	props.is_land_fn = Callable(gen, "is_land")
 	add_child(props)

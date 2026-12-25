@@ -97,6 +97,18 @@ const CONT_GAIN := 2.5
 	set(v):
 		seafloor_depth = maxf(v, 0.0)
 		_schedule_rebuild()
+
+# ---- Erosion & rivers (Terrain tab / §8) -------------------------------
+## 0 disables erosion, 1 = default, >1 stronger (scales rates/iterations).
+@export_range(0.0, 2.0, 0.05) var erosion_strength := 1.0:
+	set(v):
+		erosion_strength = clampf(v, 0.0, 3.0)
+		_schedule_rebuild()
+## 0 disables rivers, 1 = default, >1 denser (lower accumulation threshold).
+@export_range(0.0, 3.0, 0.05) var river_density := 1.0:
+	set(v):
+		river_density = maxf(v, 0.0)
+		_schedule_rebuild()
 # ---- World shape: Tectonic-style stack (design 2026-12-21) --------------
 ## Continentalness gate: shifts the land/ocean threshold (higher = more land;
 ## Tectonic "Ocean Offset" semantics — lower = more ocean).
@@ -595,10 +607,11 @@ func _build_pipeline() -> void:
 		"thermal_iters": 3,
 		"hydraulic_rate": 0.1,
 		"hydraulic_iters": 2,
+		"strength": erosion_strength,
 	}
 	var eroded := TerrainErosionScript.erode(_pipeline_base, res, spacing, params, rng)
 	var filled := TerrainHydrologyScript.fill(eroded, water_level, res)
-	var hydro := TerrainHydrologyScript.process(eroded, filled, res, spacing, water_level, rng)
+	var hydro := TerrainHydrologyScript.process(eroded, filled, res, spacing, water_level, rng, river_density)
 	_pipeline_heights = hydro["heights"]
 	_pipeline_eroded = eroded # pre-carve base; _rebuild_ribbons carves _pipeline_heights away from it
 	_pipeline_water = hydro["water_depth"]

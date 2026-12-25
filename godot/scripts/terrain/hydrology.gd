@@ -36,6 +36,7 @@ static func process(
 	_spacing: float,
 	water_level: float,
 	_rng: RandomNumberGenerator,
+	river_density: float = 1.0,
 ) -> Dictionary:
 	var n := heights.size()
 	var trace := trace_surface(filled, heights, res)
@@ -73,7 +74,7 @@ static func process(
 	#    convention that makes bilinear mixing across a shoreline go negative
 	#    so the generator's clamp-after-sampling yields sharp edges. Filled
 	#    basins (filled > heights) store honest standing water (fill - height).
-	var river_thr := river_threshold(n)
+	var river_thr := river_threshold(n, river_density)
 	var water_depth := water_depth_grid(filled, heights, accumulation, river_thr, water_level)
 	return {
 		"heights": heights,
@@ -83,10 +84,14 @@ static func process(
 		"river_threshold": river_thr,
 	}
 
-## Flow-accumulation cutoff for river cells — single source; the I2 river-
-## density tuning knob (filling plan Task 4).
-static func river_threshold(n: int) -> float:
-	return maxf(float(n) * 0.0009, 4.0)
+## Flow-accumulation cutoff for river cells — single source; the river-
+## density tuning knob (filling plan Task 4 / Terrain tab).
+## density 1.0 = default; >1 = denser (lower threshold); 0 = effectively none.
+static func river_threshold(n: int, density: float = 1.0) -> float:
+	var d := maxf(density, 0.0)
+	if d <= 0.0:
+		return INF
+	return maxf(float(n) * 0.0009, 4.0) / d
 
 # --------------------------------------------------------------------------
 # Standing water + river-bed carving (physical-water plan, Task 1)
